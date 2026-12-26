@@ -43,7 +43,7 @@ func (f *fixture) assertUnchanged(what, path string, want map[string]entry) {
 
 func (f *fixture) assertNoSuccess() {
 	f.t.Helper()
-	if out := f.out.String(); strings.Contains(out, "done ") || strings.Contains(out, "Moved ") {
+	if out := f.out.String(); strings.Contains(out, "done ") || strings.Contains(out, "Moved ") && !strings.Contains(out, "Moved 0 ") {
 		f.t.Errorf("success was reported:\n%s", out)
 	}
 }
@@ -312,7 +312,7 @@ func TestApply_UnprovenCopyIsNotMovedBackToStaging(t *testing.T) {
 			appendTo(t, filepath.Join(old, "CACHEDIR.TAG"), "late")
 		}
 	}
-	if err := f.apply(); err == nil || !strings.Contains(err.Error(), "both kept") {
+	if err := f.apply(); err == nil || !strings.Contains(err.Error(), "both were kept") {
 		t.Errorf("err = %v", err)
 	}
 	f.assertUnchanged("the copy", dest, copied)
@@ -533,7 +533,8 @@ func TestApply_BuildOutputInTheCopySurvivesFailedRelink(t *testing.T) {
 
 	must(t, os.Chmod(dir, 0o555)) // the link can't be made
 	for range 2 {
-		if err := f.apply(); err == nil || !strings.Contains(err.Error(), "both were kept") {
+		// The folders match, so the advice must not be to delete the original.
+		if err := f.apply(); err == nil || !strings.Contains(err.Error(), "both kept, run again") {
 			t.Errorf("err = %v", err)
 		}
 	}
@@ -641,6 +642,80 @@ func TestApply_CopyThatLostRemovedFilesIsNotDone(t *testing.T) {
 			}
 			f.assertUnchanged("the rest of the original", old, left)
 			f.assertNoSuccess()
+		})
+	}
+}
+
+// A copy that something else may have written to must survive a failed check and a clean rerun.
+func TestApply_ChangedCopyIsNeverDiscarded(t *testing.T) {
+	const added = "written to the copy"
+	for name, tc := range map[string]struct {
+		dieAt  string
+		n      int
+		write  func(f *fixture, dest string) // at the placed step
+		before func(f *fixture, target string) (atPlaced func())
+	}{
+		"writer through a link that was never logged": {dieAt: "linked", n: 1, before: func(f *fixture, target string) func() {
+			w, err := os.OpenFile(filepath.Join(target, "CACHEDIR.TAG"), os.O_WRONLY|os.O_APPEND, 0)
+			must(f.t, err)
+			must(f.t, os.Remove(target))
+			return func() {
+				_, err := w.WriteString(added)
+				must(f.t, err)
+				must(f.t, w.Close())
+			}
+		}},
+		"new file after an interrupted placement": {dieAt: "placed", n: 1, write: func(f *fixture, dest string) {
+			write(f.t, filepath.Join(dest, "release", "new"), added)
+		}},
+		"append after an interrupted copy": {dieAt: "file", n: 3, write: func(f *fixture, dest string) {
+			appendTo(f.t, filepath.Join(dest, "CACHEDIR.TAG"), added)
+		}},
+		"append during a fresh move": {write: func(f *fixture, dest string) {
+			appendTo(f.t, filepath.Join(dest, "CACHEDIR.TAG"), added)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			target, old := paths(f.project("app"))
+			want := f.snapshot(target)
+			dest := filepath.Join(f.dest.RustTargets, "app")
+			atPlaced := func() { tc.write(f, dest) }
+			if tc.dieAt != "" {
+				f.dieAt(tc.dieAt, tc.n)
+			}
+			if tc.before != nil {
+				atPlaced = tc.before(f, target)
+			}
+			f.step = func(name string) {
+				if name == "placed" {
+					atPlaced()
+				}
+			}
+			for i := range 3 {
+				err := f.apply()
+				if i == 0 && (err == nil || !strings.Contains(err.Error(), old) || !strings.Contains(err.Error(), dest)) {
+					t.Errorf("err = %v, want one that names both folders", err)
+				}
+				f.step = func(string) {}
+				f.assertNoSuccess()
+				found := false
+				must(t, filepath.WalkDir(dest, func(p string, d fs.DirEntry, err error) error {
+					if err == nil && d.Type().IsRegular() {
+						data, _ := os.ReadFile(p)
+						found = found || strings.Contains(string(data), added)
+					}
+					return err
+				}))
+				if !found {
+					t.Fatalf("run %d: the new data is gone from the copy", i+1)
+				}
+			}
+			if isDir(old) {
+				f.assertUnchanged("the original", old, want)
+			} else {
+				f.assertUnchanged("the original", target, want)
+			}
 		})
 	}
 }
