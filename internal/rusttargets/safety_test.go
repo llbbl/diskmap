@@ -1,0 +1,646 @@
+package rusttargets
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/llbbl/diskmap/internal/config"
+)
+
+// staged is where a move to the destination called name is prepared.
+func (f *fixture) staged(name string) string {
+	return filepath.Join(f.dest.RustTargets, ".diskmap-staging", name)
+}
+
+// ownerJSON is the owner file of a move of folder that is or was at source.
+func (f *fixture) ownerJSON(source, folder string) string {
+	f.t.Helper()
+	info, err := os.Lstat(folder)
+	must(f.t, err)
+	st := stat(info)
+	out, err := json.Marshal(map[string]string{
+		"source": source,
+		"id":     fmt.Sprintf("%x-%x", st.Ino, st.Birthtimespec.Nano()),
+	})
+	must(f.t, err)
+	return string(out)
+}
+
+func (f *fixture) assertUnchanged(what, path string, want map[string]entry) {
+	f.t.Helper()
+	if !isDir(path) {
+		f.t.Errorf("%s is gone from %s", what, path)
+	} else if !maps.Equal(want, f.snapshot(path)) {
+		f.t.Errorf("%s changed", what)
+	}
+}
+
+func (f *fixture) assertNoSuccess() {
+	f.t.Helper()
+	if out := f.out.String(); strings.Contains(out, "done ") || strings.Contains(out, "Moved ") {
+		f.t.Errorf("success was reported:\n%s", out)
+	}
+}
+
+func appendTo(t *testing.T, path, body string) {
+	t.Helper()
+	w, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	must(t, err)
+	_, err = w.WriteString(body)
+	must(t, err)
+	must(t, w.Close())
+}
+
+func TestApply_DestinationNamedLikeAPartialSurvives(t *testing.T) {
+	f := newFixture(t)
+	first := f.project("app.diskmap-partial")
+	target, _ := paths(first)
+	want := f.snapshot(target)
+	must(t, f.run([]string{first}, true))
+	must(t, f.run([]string{f.project("app")}, true))
+	f.assertMoved(first, filepath.Join(f.dest.RustTargets, "app.diskmap-partial"), want)
+}
+
+func TestApply_OldStylePartialIsLeftAlone(t *testing.T) {
+	f := newFixture(t)
+	partial := filepath.Join(f.dest.RustTargets, "app.diskmap-partial")
+	write(t, filepath.Join(partial, "keep"), "unknown")
+	before := f.snapshot(partial)
+	f.project("app")
+	must(t, f.apply())
+	f.assertUnchanged("the old-style partial", partial, before)
+}
+
+func TestApply_UnknownStagingStopsTheProject(t *testing.T) {
+	for name, fill := range map[string]func(f *fixture, entry, target, folder string){
+		"no owner file": func(f *fixture, entry, _, _ string) {},
+		"broken owner file": func(f *fixture, entry, _, _ string) {
+			write(f.t, filepath.Join(entry, "owner.json"), "{")
+		},
+		"another project's": func(f *fixture, entry, target, folder string) {
+			write(f.t, filepath.Join(entry, "owner.json"), f.ownerJSON(target+"2", folder))
+		},
+		"an earlier target of this project": func(f *fixture, entry, target, _ string) {
+			write(f.t, filepath.Join(entry, "owner.json"), f.ownerJSON(target, f.src))
+		},
+		"unknown file next to the copy": func(f *fixture, entry, target, folder string) {
+			write(f.t, filepath.Join(entry, "owner.json"), f.ownerJSON(target, folder))
+			write(f.t, filepath.Join(entry, "notes"), "unknown")
+		},
+		"symlink to a matching entry": func(f *fixture, entry, target, folder string) {
+			write(f.t, filepath.Join(entry, "owner.json"), f.ownerJSON(target, folder))
+			must(f.t, os.Rename(entry, entry+"-real"))
+			must(f.t, os.Symlink(entry+"-real", entry))
+		},
+	} {
+		for _, interrupted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/interrupted=%v", name, interrupted), func(t *testing.T) {
+				f := newFixture(t)
+				target, old := paths(f.project("app"))
+				want := f.snapshot(target)
+				folder := target
+				if interrupted {
+					must(t, os.Rename(target, old))
+					folder = old
+				}
+				write(t, filepath.Join(f.staged("app"), "data", "keep"), "unknown")
+				fill(f, f.staged("app"), target, folder)
+				before := f.snapshot(f.dest.RustTargets)
+
+				if err := f.apply(); err == nil || !strings.Contains(err.Error(), f.staged("app")) {
+					t.Errorf("err = %v", err)
+				}
+				f.assertUnchanged("the unknown copy", f.dest.RustTargets, before)
+				f.assertUnchanged("the original", target, want)
+				f.assertNoSuccess()
+			})
+		}
+	}
+}
+
+func TestApply_StagingOutsideRootIsKept(t *testing.T) {
+	f := newFixture(t)
+	target, _ := paths(f.project("app"))
+	want := f.snapshot(target)
+	outside := filepath.Join(f.base, "outside")
+	write(t, filepath.Join(outside, "app", "owner.json"), f.ownerJSON(target, target))
+	write(t, filepath.Join(outside, "app", "data", "keep"), "not ours")
+	must(t, os.Mkdir(f.dest.RustTargets, 0o755))
+	must(t, os.Symlink(outside, filepath.Dir(f.staged("app"))))
+	before := f.snapshot(outside)
+	if err := f.apply(); err == nil {
+		t.Error("a staging folder outside the root was accepted")
+	}
+	f.assertUnchanged("the outside folder", outside, before)
+	f.assertUnchanged("the original", target, want)
+}
+
+func TestApply_OwnStagingIsDiscarded(t *testing.T) {
+	for name, fill := range map[string]func(f *fixture, entry, target, old string){
+		"half a copy": func(f *fixture, entry, target, old string) {
+			write(f.t, filepath.Join(entry, "owner.json"), f.ownerJSON(target, old))
+			write(f.t, filepath.Join(entry, "data", "stray"), "half")
+		},
+		"died while discarding": func(f *fixture, entry, target, old string) {
+			write(f.t, filepath.Join(entry, "owner.json"), f.ownerJSON(target, old))
+		},
+		"empty": func(f *fixture, entry, _, _ string) { must(f.t, os.MkdirAll(entry, 0o755)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.project("app")
+			target, old := paths(dir)
+			want := f.snapshot(target)
+			must(t, os.Rename(target, old))
+			fill(f, f.staged("app"), target, old)
+			must(t, f.apply())
+			f.assertMoved(dir, filepath.Join(f.dest.RustTargets, "app"), want)
+			if exists(f.staged("app")) {
+				t.Error("the staging entry was left behind")
+			}
+		})
+	}
+}
+
+func TestApply_StagingNameIsReserved(t *testing.T) {
+	for _, name := range []string{".diskmap-staging", ".Diskmap-Staging"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.project(name)
+			target, _ := paths(dir)
+			want := f.snapshot(target)
+			must(t, f.apply())
+			link, err := os.Readlink(target)
+			must(t, err)
+			if !strings.HasPrefix(filepath.Base(link), name+"-") {
+				t.Fatalf("moved to the reserved name: %s", link)
+			}
+			f.assertMoved(dir, link, want)
+		})
+	}
+}
+
+func TestApply_RecoveryChecksTheCopyDespiteLogs(t *testing.T) {
+	const unique = "debug/unique"
+	for name, damage := range map[string]func(dest string) error{
+		"missing file": func(d string) error { return os.Remove(filepath.Join(d, unique)) },
+		"changed file": func(d string) error { return os.WriteFile(filepath.Join(d, unique), []byte("changed"), 0o644) },
+		"unreadable":   func(d string) error { return os.Chmod(filepath.Join(d, "debug"), 0) },
+	} {
+		for logged := 1; logged <= 2; logged++ {
+			t.Run(fmt.Sprintf("%s/logged-%d", name, logged), func(t *testing.T) {
+				f := newFixture(t)
+				target, old := paths(f.project("app"))
+				write(t, filepath.Join(target, unique), "only here")
+				want := f.snapshot(target)
+				f.dieAt("logged", logged)
+				must(t, damage(filepath.Join(f.dest.RustTargets, "app")))
+
+				if err := f.apply(); err == nil || !strings.Contains(err.Error(), old) {
+					t.Errorf("err = %v", err)
+				}
+				f.assertUnchanged("the original", old, want)
+				f.assertNoSuccess()
+				if got := len(f.logged(f.logs[1])); got != logged-1 {
+					t.Errorf("the second log has %d lines, want %d", got, logged-1)
+				}
+			})
+		}
+	}
+}
+
+// halfRemove leaves a moved project's original the way a crash during its removal does.
+func (f *fixture) halfRemove(old string) {
+	f.t.Helper()
+	must(f.t, filepath.WalkDir(old, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(p, 0o700)
+		}
+		return err
+	}))
+	must(f.t, os.Remove(filepath.Join(old, "CACHEDIR.TAG")))
+	must(f.t, os.RemoveAll(filepath.Join(old, "debug", "deps")))
+}
+
+func TestApply_ResumesRemovalAfterModeChanges(t *testing.T) {
+	for _, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked=%v", linked), func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.project("app")
+			target, old := paths(dir)
+			want := f.snapshot(target)
+			f.dieAt("logged", 2)
+			f.halfRemove(old)
+			if !linked { // cargo clean removes the link
+				must(t, os.Remove(target))
+			}
+			must(t, f.apply())
+			f.assertMoved(dir, filepath.Join(f.dest.RustTargets, "app"), want)
+		})
+	}
+}
+
+func TestApply_HalfRemovedOriginalIsNeverPutBack(t *testing.T) {
+	f := newFixture(t)
+	target, old := paths(f.project("app"))
+	f.dieAt("logged", 2)
+	f.halfRemove(old)
+	must(t, os.Remove(target))
+	dest := filepath.Join(f.dest.RustTargets, "app")
+	must(t, os.Chmod(filepath.Join(dest, "debug", "readonly"), 0o755))
+	must(t, os.Remove(filepath.Join(dest, "debug", "readonly", "file")))
+	left, copied := f.snapshot(old), f.snapshot(dest)
+
+	if err := f.apply(); err == nil {
+		t.Error("no error for a copy that lacks a file")
+	}
+	if exists(target) {
+		t.Error("a half-removed folder was put back as target")
+	}
+	f.assertUnchanged("the rest of the original", old, left)
+	f.assertUnchanged("the copy", dest, copied)
+	f.assertNoSuccess()
+}
+
+func TestApply_WriteBeforeSymlinkRestoresOriginal(t *testing.T) {
+	f := newFixture(t)
+	dir := f.project("app")
+	target, old := paths(dir)
+	// Opened before the move, so the writer follows the folder through its rename.
+	w, err := os.OpenFile(filepath.Join(target, "CACHEDIR.TAG"), os.O_WRONLY|os.O_APPEND, 0)
+	must(t, err)
+	f.step = func(name string) {
+		if name == "placed" {
+			_, err := w.WriteString("late")
+			must(t, err)
+			must(t, w.Close())
+		}
+	}
+	if err := f.apply(); err == nil || !strings.Contains(err.Error(), "restored") {
+		t.Errorf("err = %v", err)
+	}
+	f.assertNoSuccess()
+	if !isDir(target) || exists(old) {
+		t.Fatal("the original was not restored")
+	}
+	want := f.snapshot(target)
+	if data, _ := os.ReadFile(filepath.Join(target, "CACHEDIR.TAG")); !strings.HasSuffix(string(data), "late") {
+		t.Error("the late write was lost")
+	}
+
+	f.step = func(string) {}
+	must(t, f.apply())
+	f.assertMoved(dir, filepath.Join(f.dest.RustTargets, "app"), want)
+}
+
+func TestApply_UnprovenCopyIsNotMovedBackToStaging(t *testing.T) {
+	f := newFixture(t)
+	target, old := paths(f.project("app"))
+	f.dieAt("placed", 1)
+	dest := filepath.Join(f.dest.RustTargets, "app")
+	copied := f.snapshot(dest)
+	must(t, os.MkdirAll(f.staged("app"), 0o755))
+	must(t, os.WriteFile(filepath.Join(f.staged("app"), "owner.json"), []byte(f.ownerJSON(target+"2", old)), 0o644))
+	f.step = func(name string) {
+		if name == "placed" {
+			appendTo(t, filepath.Join(old, "CACHEDIR.TAG"), "late")
+		}
+	}
+	if err := f.apply(); err == nil || !strings.Contains(err.Error(), "both kept") {
+		t.Errorf("err = %v", err)
+	}
+	f.assertUnchanged("the copy", dest, copied)
+	if !isDir(old) || exists(target) {
+		t.Error("the original was moved")
+	}
+}
+
+func TestApply_WriteBeforeRemovalKeepsBoth(t *testing.T) {
+	f := newFixture(t)
+	target, old := paths(f.project("app"))
+	n := 0
+	f.step = func(name string) {
+		if name == "logged" {
+			if n++; n == 2 {
+				appendTo(t, filepath.Join(old, "CACHEDIR.TAG"), "late")
+			}
+		}
+	}
+	for range 2 { // the rerun must not remove it either
+		if err := f.apply(); err == nil || !strings.Contains(err.Error(), old) {
+			t.Errorf("err = %v", err)
+		}
+		f.assertNoSuccess()
+		if data, _ := os.ReadFile(filepath.Join(old, "CACHEDIR.TAG")); !strings.HasSuffix(string(data), "late") {
+			t.Fatal("the late write was lost")
+		}
+		if !exists(filepath.Join(target, "CACHEDIR.TAG")) {
+			t.Error("the copy was lost")
+		}
+	}
+}
+
+func TestRun_RefusesDestinationOutsideRoot(t *testing.T) {
+	for name, redirect := range map[string]func(f *fixture, outside string){
+		"destination": func(f *fixture, outside string) {
+			must(f.t, os.Symlink(outside, f.dest.RustTargets))
+		},
+		"intermediate folder": func(f *fixture, outside string) {
+			must(f.t, os.Symlink(outside, filepath.Join(f.ext, "a")))
+			f.dest.RustTargets = filepath.Join(f.ext, "a", "b", "rust")
+		},
+		"dangling": func(f *fixture, outside string) {
+			must(f.t, os.Symlink(filepath.Join(outside, "nope"), f.dest.RustTargets))
+		},
+	} {
+		for _, apply := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/apply=%v", name, apply), func(t *testing.T) {
+				f := newFixture(t)
+				f.project("app")
+				outside := filepath.Join(f.base, "ext-outside")
+				write(t, filepath.Join(outside, "keep"), "not ours")
+				redirect(f, outside)
+				before := f.snapshot(f.base)
+				if err := f.run([]string{f.src}, apply); err == nil {
+					t.Error("a destination outside the root was accepted")
+				}
+				f.assertUnchanged("the disk", f.base, before)
+			})
+		}
+	}
+}
+
+func TestRun_RefusesDestinationOnAnotherVolume(t *testing.T) {
+	f := newFixture(t)
+	f.project("app")
+	// /dev is always its own filesystem on macOS. A dry run only reads.
+	f.dest = config.Destination{Root: "/", RustTargets: "/dev/diskmap-missing"}
+	if err := f.run([]string{f.src}, false); err == nil {
+		t.Error("a destination on another volume was accepted")
+	}
+}
+
+func TestApply_DestinationInsideRootWorks(t *testing.T) {
+	for name, setup := range map[string]func(f *fixture){
+		"new folders": func(f *fixture) { f.dest.RustTargets = filepath.Join(f.ext, "new", "deep", "rust") },
+		"symlink within the root": func(f *fixture) {
+			must(f.t, os.Mkdir(filepath.Join(f.ext, "real"), 0o755))
+			must(f.t, os.Symlink(filepath.Join(f.ext, "real"), f.dest.RustTargets))
+		},
+		"root behind a symlink": func(f *fixture) {
+			must(f.t, os.Symlink(f.ext, filepath.Join(f.base, "drive")))
+			f.dest.Root = filepath.Join(f.base, "drive")
+			f.dest.RustTargets = filepath.Join(f.dest.Root, "rust")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			setup(f)
+			dir := f.project("app")
+			target, _ := paths(dir)
+			want := f.snapshot(target)
+			must(t, f.apply())
+			f.assertMoved(dir, filepath.Join(f.dest.RustTargets, "app"), want)
+		})
+	}
+}
+
+func TestApply_DestinationRedirectedDuringMoveKeepsOriginal(t *testing.T) {
+	f := newFixture(t)
+	target, old := paths(f.project("app"))
+	want := f.snapshot(target)
+	outside := filepath.Join(f.base, "outside")
+	n := 0
+	f.step = func(name string) {
+		if name == "logged" {
+			if n++; n == 2 {
+				must(t, os.Rename(f.dest.RustTargets, outside))
+				must(t, os.Symlink(outside, f.dest.RustTargets))
+			}
+		}
+	}
+	if err := f.apply(); err == nil {
+		t.Error("no error for a destination that left its root")
+	}
+	f.assertUnchanged("the original", old, want)
+	f.assertNoSuccess()
+}
+
+func TestRun_ExcludedTargetIsSkipped(t *testing.T) {
+	for name, exclude := range map[string]func(f *fixture, target string) string{
+		"target":        func(_ *fixture, target string) string { return target },
+		"folder inside": func(_ *fixture, target string) string { return filepath.Join(target, "debug", "deps") },
+		"file inside":   func(_ *fixture, target string) string { return filepath.Join(target, "CACHEDIR.TAG") },
+		"other letter case": func(f *fixture, target string) string {
+			path := filepath.Join(filepath.Dir(target), "TARGET", "DEBUG")
+			if !exists(path) {
+				f.t.Skip("case-sensitive filesystem")
+			}
+			return path
+		},
+		"through a symlink": func(f *fixture, target string) string {
+			link := filepath.Join(f.base, "alias")
+			must(f.t, os.Symlink(filepath.Join(target, "debug"), link))
+			return link
+		},
+	} {
+		for _, explicit := range []bool{false, true} {
+			for _, apply := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/explicit=%v/apply=%v", name, explicit, apply), func(t *testing.T) {
+					f := newFixture(t)
+					dir, sibling := f.project("app"), f.project("sibling")
+					target, _ := paths(dir)
+					want := f.snapshot(target)
+					f.exclude = []string{exclude(f, target)}
+					roots := []string{f.src}
+					if explicit {
+						roots = []string{dir, sibling}
+					}
+					must(t, f.run(roots, apply))
+					f.assertUnchanged("the excluded target", target, want)
+					out := f.out.String()
+					if !strings.Contains(out, "skipped "+target) || strings.Contains(out, target+" -> ") {
+						t.Errorf("the excluded target was not skipped:\n%s", out)
+					}
+					siblingTarget, _ := paths(sibling)
+					if !strings.Contains(out, siblingTarget+" -> ") || apply == isDir(siblingTarget) {
+						t.Errorf("the sibling was not handled:\n%s", out)
+					}
+					if apply {
+						for _, log := range f.logs {
+							if recs := f.logged(log); len(recs) != 1 || recs[0].Source != siblingTarget {
+								t.Errorf("%s has %+v", log, recs)
+							}
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestApply_InterruptedMoveOfExcludedTargetIsLeftAlone(t *testing.T) {
+	f := newFixture(t)
+	target, old := paths(f.project("app"))
+	want := f.snapshot(target)
+	f.dieAt("renamed", 1)
+	f.exclude = []string{target}
+	must(t, f.apply())
+	f.assertUnchanged("the original", old, want)
+	if exists(target) {
+		t.Error("the excluded target was moved")
+	}
+}
+
+func TestApply_RefusesOneFileForBothLogs(t *testing.T) {
+	for name, alias := range map[string]func(f *fixture){
+		"same path": func(f *fixture) { f.logs[1] = f.logs[0] },
+		"symlink":   func(f *fixture) { must(f.t, os.Symlink(f.logs[0], f.logs[1])) },
+		"hard link": func(f *fixture) {
+			write(f.t, f.logs[0], "")
+			must(f.t, os.Link(f.logs[0], f.logs[1]))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			target, _ := paths(f.project("app"))
+			want := f.snapshot(target)
+			alias(f)
+			f.step = func(string) { t.Error("a move was started") }
+			if err := f.apply(); err == nil {
+				t.Error("one file was accepted as both logs")
+			}
+			f.assertUnchanged("the target", target, want)
+		})
+	}
+}
+
+func TestApply_BuildOutputInTheCopySurvivesFailedRelink(t *testing.T) {
+	f := newFixture(t)
+	dir := f.project("app")
+	target, old := paths(dir)
+	f.dieAt("logged", 1)
+	dest := filepath.Join(f.dest.RustTargets, "app")
+	// A build through the link, then cargo clean.
+	write(t, filepath.Join(target, "release", "app"), "only in the copy")
+	must(t, os.Remove(target))
+
+	must(t, os.Chmod(dir, 0o555)) // the link can't be made
+	for range 2 {
+		if err := f.apply(); err == nil || !strings.Contains(err.Error(), "both were kept") {
+			t.Errorf("err = %v", err)
+		}
+	}
+	must(t, os.Chmod(dir, 0o755))
+	if data, _ := os.ReadFile(filepath.Join(dest, "release", "app")); string(data) != "only in the copy" {
+		t.Error("the new build was lost")
+	}
+	if !isDir(old) {
+		t.Error("the original was lost")
+	}
+	f.assertNoSuccess()
+
+	must(t, f.apply())
+	if data, _ := os.ReadFile(filepath.Join(target, "release", "app")); string(data) != "only in the copy" {
+		t.Error("the new build was lost when the move finished")
+	}
+}
+
+func TestApply_LeftoverWithoutItsCopyIsNotMoved(t *testing.T) {
+	for name, change := range map[string]func(f *fixture, dir string) string{
+		"copy renamed": func(f *fixture, dir string) string {
+			must(f.t, os.Rename(filepath.Join(f.dest.RustTargets, "app"), filepath.Join(f.dest.RustTargets, "kept")))
+			return dir
+		},
+		"project renamed": func(f *fixture, dir string) string {
+			must(f.t, os.Rename(dir, dir+"2"))
+			return dir + "2"
+		},
+		"project renamed onto a taken name": func(f *fixture, dir string) string {
+			must(f.t, os.Rename(dir, dir+"2"))
+			write(f.t, filepath.Join(f.dest.RustTargets, "app2", "other"), "another project's")
+			return dir + "2"
+		},
+		"no room": func(f *fixture, dir string) string {
+			must(f.t, os.Rename(filepath.Join(f.dest.RustTargets, "app"), filepath.Join(f.dest.RustTargets, "kept")))
+			f.free = func(string) (int64, error) { return 0, nil }
+			return dir
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			target, old := paths(f.project("app"))
+			f.dieAt("logged", 2)
+			f.halfRemove(old)
+			must(t, os.Remove(target))
+			target, old = paths(change(f, filepath.Dir(target)))
+			left, drive := f.snapshot(old), f.snapshot(f.dest.RustTargets)
+
+			if err := f.apply(); err == nil || !strings.Contains(err.Error(), filepath.Join(f.dest.RustTargets, "app")) {
+				t.Errorf("err = %v, want one that names the logged copy", err)
+			}
+			f.assertUnchanged("the rest of the original", old, left)
+			f.assertUnchanged("the drive", f.dest.RustTargets, drive)
+			if exists(target) {
+				t.Error("the leftover became target again")
+			}
+			f.assertNoSuccess()
+		})
+	}
+}
+
+func TestApply_VanishedDriveKeepsOriginal(t *testing.T) {
+	for _, step := range []string{"renamed", "copied", "placed", "linked", "logged"} {
+		t.Run(step, func(t *testing.T) {
+			f := newFixture(t)
+			target, old := paths(f.project("app"))
+			want := f.snapshot(target)
+			f.step = func(name string) {
+				if name == step && !exists(f.ext+"-gone") {
+					must(t, os.Rename(f.ext, f.ext+"-gone"))
+					must(t, os.Mkdir(f.ext, 0o755)) // the empty mount point
+				}
+			}
+			if err := f.apply(); err == nil {
+				t.Error("no error for a drive that vanished")
+			}
+			f.assertNoSuccess()
+			if step == "renamed" && len(f.snapshot(f.ext)) != 1 {
+				t.Error("something was copied to the empty mount point")
+			}
+			if isDir(old) {
+				f.assertUnchanged("the original", old, want)
+			} else {
+				f.assertUnchanged("the original", target, want)
+			}
+		})
+	}
+}
+
+func TestApply_CopyThatLostRemovedFilesIsNotDone(t *testing.T) {
+	for _, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked=%v", linked), func(t *testing.T) {
+			f := newFixture(t)
+			target, old := paths(f.project("app"))
+			f.dieAt("logged", 2)
+			f.halfRemove(old)
+			if !linked {
+				must(t, os.Remove(target))
+			}
+			// Already gone from the original, so only the log can tell.
+			must(t, os.Remove(filepath.Join(f.dest.RustTargets, "app", "CACHEDIR.TAG")))
+			left := f.snapshot(old)
+			if err := f.apply(); err == nil || !strings.Contains(err.Error(), "both were kept") {
+				t.Errorf("err = %v", err)
+			}
+			f.assertUnchanged("the rest of the original", old, left)
+			f.assertNoSuccess()
+		})
+	}
+}

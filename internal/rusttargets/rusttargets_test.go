@@ -163,7 +163,7 @@ func (f *fixture) assertMoved(dir, dest string, want map[string]entry) {
 	if got := f.snapshot(dest); !maps.Equal(got, want) {
 		f.t.Errorf("copy differs from the original:\n got %v\nwant %v", got, want)
 	}
-	for _, leftover := range []string{old, dest + partialSuffix} {
+	for _, leftover := range []string{old, f.staged(filepath.Base(dest))} {
 		if exists(leftover) {
 			f.t.Errorf("%s was left behind", leftover)
 		}
@@ -423,7 +423,7 @@ func TestApply_VerificationFailureRestoresOriginal(t *testing.T) {
 			want := f.snapshot(target)
 			f.step = func(step string) {
 				if step == "copied" {
-					must(t, damage(filepath.Join(f.dest.RustTargets, "app"+partialSuffix)))
+					must(t, damage(filepath.Join(f.staged("app"), "data")))
 				}
 			}
 			if err := f.apply(); err == nil || !strings.Contains(err.Error(), "restored") {
@@ -490,7 +490,7 @@ func TestApply_RecreatedTargetDuringFailedCopy(t *testing.T) {
 		if name == "copied" {
 			// Empty, because rename(2) would silently replace an empty folder.
 			must(t, os.Mkdir(target, 0o755))
-			must(t, os.Remove(filepath.Join(f.dest.RustTargets, "app"+partialSuffix, "CACHEDIR.TAG")))
+			must(t, os.Remove(filepath.Join(f.staged("app"), "data", "CACHEDIR.TAG")))
 		}
 	}
 	if err := f.apply(); err == nil || !strings.Contains(err.Error(), old) {
@@ -560,9 +560,11 @@ func TestApply_RefusesToStart(t *testing.T) {
 			cfg.Path = filepath.Join(f.base, "conf2", "config.toml")
 			must(f.t, os.Mkdir(cfg.DataDir, 0o755))
 			must(f.t, os.Mkdir(filepath.Dir(cfg.Path), 0o755))
-			lock, err := f.newRunner(&cfg).prepare()
+			other := f.newRunner(&cfg)
+			must(f.t, other.pinRoot())
+			lock, err := other.prepare()
 			must(f.t, err)
-			f.t.Cleanup(func() { lock.Close() })
+			f.t.Cleanup(func() { _ = lock.Close() })
 			// The refused run may create its own empty logs, so they exist already.
 			for _, log := range f.logs {
 				write(f.t, log, "")

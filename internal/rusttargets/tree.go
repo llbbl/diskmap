@@ -78,8 +78,10 @@ func scan(root string) (map[string]entry, totals, error) {
 	return entries, sum, err
 }
 
-// compare checks that dst is a complete copy of src and returns the totals of src.
-func compare(src, dst string) (totals, error) {
+// compare checks that dst is a complete copy of src and returns the totals of src. With
+// a log record, src may already be partly removed: dst can hold more, and folders in src
+// can have the mode that removeTree gives them. dst must still have as many files as were logged.
+func compare(src, dst string, logged *record) (totals, error) {
 	want, wantSum, err := scan(src)
 	if err != nil {
 		return totals{}, err
@@ -93,9 +95,18 @@ func compare(src, dst string) (totals, error) {
 		if !ok {
 			return totals{}, fmt.Errorf("verify: %s is missing from the copy", rel)
 		}
+		if logged != nil && w.mode == fs.ModeDir|removalMode && g.mode.IsDir() {
+			continue
+		}
 		if g != w {
 			return totals{}, fmt.Errorf("verify: %s differs from the original (type, mode, size, mtime or link)", rel)
 		}
+	}
+	if logged != nil {
+		if gotSum.files < logged.Files {
+			return totals{}, fmt.Errorf("verify: the copy has %d files, but %d were logged", gotSum.files, logged.Files)
+		}
+		return wantSum, nil
 	}
 	for rel := range got {
 		if _, ok := want[rel]; !ok {
@@ -165,17 +176,17 @@ func copyTree(src, dst string, afterFile func()) error {
 			return err
 		}
 	}
-	return syncDir(dst)
+	return syncPath(dst)
 }
 
-// syncDir flushes a folder's entries. On macOS it also flushes the drive's own cache,
-// which the per-file fsync does not.
-func syncDir(path string) error {
+// syncPath flushes a file or a folder's entries. On macOS it also flushes the drive's own
+// cache, which the per-file fsync does not.
+func syncPath(path string) error {
 	d, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	return d.Sync()
 }
 
@@ -184,7 +195,7 @@ func copyFile(src, dst string, info fs.FileInfo) (err error) {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
@@ -214,6 +225,9 @@ func chmodTimes(path string, info fs.FileInfo) error {
 	return os.Chtimes(path, info.ModTime(), info.ModTime())
 }
 
+// removalMode is what removeTree sets on every folder before it deletes anything.
+const removalMode = 0o700
+
 // removeTree is os.RemoveAll for trees that contain read-only folders.
 func removeTree(root string) error {
 	if !exists(root) {
@@ -224,7 +238,7 @@ func removeTree(root string) error {
 			return err
 		}
 		if d.IsDir() {
-			return os.Chmod(path, 0o700)
+			return os.Chmod(path, removalMode)
 		}
 		return nil
 	})
