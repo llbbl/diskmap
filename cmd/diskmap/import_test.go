@@ -66,14 +66,14 @@ func TestImport_WritesRowsAndTotals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	query := func(q string) (got []string) {
 		rows, err := db.Query(q)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var s string
 			if err := rows.Scan(&s); err != nil {
@@ -106,19 +106,35 @@ func TestImport_WritesRowsAndTotals(t *testing.T) {
 func TestImport_BadExportLeavesNothing(t *testing.T) {
 	const head = `[1,2,{"timestamp":1},[{"name":"/r"},`
 	bad := map[string]string{
-		"empty":            "",
-		"not json":         "hello",
-		"not an export":    `{"name":"x"}`,
-		"other version":    `[2,0,{},[{"name":"/r"}]]`,
-		"no root":          `[1,2,{"timestamp":1}]`,
-		"file as root":     `[1,2,{"timestamp":1},{"name":"/r"}]`,
-		"size is text":     head + `{"name":"f","asize":"big"}]]`,
-		"item is a number": head + `5]]`,
-		"file has no name": head + `{"asize":5}]]`,
-		"folder is empty":  head + `[]]]`,
-		"extra data":       head + `{"name":"f"}]] []`,
-		"items left out":   `[1,2,{"timestamp":1},[{"name":"/r","items":3},{"name":"f"}]]`,
-		"missing comma":    head + `{"name":"f"}{"name":"g"}]]`,
+		"empty":                "",
+		"not json":             "hello",
+		"not an export":        `{"name":"x"}`,
+		"other version":        `[2,0,{},[{"name":"/r"}]]`,
+		"no root":              `[1,2,{"timestamp":1}]`,
+		"file as root":         `[1,2,{"timestamp":1},{"name":"/r"}]`,
+		"size is text":         head + `{"name":"f","asize":"big"}]]`,
+		"item is a number":     head + `5]]`,
+		"file has no name":     head + `{"asize":5}]]`,
+		"folder is empty":      head + `[]]]`,
+		"extra data":           head + `{"name":"f"}]] []`,
+		"items left out":       `[1,2,{"timestamp":1},[{"name":"/r","items":3},{"name":"f"}]]`,
+		"missing comma":        head + `{"name":"f"}{"name":"g"}]]`,
+		"negative size":        head + `{"name":"f","asize":-9}]]`,
+		"negative disk size":   head + `{"name":"f","dsize":-10}]]`,
+		"negative folder size": head + `[{"name":"d","dsize":-1}]]]`,
+		"path as file name":    head + `{"name":"../other"}]]`,
+		"path as folder name":  head + `[{"name":"a/b"}]]]`,
+		"file named ..":        head + `{"name":".."}]]`,
+		"folder named .":       head + `[{"name":"."}]]]`,
+		"NUL in a name":        head + `{"name":"a\u0000b"}]]`,
+		"null header":          `[1,2,null,[{"name":"/r"}]]`,
+		"null timestamp":       `[1,2,{"timestamp":null},[{"name":"/r"}]]`,
+		"null version":         `[1,null,{},[{"name":"/r"}]]`,
+		"null file size":       head + `{"name":"f","asize":null}]]`,
+		"null inode":           head + `{"name":"f","ino":null}]]`,
+		"null folder time":     head + `[{"name":"d","mtime":null}]]]`,
+		"null read_error":      head + `[{"name":"d","read_error":null}]]]`,
+		"null item":            head + `null]]`,
 	}
 	for _, cut := range []int{20, len(export) / 2, len(export) - 2} {
 		bad[fmt.Sprintf("cut at %d", cut)] = export[:cut]
@@ -158,5 +174,27 @@ func TestImport_MissingDataDirCreatesNothing(t *testing.T) {
 	}
 	if got := list(t, base); len(got) != 0 {
 		t.Errorf("created %q", got)
+	}
+}
+
+// gdu names the device only on a folder where it changes; what is below inherits it.
+func TestImport_HardLinksOnAnotherDevice(t *testing.T) {
+	const body = `[1,2,{"timestamp":1},[{"name":"/r","later":null},
+{"name":"a","asize":1,"dsize":512,"ino":7,"hlnkc":true},
+[{"name":"mount","dev":5},
+[{"name":"sub"},{"name":"b","asize":1,"dsize":1024,"ino":7,"hlnkc":true}]],
+{"name":"d","asize":1,"dsize":512,"ino":7,"hlnkc":true}]]`
+	data := t.TempDir()
+	if err := importGDU([]string{setup(t, data, body)}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(data, "current.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var got int64
+	if err := db.QueryRow("SELECT allocated FROM dir_totals WHERE dir_id = 1").Scan(&got); err != nil || got != 1536 {
+		t.Errorf("allocated = %d, %v, want 1536", got, err)
 	}
 }

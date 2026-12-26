@@ -19,6 +19,7 @@ CREATE TABLE files (
 	size INTEGER NOT NULL,
 	allocated INTEGER NOT NULL,
 	mtime INTEGER,
+	dev INTEGER, -- a gdu import has this for hard links below another mount only
 	ino INTEGER, -- a gdu export has this for hard links only
 	nlink INTEGER -- a gdu export never has this
 );

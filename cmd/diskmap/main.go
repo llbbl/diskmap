@@ -67,7 +67,7 @@ func importGDU(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
 	start := time.Now()
 	w, err := index.Create(cfg.DataDir)
@@ -82,10 +82,10 @@ func importGDU(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Indexed %d files in %d folders, %.1f GiB allocated, in %s\n%s\n",
+	_, _ = fmt.Fprintf(out, "Indexed %d files in %d folders, %.1f GiB allocated, in %s\n%s\n",
 		res.Files, res.Dirs, float64(res.Allocated)/(1<<30), time.Since(start).Round(time.Millisecond), res.Path)
 	if unreadable > 0 {
-		fmt.Fprintf(out, "gdu could not read %d folders, so their contents are missing.\n", unreadable)
+		_, _ = fmt.Fprintf(out, "gdu could not read %d folders, so their contents are missing.\n", unreadable)
 	}
 	return nil
 }

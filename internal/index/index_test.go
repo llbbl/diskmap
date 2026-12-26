@@ -2,6 +2,9 @@ package index
 
 import (
 	"database/sql"
+	"fmt"
+	"maps"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // build writes the rows and returns the open index.
@@ -41,7 +46,7 @@ func openCurrent(t *testing.T, dataDir string) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
@@ -181,7 +186,7 @@ func TestWriter_KeepsOddNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var got []string
 	for rows.Next() {
 		var n string
@@ -220,7 +225,7 @@ func TestWriter_ErrorStopsEverySender(t *testing.T) {
 						}
 					})
 				}
-				bad(w)
+				_ = bad(w)
 				senders.Wait() // returns only if every sender got an error
 				_, err := w.Finish(Scan{Source: "walk"})
 				finished <- err
@@ -313,5 +318,234 @@ func TestWriter_KeepsRowsAcrossBatches(t *testing.T) {
 	var rows int
 	if err := openCurrent(t, dir).QueryRow("SELECT count(*) FROM files").Scan(&rows); err != nil || rows != n {
 		t.Errorf("%d rows in the index, want %d (%v)", rows, n, err)
+	}
+}
+
+// finish ends a one-folder scan.
+func finish(t *testing.T, w *Writer) error {
+	t.Helper()
+	if err := w.AddDir(Dir{ID: 1, Name: "/r"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := w.Finish(Scan{Source: "walk"})
+	return err
+}
+
+func TestFinish_KeepsWhatAppearedDuringTheScan(t *testing.T) {
+	file := func(path string) error { return os.WriteFile(path, []byte("not ours"), 0o600) }
+	link := func(path string) error { return os.Symlink("not ours", path) }
+	for name, tc := range map[string]struct {
+		path  func(w *Writer) string
+		place func(path string) error
+	}{
+		"file at the final path":    {func(w *Writer) string { return w.path }, file},
+		"symlink at the final path": {func(w *Writer) string { return w.path }, link},
+		"file at the link path":     {func(w *Writer) string { return w.path + ".link" }, file},
+		"symlink at the link path":  {func(w *Writer) string { return w.path + ".link" }, link},
+		"file at current.db":        {func(w *Writer) string { return filepath.Join(filepath.Dir(w.path), current) }, file},
+		"other link at current.db":  {func(w *Writer) string { return filepath.Join(filepath.Dir(w.path), current) }, link},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			build(t, dir, []Dir{{1, 0, "/first", 1}}, nil)
+			time.Sleep(2 * time.Millisecond)
+			w, err := Create(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := tc.path(w)
+			if filepath.Base(path) == current {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tc.place(path); err != nil {
+				t.Fatal(err)
+			}
+			before := map[string]string{}
+			for _, n := range names(t, dir) {
+				if !strings.Contains(n, ".partial") {
+					before[n] = content(t, filepath.Join(dir, n))
+				}
+			}
+			if err := finish(t, w); err == nil {
+				t.Error("Finish reported success")
+			}
+			after := map[string]string{}
+			for _, n := range names(t, dir) {
+				after[n] = content(t, filepath.Join(dir, n))
+			}
+			if !maps.Equal(after, before) {
+				t.Errorf("data_dir has %d entries, want the %d from before, unchanged", len(after), len(before))
+			}
+		})
+	}
+}
+
+// content is a file's data, or where a symlink points.
+func content(t *testing.T, path string) string {
+	t.Helper()
+	if to, err := os.Readlink(path); err == nil {
+		return "-> " + to
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestFinish_ReplacesDanglingCurrent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("index-deleted.db", filepath.Join(dir, current)); err != nil {
+		t.Fatal(err)
+	}
+	build(t, dir, []Dir{{1, 0, "/r", 1}}, nil)
+	if got := names(t, dir); len(got) != 2 {
+		t.Errorf("data_dir has %q", got)
+	}
+}
+
+func TestFinish_ConcurrentWritersAllPublish(t *testing.T) {
+	dir := t.TempDir()
+	var writers []*Writer
+	for range 8 {
+		w, err := Create(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writers = append(writers, w)
+		time.Sleep(2 * time.Millisecond)
+	}
+	var wg sync.WaitGroup
+	for _, w := range writers {
+		wg.Go(func() {
+			if err := finish(t, w); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if got := names(t, dir); len(got) != 9 {
+		t.Errorf("data_dir has %q, want 8 indexes and %s", got, current)
+	}
+	if _, err := os.Stat(filepath.Join(dir, current)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestFinish_SameInodeOnTwoDevicesIsTwoFiles(t *testing.T) {
+	db := build(t, t.TempDir(), []Dir{{1, 0, "/r", 0}, {2, 1, "mount", 0}}, []File{
+		{Dir: 1, Name: "a", Size: 1, Allocated: 512, Dev: 1, Ino: 7},
+		{Dir: 2, Name: "b", Size: 2, Allocated: 1024, Dev: 2, Ino: 7},
+		{Dir: 1, Name: "c", Size: 2, Allocated: 1024, Dev: 2, Ino: 7},
+	})
+	checkTotals(t, db, map[int64]total{1: {3, 1536, 3, 0}, 2: {2, 1024, 1, 0}})
+}
+
+func TestFinish_KeepsTimesBefore1970(t *testing.T) {
+	db := build(t, t.TempDir(), []Dir{{1, 0, "/r", 0}, {2, 1, "old", 0}, {3, 1, "unknown", 0}}, []File{
+		{Dir: 2, Name: "a", Mtime: -42}, {Dir: 2, Name: "b", Mtime: -99}, {Dir: 3, Name: "c"},
+	})
+	checkTotals(t, db, map[int64]total{1: {0, 0, 3, -42}, 2: {0, 0, 2, -42}, 3: {0, 0, 1, 0}})
+}
+
+func TestFinish_RejectsTotalsThatOverflow(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Create(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []record{{isDir: true, dir: Dir{ID: 1, Name: "/r"}},
+		{file: File{Dir: 1, Name: "a", Size: math.MaxInt64}}, {file: File{Dir: 1, Name: "b", Size: 1}}} {
+		_ = w.send(r) // the error can already show up here
+	}
+	if _, err := w.Finish(Scan{Source: "walk"}); err == nil {
+		t.Error("a total above the largest number was accepted")
+	}
+	if got := names(t, dir); len(got) != 0 {
+		t.Errorf("left behind: %q", got)
+	}
+}
+
+func fakeRenamex(t *testing.T, fake func(from, to string, flag uint32) error) {
+	t.Cleanup(func() { renamex = unix.RenamexNp })
+	renamex = fake
+}
+
+func TestFinish_WithoutExclusiveRename(t *testing.T) {
+	for name, missing := range map[string]uint32{
+		"exFAT": unix.RENAME_EXCL | unix.RENAME_SWAP,
+		"HFS+":  unix.RENAME_SWAP,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeRenamex(t, func(from, to string, flag uint32) error {
+				if flag&missing != 0 {
+					return unix.ENOTSUP
+				}
+				return unix.RenamexNp(from, to, flag)
+			})
+			dir := t.TempDir()
+			for range 2 {
+				build(t, dir, []Dir{{1, 0, "/r", 1}}, nil)
+				time.Sleep(2 * time.Millisecond)
+			}
+			if got := names(t, dir); len(got) != 3 {
+				t.Errorf("data_dir has %q, want two indexes and %s", got, current)
+			}
+			w, err := Create(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(w.path, []byte("not ours"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := finish(t, w); err == nil {
+				t.Error("Finish reported success")
+			}
+			if got := content(t, w.path); got != "not ours" {
+				t.Error("a file at the final path was replaced")
+			}
+		})
+	}
+}
+
+// Another program can replace current.db after the check, and again before it is put back.
+func TestFinish_CurrentReplacedDuringTheSwitch(t *testing.T) {
+	for replacements := 1; replacements <= 2; replacements++ {
+		t.Run(fmt.Sprint(replacements), func(t *testing.T) {
+			dir := t.TempDir()
+			build(t, dir, []Dir{{1, 0, "/first", 1}}, nil)
+			time.Sleep(2 * time.Millisecond)
+			n := 0
+			fakeRenamex(t, func(from, to string, flag uint32) error {
+				if flag == unix.RENAME_SWAP && n < replacements {
+					n++
+					if err := os.Remove(to); err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(to, []byte(fmt.Sprint("not ours ", n)), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				return unix.RenamexNp(from, to, flag)
+			})
+			w, err := Create(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := finish(t, w); err == nil {
+				t.Error("Finish reported success")
+			}
+			var kept []string
+			for _, n := range names(t, dir) {
+				if c := content(t, filepath.Join(dir, n)); strings.HasPrefix(c, "not ours") {
+					kept = append(kept, c)
+				}
+			}
+			if len(kept) != replacements {
+				t.Errorf("kept %q, want %d files", kept, replacements)
+			}
+		})
 	}
 }

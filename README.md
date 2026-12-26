@@ -58,8 +58,12 @@ This writes a new `index-<timestamp>.db` to `data_dir` and points `current.db` a
 
 - `data_dir` must already exist. diskmap won't create it, in case it is on a drive that isn't mounted.
 - If the export is cut off or malformed, the import fails and `current.db` stays as it was. An import you
-  interrupt leaves `index-*.db.partial*` files, which you can delete.
+  interrupt leaves `index-*.db.partial*` or `index-*.db.link` files, which you can delete.
 - A file with several hard links counts once in each folder's size, so a folder can show more than gdu does.
+- Hard links are matched by disk and inode. If the scan covers several disks, use an export made straight from
+  the scan: one that gdu made from its own database doesn't say which disk a file is on, so files can be merged.
+- `current.db` is only ever replaced if it is a link to an index. Anything else there makes the import fail.
+  On exFAT, FAT32 and HFS+ drives this is checked just before the switch, so don't change `current.db` during an import.
 - For folders, `dirs.mtime` is the newest time anywhere below them, because that is what gdu exports.
 
 ## Config

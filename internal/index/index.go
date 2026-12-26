@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
@@ -35,12 +36,14 @@ type Dir struct {
 }
 
 // File is anything that is not a folder. Nlink 0 means unknown, and then an Ino
-// marks the file as a hard link.
+// marks the file as a hard link. Links are matched by Dev and Ino, so a sender that
+// crosses filesystems must set Dev.
 type File struct {
 	Dir             int64
 	Name            string
 	Size, Allocated int64
-	Mtime           int64 // unix seconds, 0 if unknown
+	Mtime           int64  // unix seconds, 0 if unknown
+	Dev             uint64 // 0 if unknown
 	Ino, Nlink      uint64
 }
 
@@ -71,7 +74,8 @@ type Writer struct {
 	done    chan struct{} // closed when the writing goroutine ends
 	err     error         // read only after done is closed
 	path    string        // final path; ".partial" is added until Finish renames it
-	renamed bool
+	linked  bool          // the ".link" file is ours
+	renamed bool          // the file at path is ours
 	db      *sql.DB
 	conn    *sql.Conn
 	totals  totals
@@ -90,8 +94,8 @@ func Create(dataDir string) (*Writer, error) {
 	} else if !st.IsDir() {
 		return nil, fmt.Errorf("data_dir %s is not a folder", dataDir)
 	}
-	if st, err := os.Lstat(filepath.Join(dataDir, current)); err == nil && st.Mode()&fs.ModeSymlink == 0 {
-		return nil, fmt.Errorf("%s in data_dir is not a symlink; move it away first", current)
+	if err := checkCurrent(filepath.Join(dataDir, current)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 
 	w := &Writer{
@@ -104,8 +108,7 @@ func Create(dataDir string) (*Writer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create index: %w", err)
 	}
-	f.Close()
-	if err := w.open(); err != nil {
+	if err := errors.Join(f.Close(), w.open()); err != nil {
 		return nil, errors.Join(fmt.Errorf("create index: %w", err), w.remove())
 	}
 	go func() {
@@ -186,12 +189,12 @@ func (w *Writer) load() error {
 	if err != nil {
 		return err
 	}
-	defer addDir.Close()
-	addFile, err := w.prepare("INSERT INTO files VALUES (?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0))")
+	defer func() { _ = addDir.Close() }()
+	addFile, err := w.prepare("INSERT INTO files VALUES (?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0))")
 	if err != nil {
 		return err
 	}
-	defer addFile.Close()
+	defer func() { _ = addFile.Close() }()
 
 	if err := w.exec("BEGIN"); err != nil {
 		return err
@@ -211,7 +214,7 @@ func (w *Writer) load() error {
 			if err := w.totals.addFile(f); err != nil {
 				return err
 			}
-			if _, err := addFile.Exec(f.Dir, f.Name, f.Size, f.Allocated, f.Mtime, int64(f.Ino), int64(f.Nlink)); err != nil {
+			if _, err := addFile.Exec(f.Dir, f.Name, f.Size, f.Allocated, f.Mtime, int64(f.Dev), int64(f.Ino), int64(f.Nlink)); err != nil {
 				return fmt.Errorf("file %q: %w", f.Name, err)
 			}
 		}
@@ -265,7 +268,7 @@ func (w *Writer) writeTotals() error {
 	if err != nil {
 		return err
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 	for id, d := range w.totals.dirs {
 		if !d.known {
 			continue
@@ -286,16 +289,108 @@ func (w *Writer) publish() error {
 	if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		return err
 	}
+	dir, err := os.Open(filepath.Dir(w.path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }() // also releases the lock
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+		return fmt.Errorf("lock data_dir: %w", err)
+	}
 	// The link is relative, so it still works if the drive mounts somewhere else.
 	link := w.path + ".link"
 	if err := os.Symlink(filepath.Base(w.path), link); err != nil {
 		return err
 	}
-	if err := os.Rename(w.partial(), w.path); err != nil {
+	w.linked = true
+	if err := renameNew(w.partial(), w.path); err != nil {
 		return err
 	}
 	w.renamed = true
-	return os.Rename(link, filepath.Join(filepath.Dir(w.path), current))
+	return w.switchCurrent(link)
+}
+
+// renamex is replaced in tests.
+var renamex = unix.RenamexNp
+
+// renameNew renames a file and fails if something is already at to.
+func renameNew(from, to string) error {
+	err := renamex(from, to, unix.RENAME_EXCL)
+	if errors.Is(err, unix.ENOTSUP) {
+		// exFAT and FAT32 can only be checked just before the rename.
+		if _, err = os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
+			return os.Rename(from, to)
+		} else if err == nil {
+			err = fs.ErrExist
+		}
+	}
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	return nil
+}
+
+// switchCurrent puts link at current.db without overwriting anything but a link to an index.
+func (w *Writer) switchCurrent(link string) error {
+	path := filepath.Join(filepath.Dir(w.path), current)
+	err := renameNew(link, path)
+	if err == nil {
+		w.linked = false
+		return nil
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if err := checkCurrent(path); err != nil {
+		return err
+	}
+	err = renamex(link, path, unix.RENAME_SWAP)
+	if errors.Is(err, unix.ENOTSUP) { // HFS+, exFAT and FAT32
+		if err := os.Rename(link, path); err != nil {
+			return err
+		}
+		w.linked = false
+		return nil
+	}
+	if err != nil {
+		return &os.LinkError{Op: "swap", Old: link, New: path, Err: err}
+	}
+	// The swap moved the old entry to link. Another program can have replaced it since the
+	// check, and then it goes back.
+	if err := checkCurrent(link); err != nil {
+		if back := renamex(link, path, unix.RENAME_SWAP); back != nil {
+			w.linked, w.renamed = false, false
+			return fmt.Errorf("%w; it is now at %s: %w", err, link, back)
+		}
+		// Swapping back returns whatever is at current.db by now, which may not be our link.
+		to, _ := os.Readlink(link)
+		w.linked = to == filepath.Base(w.path)
+		return err
+	}
+	w.linked = false
+	// An error here would delete the index that is now current; a leftover link is harmless.
+	_ = os.Remove(link)
+	return nil
+}
+
+// checkCurrent returns an error unless path is a symlink to an index next to it. The index
+// itself may be gone.
+func checkCurrent(path string) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if st.Mode()&fs.ModeSymlink == 0 {
+		return fmt.Errorf("%s in data_dir is not a symlink; move it away first", current)
+	}
+	to, err := os.Readlink(path)
+	if err != nil {
+		return err
+	}
+	if ok, _ := filepath.Match("index-*.db", to); !ok {
+		return fmt.Errorf("%s in data_dir links to %s, which is not an index; move it away first", current, to)
+	}
+	return nil
 }
 
 func (w *Writer) close() error {
@@ -314,7 +409,10 @@ func (w *Writer) close() error {
 func (w *Writer) remove() error {
 	errs := []error{w.close()}
 	p := w.partial()
-	paths := []string{p, p + "-wal", p + "-shm", w.path + ".link"}
+	paths := []string{p, p + "-wal", p + "-shm"}
+	if w.linked {
+		paths = append(paths, w.path+".link")
+	}
 	if w.renamed {
 		paths = append(paths, w.path)
 	}
