@@ -5,20 +5,35 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"time"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/gduimport"
+	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/rusttargets"
 )
 
-const usage = "usage: diskmap rust-targets [--apply] [path...]"
+const (
+	usageImport      = "diskmap import <gdu.json>"
+	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
+)
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "rust-targets" {
-		fmt.Fprintln(os.Stderr, usage)
+	commands := map[string]func([]string) error{
+		"import":       func(args []string) error { return importGDU(args, os.Stdout) },
+		"rust-targets": rustTargets,
+	}
+	var run func([]string) error
+	if len(os.Args) > 1 {
+		run = commands[os.Args[1]]
+	}
+	if run == nil {
+		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n", usageImport, usageRustTargets)
 		os.Exit(2)
 	}
-	if err := rustTargets(os.Args[2:]); err != nil {
+	if err := run(os.Args[2:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
@@ -27,12 +42,56 @@ func main() {
 	}
 }
 
-func rustTargets(args []string) error {
-	flags := flag.NewFlagSet("rust-targets", flag.ContinueOnError)
+func newFlags(name, usage string) *flag.FlagSet {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, usage)
+		fmt.Fprintln(os.Stderr, "usage:", usage)
 		flags.PrintDefaults()
 	}
+	return flags
+}
+
+func importGDU(args []string, out io.Writer) error {
+	flags := newFlags("import", usageImport)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 1 {
+		return errors.New("usage: " + usageImport)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(flags.Arg(0))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
+	start := time.Now()
+	w, err := index.Create(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	scan, unreadable, err := gduimport.Read(in, w)
+	if err != nil {
+		return errors.Join(err, w.Abort())
+	}
+	res, err := w.Finish(scan)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "Indexed %d files in %d folders, %.1f GiB allocated, in %s\n%s\n",
+		res.Files, res.Dirs, float64(res.Allocated)/(1<<30), time.Since(start).Round(time.Millisecond), res.Path)
+	if unreadable > 0 {
+		_, _ = fmt.Fprintf(out, "gdu could not read %d folders, so their contents are missing.\n", unreadable)
+	}
+	return nil
+}
+
+func rustTargets(args []string) error {
+	flags := newFlags("rust-targets", usageRustTargets)
 	apply := flags.Bool("apply", false, "move the folders instead of only listing them")
 	if err := flags.Parse(args); err != nil {
 		return err

@@ -46,6 +46,26 @@ must be mounted and have room for each folder plus 1 GiB. A destination that lea
 - `cargo clean` removes only the symlink, so the copy stays on the drive. After the next build, diskmap
   skips the project and names the earlier copy. Delete that copy yourself, then run again.
 
+### Import a gdu scan
+Build the index from a [gdu](https://github.com/dundee/gdu) export:
+
+```sh
+gdu -n -x -o scan.json ~        # Homebrew installs it as gdu-go
+diskmap import scan.json
+```
+
+This writes a new `index-<timestamp>.db` to `data_dir` and points `current.db` at it. Earlier indexes are kept.
+
+- `data_dir` must already exist. diskmap won't create it, in case it is on a drive that isn't mounted.
+- If the export is cut off or malformed, the import fails and `current.db` stays as it was. An import you
+  interrupt leaves `index-*.db.partial*` or `index-*.db.link` files, which you can delete.
+- A file with several hard links counts once in each folder's size, so a folder can show more than gdu does.
+- Hard links are matched by disk and inode. If the scan covers several disks, use an export made straight from
+  the scan: one that gdu made from its own database doesn't say which disk a file is on, so files can be merged.
+- `current.db` is only ever replaced if it is a link to an index. Anything else there makes the import fail.
+  On exFAT, FAT32 and HFS+ drives this is checked just before the switch, so don't change `current.db` during an import.
+- For folders, `dirs.mtime` is the newest time anywhere below them, because that is what gdu exports.
+
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.
 Real paths belong there, not in this repo.

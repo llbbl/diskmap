@@ -1,0 +1,33 @@
+CREATE TABLE scans (
+	id INTEGER PRIMARY KEY,
+	started_at INTEGER, -- unix seconds; NULL when the source doesn't record it
+	finished_at INTEGER,
+	roots TEXT NOT NULL, -- JSON array of paths
+	source TEXT NOT NULL, -- 'walk' or 'gdu'
+	dirs INTEGER NOT NULL,
+	files INTEGER NOT NULL
+);
+CREATE TABLE dirs (
+	id INTEGER PRIMARY KEY,
+	parent_id INTEGER, -- NULL for a root, whose name is its full path
+	name TEXT NOT NULL,
+	mtime INTEGER -- unix seconds; a gdu export has the newest time in the subtree here
+);
+CREATE TABLE files (
+	dir_id INTEGER NOT NULL,
+	name TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	allocated INTEGER NOT NULL,
+	mtime INTEGER,
+	dev INTEGER, -- a gdu import has this for hard links below another mount only
+	ino INTEGER, -- a gdu export has this for hard links only
+	nlink INTEGER -- a gdu export never has this
+);
+-- Whole subtree. An inode's size counts once per folder; files counts every link.
+CREATE TABLE dir_totals (
+	dir_id INTEGER PRIMARY KEY,
+	bytes INTEGER NOT NULL,
+	allocated INTEGER NOT NULL,
+	files INTEGER NOT NULL,
+	newest_mtime INTEGER -- files only: adding or deleting a file updates its folder's own mtime
+);
