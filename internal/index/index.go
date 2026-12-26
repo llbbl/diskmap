@@ -311,13 +311,13 @@ func (w *Writer) publish() error {
 }
 
 // renamex is replaced in tests.
-var renamex = unix.RenamexNp
+var renamex = sysRename
 
 // renameNew renames a file and fails if something is already at to.
 func renameNew(from, to string) error {
-	err := renamex(from, to, unix.RENAME_EXCL)
+	err := renamex(from, to, renameExcl)
 	if errors.Is(err, unix.ENOTSUP) {
-		// exFAT and FAT32 can only be checked just before the rename.
+		// exFAT, FAT32 and some network filesystems can only be checked just before the rename.
 		if _, err = os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
 			return os.Rename(from, to)
 		} else if err == nil {
@@ -344,8 +344,8 @@ func (w *Writer) switchCurrent(link string) error {
 	if err := checkCurrent(path); err != nil {
 		return err
 	}
-	err = renamex(link, path, unix.RENAME_SWAP)
-	if errors.Is(err, unix.ENOTSUP) { // HFS+, exFAT and FAT32
+	err = renamex(link, path, renameSwap)
+	if errors.Is(err, unix.ENOTSUP) { // such as HFS+, exFAT and FAT32
 		if err := os.Rename(link, path); err != nil {
 			return err
 		}
@@ -358,7 +358,7 @@ func (w *Writer) switchCurrent(link string) error {
 	// The swap moved the old entry to link. Another program can have replaced it since the
 	// check, and then it goes back.
 	if err := checkCurrent(link); err != nil {
-		if back := renamex(link, path, unix.RENAME_SWAP); back != nil {
+		if back := renamex(link, path, renameSwap); back != nil {
 			w.linked, w.renamed = false, false
 			return fmt.Errorf("%w; it is now at %s: %w", err, link, back)
 		}

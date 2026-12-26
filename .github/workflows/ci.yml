@@ -84,7 +84,7 @@ jobs:
         run: golangci-lint run ./...
 
   linux:
-    name: Linux — config only
+    name: Linux — config, index and import
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -92,6 +92,6 @@ jobs:
       - *go
       - *isolate
       - name: Vet
-        run: go vet ./internal/config
+        run: go vet ./internal/config ./internal/index ./internal/gduimport
       - name: Tests
-        run: go test -count=1 ./internal/config
+        run: go test -count=1 ./internal/config ./internal/index ./internal/gduimport

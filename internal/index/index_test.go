@@ -469,21 +469,21 @@ func TestFinish_RejectsTotalsThatOverflow(t *testing.T) {
 }
 
 func fakeRenamex(t *testing.T, fake func(from, to string, flag uint32) error) {
-	t.Cleanup(func() { renamex = unix.RenamexNp })
+	t.Cleanup(func() { renamex = sysRename })
 	renamex = fake
 }
 
 func TestFinish_WithoutExclusiveRename(t *testing.T) {
 	for name, missing := range map[string]uint32{
-		"exFAT": unix.RENAME_EXCL | unix.RENAME_SWAP,
-		"HFS+":  unix.RENAME_SWAP,
+		"exFAT": renameExcl | renameSwap,
+		"HFS+":  renameSwap,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakeRenamex(t, func(from, to string, flag uint32) error {
 				if flag&missing != 0 {
 					return unix.ENOTSUP
 				}
-				return unix.RenamexNp(from, to, flag)
+				return sysRename(from, to, flag)
 			})
 			dir := t.TempDir()
 			for range 2 {
@@ -519,7 +519,7 @@ func TestFinish_CurrentReplacedDuringTheSwitch(t *testing.T) {
 			time.Sleep(2 * time.Millisecond)
 			n := 0
 			fakeRenamex(t, func(from, to string, flag uint32) error {
-				if flag == unix.RENAME_SWAP && n < replacements {
+				if flag == renameSwap && n < replacements {
 					n++
 					if err := os.Remove(to); err != nil {
 						t.Error(err)
@@ -528,7 +528,7 @@ func TestFinish_CurrentReplacedDuringTheSwitch(t *testing.T) {
 						t.Error(err)
 					}
 				}
-				return unix.RenamexNp(from, to, flag)
+				return sysRename(from, to, flag)
 			})
 			w, err := Create(dir)
 			if err != nil {
