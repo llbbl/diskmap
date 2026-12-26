@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
-	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/rusttargets"
 )
 
@@ -81,29 +81,14 @@ func importGDU(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	in, err := os.Open(flags.Arg(0))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-
-	start := time.Now()
-	w, err := index.Create(cfg.DataDir)
-	if err != nil {
-		return err
-	}
-	scan, unreadable, err := gduimport.Read(in, w)
-	if err != nil {
-		return errors.Join(err, w.Abort())
-	}
-	res, err := w.Finish(scan)
+	res, err := gduimport.Import(context.Background(), gduimport.Request{Path: flags.Arg(0), DataDir: cfg.DataDir}, nil)
 	if err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "Indexed %d files in %d folders, %.1f GiB allocated, in %s\n%s\n",
-		res.Files, res.Dirs, float64(res.Allocated)/(1<<30), time.Since(start).Round(time.Millisecond), res.Path)
-	if unreadable > 0 {
-		_, _ = fmt.Fprintf(out, "gdu could not read %d folders, so their contents are missing.\n", unreadable)
+		res.Files, res.Dirs, float64(res.Allocated)/(1<<30), res.Elapsed.Round(time.Millisecond), res.Path)
+	if res.Warnings > 0 {
+		_, _ = fmt.Fprintf(out, "gdu could not read %d folders, so their contents are missing.\n", res.Warnings)
 	}
 	return nil
 }

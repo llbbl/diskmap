@@ -82,12 +82,18 @@ func Run(out io.Writer) int {
 	return run(out, system())
 }
 
-func run(out io.Writer, p Probes) int {
+// Check returns the findings of a full check, which can take several seconds. A config
+// that can't be loaded is a finding too.
+func Check() []Finding { return findings(system()) }
+
+func run(out io.Writer, p Probes) int { return report(out, findings(p)) }
+
+func findings(p Probes) []Finding {
 	cfg, err := ask(p.Timeout, config.Load)
 	if err != nil {
-		return report(out, []Finding{configProblem(err)})
+		return []Finding{configProblem(err)}
 	}
-	return report(out, check(cfg, p))
+	return check(cfg, p)
 }
 
 func configProblem(err error) Finding {

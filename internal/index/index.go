@@ -1,4 +1,4 @@
-// Package index writes a scan into a new SQLite database.
+// Package index writes a scan into a new SQLite database and reads finished ones.
 package index
 
 import (
@@ -81,18 +81,26 @@ type Writer struct {
 	totals  totals
 }
 
-// Create starts a new index in dataDir, which must exist.
-func Create(dataDir string) (*Writer, error) {
+// checkDataDir returns an error unless dataDir is a folder that exists.
+func checkDataDir(dataDir string) error {
 	if dataDir == "" {
-		return nil, errors.New("data_dir is not set in the config")
+		return errors.New("data_dir is not set in the config")
 	}
 	// Creating a missing folder would silently fill the internal disk when the drive is unplugged.
 	if st, err := os.Stat(dataDir); errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("data_dir %s does not exist; drive not mounted?", dataDir)
+		return fmt.Errorf("data_dir %s does not exist; drive not mounted?", dataDir)
 	} else if err != nil {
-		return nil, fmt.Errorf("data_dir: %w", err)
+		return fmt.Errorf("data_dir: %w", err)
 	} else if !st.IsDir() {
-		return nil, fmt.Errorf("data_dir %s is not a folder", dataDir)
+		return fmt.Errorf("data_dir %s is not a folder", dataDir)
+	}
+	return nil
+}
+
+// Create starts a new index in dataDir, which must exist.
+func Create(dataDir string) (*Writer, error) {
+	if err := checkDataDir(dataDir); err != nil {
+		return nil, err
 	}
 	if err := checkCurrent(filepath.Join(dataDir, current)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err

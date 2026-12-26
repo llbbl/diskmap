@@ -1,0 +1,201 @@
+package index
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+)
+
+// Open returns one of these, or an error that matches fs.ErrNotExist if the file is gone.
+var (
+	ErrIncompatible = errors.New("made by another version of diskmap, or not an index")
+	ErrUnreadable   = errors.New("index can't be read")
+)
+
+// MaxPage is the largest number of entries Children returns at once.
+const MaxPage = 1000
+
+// Snapshot is a finished index in data_dir. Its path identifies it, because every index
+// calls its own scan number 1.
+type Snapshot struct {
+	Path    string
+	Current bool // the latest one published
+}
+
+// Snapshots lists the finished indexes in dataDir, newest first. None is current if
+// current.db is missing or doesn't lead to one of them.
+func Snapshots(dataDir string) ([]Snapshot, error) {
+	if err := checkDataDir(dataDir); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("data_dir: %w", err)
+	}
+	latest, err := os.Readlink(filepath.Join(dataDir, current))
+	if err != nil {
+		latest = ""
+	}
+	var found []Snapshot
+	for _, e := range entries {
+		// The pattern leaves out ".partial", ".link", "-wal", "-shm" and "-journal" files.
+		if ok, _ := filepath.Match("index-*.db", e.Name()); ok && e.Type().IsRegular() {
+			found = append(found, Snapshot{Path: filepath.Join(dataDir, e.Name()), Current: e.Name() == latest})
+		}
+	}
+	slices.Reverse(found) // the names contain the time, and ReadDir sorts by name
+	return found, nil
+}
+
+// Summary describes the scan in an index. Times are zero if unknown.
+type Summary struct {
+	Source                string // "walk" or "gdu"
+	Roots                 []string
+	StartedAt, FinishedAt time.Time
+	Dirs, Files           int64
+	Allocated             int64 // sum over the roots
+}
+
+// Reader reads one finished index and never changes it. It is safe for concurrent use.
+type Reader struct {
+	db      *sql.DB
+	summary Summary
+}
+
+// Open opens the index at path, which must be the index itself: a link such as current.db
+// could lead to another index later.
+func Open(path string) (*Reader, error) {
+	r, err := open(path)
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrIncompatible) {
+		return r, err
+	}
+	return nil, fmt.Errorf("%w: %w", ErrUnreadable, err)
+}
+
+func open(path string) (*Reader, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	// SQLite's own error doesn't say why a file can't be opened.
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	_ = f.Close()
+
+	// A finished index never changes, so "immutable" is safe. It keeps SQLite from locking
+	// the file or creating others next to it, and memory-only sorting avoids temporary files.
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path,
+		RawQuery: "mode=ro&immutable=1&_pragma=temp_store(memory)"}).String())
+	if err != nil {
+		return nil, err
+	}
+	r := &Reader{db: db}
+	if err := r.load(); err != nil {
+		return nil, errors.Join(fmt.Errorf("%s: %w", path, err), db.Close())
+	}
+	return r, nil
+}
+
+func (r *Reader) load() error {
+	var version int
+	if err := r.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version != schemaVersion {
+		return fmt.Errorf("schema version %d instead of %d: %w", version, schemaVersion, ErrIncompatible)
+	}
+	s := &r.summary
+	var started, finished sql.NullInt64
+	var roots string
+	err := r.db.QueryRow(`SELECT source, roots, started_at, finished_at, dirs, files,
+		(SELECT IFNULL(sum(allocated), 0) FROM dirs JOIN dir_totals ON dir_id = id WHERE parent_id IS NULL)
+		FROM scans`).Scan(&s.Source, &roots, &started, &finished, &s.Dirs, &s.Files, &s.Allocated)
+	if err != nil {
+		return err
+	}
+	s.StartedAt, s.FinishedAt = unixTime(started), unixTime(finished)
+	return json.Unmarshal([]byte(roots), &s.Roots)
+}
+
+func unixTime(sec sql.NullInt64) time.Time {
+	if !sec.Valid {
+		return time.Time{}
+	}
+	return time.Unix(sec.Int64, 0)
+}
+
+// Close releases the index.
+func (r *Reader) Close() error { return r.db.Close() }
+
+// Summary returns the details of the scan.
+func (r *Reader) Summary() Summary { return r.summary }
+
+// Order is how Children sorts.
+type Order int
+
+const (
+	BySize Order = iota // most allocated bytes first
+	ByName              // by the bytes of the name, so upper case comes first
+)
+
+// Entry is a folder or a file. A folder's numbers cover everything below it.
+type Entry struct {
+	Dir             int64  // the folder's ID, 0 for a file
+	Name            string // as stored, so it can hold control characters or invalid UTF-8
+	Size, Allocated int64
+	Files           int64     // files below a folder, 0 for a file
+	Mtime           time.Time // for a folder, of its newest file; zero if unknown
+}
+
+// Children returns up to limit entries directly inside folder dir, after skipping offset of
+// them; a shorter page is the last. Folder 0 holds the roots, whose names are full paths.
+// The order is total, so pages never overlap or miss an entry.
+func (r *Reader) Children(ctx context.Context, dir int64, by Order, offset, limit int) ([]Entry, error) {
+	if offset < 0 || limit < 1 || limit > MaxPage {
+		return nil, fmt.Errorf("invalid page: offset %d, limit %d", offset, limit)
+	}
+	order := "allocated DESC, name, id, row"
+	if by == ByName {
+		order = "name, id, row"
+	}
+	rows, err := r.db.QueryContext(ctx, childrenQuery+order+" LIMIT ? OFFSET ?", dir, dir, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("read folder: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var page []Entry
+	for rows.Next() {
+		var e Entry
+		var row int64
+		var mtime sql.NullInt64
+		if err := rows.Scan(&e.Dir, &row, &e.Name, &e.Size, &e.Allocated, &e.Files, &mtime); err != nil {
+			return nil, fmt.Errorf("read folder: %w", err)
+		}
+		e.Mtime = unixTime(mtime)
+		page = append(page, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read folder: %w", err)
+	}
+	return page, nil
+}
+
+const childrenQuery = `
+	SELECT id, 0 AS row, name, bytes, allocated, files, newest_mtime
+	FROM dirs JOIN dir_totals ON dir_id = id WHERE parent_id IS NULLIF(?, 0)
+	UNION ALL
+	SELECT 0, rowid, name, size, allocated, 0, mtime FROM files WHERE dir_id = ?
+	ORDER BY `
