@@ -1,0 +1,8 @@
+# Private: plans and notes (_/), scan output with real file paths (data/).
+_/
+data/
+# LLM context files and tool dot-directories stay local.
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.*/

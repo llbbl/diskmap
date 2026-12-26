@@ -1,0 +1,26 @@
+# Copy to ~/.config/diskmap/config.toml (or set DISKMAP_CONFIG) and edit.
+
+# Index database and scan exports.
+data_dir = "~/diskmap-data"
+
+[scan]
+roots = ["/System/Volumes/Data"]
+one_filesystem = true
+# Cloud-synced placeholders report misleading sizes.
+exclude = ["~/Library/CloudStorage", "~/Library/Mobile Documents"]
+
+[rules]
+stale_days = 90         # build output is stale when its project is untouched this long
+nas_after_days = 365    # user data unused this long is offered for archive storage
+
+# Fast external drive for things still in use.
+[destinations.external]
+root = "/Volumes/External"
+rust_targets = "/Volumes/External/rust-target"
+
+# Archive storage, such as a NAS share.
+[destinations.nas]
+root = "/Volumes/Archive"
+[destinations.nas.mirror]
+"~/Downloads" = "/Volumes/Archive/Downloads"
+"~/Documents" = "/Volumes/Archive/Documents"
