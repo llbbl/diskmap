@@ -1,0 +1,117 @@
+// Package config finds and loads the diskmap config file.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Config holds the settings the current commands use; other keys are ignored.
+type Config struct {
+	// Path is the file the config was read from.
+	Path    string `toml:"-"`
+	DataDir string `toml:"data_dir"`
+	Scan    struct {
+		Exclude []string `toml:"exclude"`
+	} `toml:"scan"`
+	Destinations map[string]Destination `toml:"destinations"`
+}
+
+// Destination is a drive or share that data can be moved to.
+type Destination struct {
+	Root        string `toml:"root"`
+	RustTargets string `toml:"rust_targets"`
+}
+
+// Path returns the config file to use. The first variable that is set wins even
+// if its file is missing, so a mistyped test config never falls back to the real one.
+func Path() (string, error) {
+	if p := os.Getenv("DISKMAP_CONFIG"); p != "" {
+		return filepath.Abs(p)
+	}
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return filepath.Abs(filepath.Join(dir, "diskmap", "config.toml"))
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "diskmap", "config.toml"), nil
+}
+
+// Load reads the config file and expands every path in it.
+func Load() (*Config, error) {
+	path, err := Path()
+	if err != nil {
+		return nil, fmt.Errorf("find config: %w", err)
+	}
+	cfg := &Config{Path: path}
+	if _, err := toml.DecodeFile(path, cfg); err != nil {
+		return nil, fmt.Errorf("load config %s: %w", path, err)
+	}
+	if cfg.DataDir, err = expand(cfg.DataDir); err != nil {
+		return nil, fmt.Errorf("config data_dir: %w", err)
+	}
+	for i, p := range cfg.Scan.Exclude {
+		if cfg.Scan.Exclude[i], err = expand(p); err != nil {
+			return nil, fmt.Errorf("config scan.exclude: %w", err)
+		}
+	}
+	for name, d := range cfg.Destinations {
+		if d.Root, err = expand(d.Root); err != nil {
+			return nil, fmt.Errorf("config destinations.%s.root: %w", name, err)
+		}
+		if d.RustTargets, err = expand(d.RustTargets); err != nil {
+			return nil, fmt.Errorf("config destinations.%s.rust_targets: %w", name, err)
+		}
+		cfg.Destinations[name] = d
+	}
+	return cfg, nil
+}
+
+// RustTargets returns the one destination that sets rust_targets.
+func (c *Config) RustTargets() (Destination, error) {
+	var found []Destination
+	for name, d := range c.Destinations {
+		if d.RustTargets == "" {
+			continue
+		}
+		// The mount check looks at root, so it only protects folders inside root.
+		if d.Root == "" || !Within(d.Root, d.RustTargets) {
+			return Destination{}, fmt.Errorf("config destinations.%s: rust_targets must be inside root", name)
+		}
+		found = append(found, d)
+	}
+	if len(found) != 1 {
+		return Destination{}, fmt.Errorf("config: exactly one destination must set rust_targets, found %d", len(found))
+	}
+	return found[0], nil
+}
+
+// Within reports whether path is dir or below it, comparing whole path components.
+func Within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+func expand(p string) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	if !filepath.IsAbs(p) {
+		return "", errors.New("path must be absolute or start with ~/: " + p)
+	}
+	return filepath.Clean(p), nil
+}
