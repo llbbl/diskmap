@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +133,7 @@ func (r *runner) move(dir, dest string, size totals, resume bool) error {
 	r.step("renamed")
 
 	var sum totals
+	var verified map[string]entry // the copy as it was checked, if this run made it
 	if placed {
 		// A logged move can lose its symlink, to cargo clean for example, while the old folder
 		// is being removed. What is left of that folder must never become target again.
@@ -142,18 +144,26 @@ func (r *runner) move(dir, dest string, size totals, resume bool) error {
 			}
 			return restore(dir, err)
 		}
-	} else if sum, err = r.copyVerified(old, dest, own); err != nil {
+	} else if sum, verified, err = r.copyVerified(old, dest, own); err != nil {
 		return restore(dir, err)
 	}
 	r.step("placed")
 
+	matches := true
 	giveUp := func(cause error) error {
-		// Once a move is logged its link may have been built through, so the copy can hold
-		// files the original lacks and must not go back to staging.
-		if logged != nil {
+		// What goes back to staging gets discarded. A copy from an earlier run may have been
+		// linked and built through, and a changed one holds data that is nowhere else.
+		if !placed {
+			now, _, err := scan(dest)
+			if err == nil && maps.Equal(now, verified) {
+				return r.unplace(dir, dest, own, cause)
+			}
+			matches = false
+		}
+		if !matches {
 			return keptError(old, dest, cause)
 		}
-		return r.unplace(dir, dest, own, cause)
+		return fmt.Errorf("%w; the original at %s and its copy at %s were both kept, run again to finish the move", cause, old, dest)
 	}
 
 	// The copy must have its final name on disk before anything refers to it, or a power
@@ -162,6 +172,7 @@ func (r *runner) move(dir, dest string, size totals, resume bool) error {
 	if err == nil {
 		// A program that opened a file before the rename can still have written to it.
 		_, err = compare(old, dest, logged)
+		matches = err == nil
 	}
 	if err != nil {
 		return giveUp(err)
@@ -209,25 +220,31 @@ func (r *runner) checkRoom(size totals) error {
 	return nil
 }
 
-func (r *runner) copyVerified(old, dest string, own owner) (totals, error) {
+// copyVerified returns the totals of old and the entries of the copy.
+func (r *runner) copyVerified(old, dest string, own owner) (totals, map[string]entry, error) {
 	entry := r.stagingEntry(dest)
 	// Before anything is created, or a vanished drive would get its copy on the disk below.
 	if err := r.checkContained(entry); err != nil {
-		return totals{}, err
+		return totals{}, nil, err
 	}
 	if err := createStaging(entry, own); err != nil {
-		return totals{}, fmt.Errorf("prepare staging: %w", err)
+		return totals{}, nil, fmt.Errorf("prepare staging: %w", err)
 	}
 	data := filepath.Join(entry, stagedData)
 	if err := copyTree(old, data, func() { r.step("file") }); err != nil {
-		return totals{}, err
+		return totals{}, nil, err
 	}
 	r.step("copied")
+	// Listed before the check, so a write during the check shows up as a change later.
+	verified, _, err := scan(data)
+	if err != nil {
+		return totals{}, nil, err
+	}
 	sum, err := compare(old, data, nil)
 	if err != nil {
-		return totals{}, err
+		return totals{}, nil, err
 	}
-	return sum, os.Rename(data, dest)
+	return sum, verified, os.Rename(data, dest)
 }
 
 func restore(dir string, cause error) error {
