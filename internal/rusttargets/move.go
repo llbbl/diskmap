@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	oldSuffix     = ".diskmap-old"
-	partialSuffix = ".diskmap-partial"
+	oldSuffix = ".diskmap-old"
 
 	// roomMargin is the free space a move must leave on the destination.
 	roomMargin = 1 << 30
@@ -79,12 +78,42 @@ func (r *runner) inspect(dir string) (state, string, error) {
 }
 
 // move starts or resumes a move whose symlink doesn't exist yet. The old folder
-// stays untouched until finish, so every failure here can put it back.
+// stays untouched until finish, so failures here can put it back.
 func (r *runner) move(dir, dest string, size totals, resume bool) error {
 	target, old := paths(dir)
-	if !exists(dest) {
-		// Discarded before the room check, because a partial can be what fills the drive.
-		err := discardPartial(dest)
+	src := target
+	if resume {
+		src = old
+	}
+	own, err := ownerOf(target, src)
+	if err != nil {
+		return err
+	}
+	if err := r.checkContained(dest); err != nil {
+		return err
+	}
+	placed := exists(dest)
+	var logged *record
+	if resume {
+		if logged, err = r.findMove(own.ID, dest); err != nil {
+			return err
+		}
+		// Removal starts only after the move is logged, so a folder logged with another copy, or
+		// with one that is gone, can be a leftover.
+		rec := logged
+		if rec == nil {
+			if rec, err = r.findMove(own.ID, ""); err != nil {
+				return err
+			}
+		}
+		if rec != nil && (logged == nil || !placed) && (size.files < rec.Files || size.bytes < rec.Bytes) {
+			return fmt.Errorf("%s was partly removed after its copy went to %s; that copy can't be used now, so nothing was changed; "+
+				"find it before you delete anything", old, rec.Dest)
+		}
+	}
+	if !placed {
+		// Discarded before the room check, because a staged copy can be what fills the drive.
+		err := r.discardStaging(dest, own)
 		if err == nil {
 			err = r.checkRoom(size)
 		}
@@ -103,50 +132,68 @@ func (r *runner) move(dir, dest string, size totals, resume bool) error {
 	r.step("renamed")
 
 	var sum totals
-	var err error
-	if exists(dest) {
-		// Left by a run that died just before the symlink, but only if it matches the old folder.
-		if sum, err = compare(old, dest); err != nil {
+	if placed {
+		// A logged move can lose its symlink, to cargo clean for example, while the old folder
+		// is being removed. What is left of that folder must never become target again.
+		if sum, err = compare(old, dest, logged); err != nil {
 			err = fmt.Errorf("%s already exists and is not a copy of this target: %w", dest, err)
+			if logged != nil {
+				return fmt.Errorf("%w; the original at %s may be partly removed, so both were kept", err, old)
+			}
+			return restore(dir, err)
 		}
-	} else {
-		sum, err = r.copyVerified(old, dest)
-	}
-	if err != nil {
+	} else if sum, err = r.copyVerified(old, dest, own); err != nil {
 		return restore(dir, err)
 	}
 	r.step("placed")
 
+	giveUp := func(cause error) error {
+		// Once a move is logged its link may have been built through, so the copy can hold
+		// files the original lacks and must not go back to staging.
+		if logged != nil {
+			return keptError(old, dest, cause)
+		}
+		return r.unplace(dir, dest, own, cause)
+	}
+
 	// The copy must have its final name on disk before anything refers to it, or a power
-	// failure can leave a link and log lines for a folder that is still a partial.
-	err = syncDir(filepath.Dir(dest))
+	// failure can leave a link and log lines for a folder that is still in staging.
+	err = syncPath(filepath.Dir(dest))
 	if err == nil {
-		// Symlink fails if anything is at target, so a recreated folder can't be replaced.
-		err = os.Symlink(dest, target)
+		// A program that opened a file before the rename can still have written to it.
+		_, err = compare(old, dest, logged)
 	}
 	if err != nil {
+		return giveUp(err)
+	}
+	// Symlink fails if anything is at target, so a recreated folder can't be replaced.
+	if err := os.Symlink(dest, target); err != nil {
 		if exists(target) {
 			return fmt.Errorf("%w; the verified copy is at %s", conflictError(dir), dest)
 		}
-		// Back to a partial, which the next run may discard; a finished copy would block it.
-		if undo := os.Rename(dest, dest+partialSuffix); undo != nil {
-			err = errors.Join(err, undo)
-		}
-		return restore(dir, err)
+		return giveUp(err)
 	}
 	r.step("linked")
 	return r.finish(dir, dest, &sum)
 }
 
-func discardPartial(dest string) error {
-	partial := dest + partialSuffix
-	if !exists(partial) {
-		return nil
+// unplace moves a placed copy back to staging, where the next run may discard it, and
+// restores the original. It keeps both if the staging entry doesn't prove whose copy it is;
+// the entry is gone before removal starts, so a partly removed original is never restored.
+func (r *runner) unplace(dir, dest string, own owner, cause error) error {
+	_, old := paths(dir)
+	entry := r.stagingEntry(dest)
+	err := r.checkContained(entry)
+	if err == nil {
+		err = checkStaging(entry, own)
 	}
-	if err := removeTree(partial); err != nil {
-		return fmt.Errorf("discard partial copy: %w", err)
+	if err == nil {
+		err = os.Rename(dest, filepath.Join(entry, stagedData))
 	}
-	return syncDir(filepath.Dir(dest))
+	if err != nil {
+		return fmt.Errorf("%w; the original at %s and the copy at %s were both kept: %w", cause, old, dest, err)
+	}
+	return restore(dir, cause)
 }
 
 func (r *runner) checkRoom(size totals) error {
@@ -162,17 +209,25 @@ func (r *runner) checkRoom(size totals) error {
 	return nil
 }
 
-func (r *runner) copyVerified(old, dest string) (totals, error) {
-	partial := dest + partialSuffix
-	if err := copyTree(old, partial, func() { r.step("file") }); err != nil {
+func (r *runner) copyVerified(old, dest string, own owner) (totals, error) {
+	entry := r.stagingEntry(dest)
+	// Before anything is created, or a vanished drive would get its copy on the disk below.
+	if err := r.checkContained(entry); err != nil {
+		return totals{}, err
+	}
+	if err := createStaging(entry, own); err != nil {
+		return totals{}, fmt.Errorf("prepare staging: %w", err)
+	}
+	data := filepath.Join(entry, stagedData)
+	if err := copyTree(old, data, func() { r.step("file") }); err != nil {
 		return totals{}, err
 	}
 	r.step("copied")
-	sum, err := compare(old, partial)
+	sum, err := compare(old, data, nil)
 	if err != nil {
 		return totals{}, err
 	}
-	return sum, os.Rename(partial, dest)
+	return sum, os.Rename(data, dest)
 }
 
 func restore(dir string, cause error) error {
@@ -202,38 +257,31 @@ type record struct {
 	Bytes  int64     `json:"bytes"`
 }
 
-// finish logs the move and removes the old folder. sum is nil when resuming; the
-// copy is then checked again unless a log line proves it was verified.
+// finish logs the move and removes the old folder. sum is nil when resuming.
 func (r *runner) finish(dir, dest string, sum *totals) error {
 	target, old := paths(dir)
-	info, err := os.Lstat(old)
+	own, err := ownerOf(target, old)
 	if err != nil {
 		return err
 	}
-	// Renaming a folder or deleting files in it changes neither its inode nor its birth time.
-	st := stat(info)
-	id := fmt.Sprintf("%x-%x", st.Ino, st.Birthtimespec.Nano())
-
-	var rec *record
-	for _, log := range r.logs {
-		if rec == nil {
-			if rec, err = findRecord(log, id, dest); err != nil {
-				return err
-			}
+	rec, err := r.findMove(own.ID, dest)
+	if err != nil {
+		return err
+	}
+	if sum == nil {
+		// A log line proves the copy was complete once, so removal may have started. It says
+		// nothing about the copy now.
+		s, err := compare(old, dest, rec)
+		if err != nil {
+			return keptError(old, dest, err)
 		}
+		sum = &s
 	}
 	if rec == nil {
-		if sum == nil {
-			s, err := compare(old, dest)
-			if err != nil {
-				return fmt.Errorf("can't confirm that %s is a full copy, so %s was kept: %w", dest, old, err)
-			}
-			sum = &s
-		}
-		rec = &record{id, time.Now().UTC(), "rust-target", target, dest, sum.files, sum.bytes}
+		rec = &record{own.ID, time.Now().UTC(), "rust-target", target, dest, sum.files, sum.bytes}
 	}
 	// Here rather than after the symlink call, so a resumed move does it too.
-	if err := syncDir(dir); err != nil {
+	if err := syncPath(dir); err != nil {
 		return fmt.Errorf("flush symlink, %s was kept: %w", old, err)
 	}
 	for _, log := range r.logs {
@@ -242,14 +290,30 @@ func (r *runner) finish(dir, dest string, sum *totals) error {
 		}
 		r.step("logged")
 	}
+	if err := r.discardStaging(dest, own); err != nil {
+		return fmt.Errorf("%w; %s was kept", err, old)
+	}
 
 	if link, err := os.Readlink(target); err != nil || link != dest || !isDir(dest) {
 		return fmt.Errorf("%s no longer links to %s, so %s was kept", target, dest, old)
+	}
+	if err := r.checkContained(dest); err != nil {
+		return fmt.Errorf("%w; %s was kept", err, old)
+	}
+	// Only narrows the window: a program that still has a file open can write to it between
+	// this check and the removal.
+	if _, err := compare(old, dest, rec); err != nil {
+		return keptError(old, dest, err)
 	}
 	if err := removeTree(old); err != nil {
 		return fmt.Errorf("moved, but removing %s failed; run again to finish: %w", old, err)
 	}
 	return nil
+}
+
+func keptError(old, dest string, cause error) error {
+	return fmt.Errorf("%s and its copy at %s don't match, so both were kept; "+
+		"compare them and delete %s yourself once nothing in it is needed: %w", old, dest, old, cause)
 }
 
 // readLog returns the records in a move log. Lines that don't parse are ignored: a
@@ -275,8 +339,19 @@ func findRecord(log, id, dest string) (*record, error) {
 		return nil, err
 	}
 	for _, rec := range recs {
-		if rec.ID == id && rec.Dest == dest {
+		if rec.ID == id && (dest == "" || rec.Dest == dest) {
 			return &rec, nil
+		}
+	}
+	return nil, nil
+}
+
+// findMove returns the record of a move from either log, or nil if there is none. An empty
+// dest matches any.
+func (r *runner) findMove(id, dest string) (*record, error) {
+	for _, log := range r.logs {
+		if rec, err := findRecord(log, id, dest); rec != nil || err != nil {
+			return rec, err
 		}
 	}
 	return nil, nil
@@ -308,7 +383,7 @@ func ensureLogged(log string, rec record) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if found == nil {
 		out, err := json.Marshal(rec)
 		if err != nil {
@@ -337,7 +412,7 @@ func ensureLogged(log string, rec record) error {
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(log))
+	return syncPath(filepath.Dir(log))
 }
 
 // prepare checks everything a move needs before the first folder is touched. The
@@ -351,15 +426,25 @@ func (r *runner) prepare() (*os.File, error) {
 	if err := os.MkdirAll(r.dest.RustTargets, 0o755); err != nil {
 		return nil, err
 	}
-	if err := syncDir(filepath.Dir(r.dest.RustTargets)); err != nil {
+	if err := syncPath(filepath.Dir(r.dest.RustTargets)); err != nil {
 		return nil, err
 	}
-	for _, log := range r.logs {
+	if err := r.checkContained(r.dest.RustTargets); err != nil {
+		return nil, err
+	}
+	var infos [2]os.FileInfo
+	for i, log := range r.logs {
 		f, err := os.OpenFile(log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 		if err != nil {
 			return nil, err
 		}
-		f.Close()
+		infos[i], err = f.Stat()
+		if err := errors.Join(err, f.Close()); err != nil {
+			return nil, err
+		}
+	}
+	if os.SameFile(infos[0], infos[1]) {
+		return nil, fmt.Errorf("move logs %s and %s are the same file; set data_dir to another folder", r.logs[0], r.logs[1])
 	}
 	// On the shared folder, because runs with different configs can have the same destination.
 	lock, err := os.Open(r.dest.RustTargets)
@@ -367,7 +452,7 @@ func (r *runner) prepare() (*os.File, error) {
 		return nil, err
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		lock.Close()
+		_ = lock.Close()
 		return nil, fmt.Errorf("another diskmap move is running (lock on %s): %w", lock.Name(), err)
 	}
 	return lock, nil
