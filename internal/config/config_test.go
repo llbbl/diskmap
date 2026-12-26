@@ -60,10 +60,12 @@ func TestLoad_ExpandsHome(t *testing.T) {
 	write(t, path, `
 data_dir = "~/data"
 [scan]
+roots = ["~/scan"]
 exclude = ["~", "/abs/", "~/a/b"]
 [destinations.ext]
 root = "~/ext"
 rust_targets = "~/ext/rust"
+volume_uuid = "some-uuid"
 `)
 	cfg, err := Load()
 	if err != nil {
@@ -73,8 +75,8 @@ rust_targets = "~/ext/rust"
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := append([]string{cfg.DataDir, dest.Root, dest.RustTargets}, cfg.Scan.Exclude...)
-	want := []string{home + "/data", home + "/ext", home + "/ext/rust", home, "/abs", home + "/a/b"}
+	got := append([]string{cfg.DataDir, dest.Root, dest.RustTargets, dest.VolumeUUID, cfg.Scan.Roots[0]}, cfg.Scan.Exclude...)
+	want := []string{home + "/data", home + "/ext", home + "/ext/rust", "some-uuid", home + "/scan", home, "/abs", home + "/a/b"}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("path %d = %q, want %q", i, got[i], want[i])

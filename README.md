@@ -14,10 +14,23 @@ Status: planning. See the GitHub issues for the roadmap.
   Nothing is deleted on its own.
 
 ## Usage
+Check the setup first. `doctor` only reads and changes nothing:
+
+```sh
+go install ./cmd/diskmap   # needs Go 1.27
+diskmap doctor
+```
+
+- It checks the config, access to each folder, that each drive is connected and is the right one, and free
+  space. Each line says `ok`, `warn`, `fail` or `unknown`, and how to fix anything that isn't ok.
+- The exit code is 1 if anything failed and 0 otherwise. `unknown` doesn't count as failed, so a share that never
+  answered still gives 0. Read the summary line too.
+- To make sure a drive is always the same one, copy the UUID that `doctor` prints into `volume_uuid` for
+  that destination. Some network shares don't report one.
+
 Move Cargo `target/` folders to an external drive and leave a symlink in their place:
 
 ```sh
-go install ./cmd/diskmap                    # needs Go 1.27
 diskmap rust-targets                        # list what would move from the home folder
 diskmap rust-targets ./my-project           # list one project only
 diskmap rust-targets --apply ./my-project   # move it

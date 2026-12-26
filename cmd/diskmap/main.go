@@ -10,18 +10,21 @@ import (
 	"time"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/rusttargets"
 )
 
 const (
+	usageDoctor      = "diskmap doctor"
 	usageImport      = "diskmap import <gdu.json>"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 )
 
 func main() {
 	commands := map[string]func([]string) error{
+		"doctor":       checkSetup,
 		"import":       func(args []string) error { return importGDU(args, os.Stdout) },
 		"rust-targets": rustTargets,
 	}
@@ -30,7 +33,7 @@ func main() {
 		run = commands[os.Args[1]]
 	}
 	if run == nil {
-		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n", usageImport, usageRustTargets)
+		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n", usageDoctor, usageImport, usageRustTargets)
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {
@@ -49,6 +52,21 @@ func newFlags(name, usage string) *flag.FlagSet {
 		flags.PrintDefaults()
 	}
 	return flags
+}
+
+func checkSetup(args []string) error {
+	flags := newFlags("doctor", usageDoctor)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: " + usageDoctor)
+	}
+	// The findings already say what is wrong, so there is no error to print after them.
+	if code := doctor.Run(os.Stdout); code != 0 {
+		os.Exit(code)
+	}
+	return nil
 }
 
 func importGDU(args []string, out io.Writer) error {
