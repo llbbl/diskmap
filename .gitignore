@@ -7,3 +7,10 @@ AGENTS.md
 GEMINI.md
 .*/
 .DS_Store
+# Of .github, only these two workflows are public.
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/ci.yml
+!/.github/workflows/recovery.yml

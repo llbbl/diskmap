@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  pull_request:
+    # "edited" covers a changed base branch. It also fires for a new title, but skipping the jobs
+    # then would replace a failed check with a skipped one, which counts as passed.
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # The run ID gives every push to main a group of its own, so none of them is cancelled.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &go
+        name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - &isolate
+        name: Isolate home, config, temp and cache folders
+        run: |
+          mkdir -p "$RUNNER_TEMP"/{home,config,tmp}
+          {
+            echo "GOPATH=$RUNNER_TEMP/go"
+            echo "GOMODCACHE=$RUNNER_TEMP/go/pkg/mod"
+            echo "GOCACHE=$RUNNER_TEMP/go-build"
+            echo "GOLANGCI_LINT_CACHE=$RUNNER_TEMP/golangci-lint"
+            echo "HOME=$RUNNER_TEMP/home"
+            echo "XDG_CONFIG_HOME=$RUNNER_TEMP/config"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+            echo "DISKMAP_CONFIG="
+          } >> "$GITHUB_ENV"
+      - name: Formatting
+        run: |
+          files=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$files" ]; then
+            echo "Not formatted with gofmt:"
+            echo "$files"
+            exit 1
+          fi
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Tests
+        run: go test -count=1 ./...
+      - name: Race tests
+        run: go test -race -count=1 ./...
+      - name: Install golangci-lint
+        env:
+          VERSION: 2.14.0
+          SHA256: 5ef5f36a7147e91dc58ef9ef4d11bb7bad5ead0c76eb6c01327a73c641d1dcc3
+        run: |
+          name=golangci-lint-$VERSION-darwin-arm64
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o lint.tar.gz "https://github.com/golangci/golangci-lint/releases/download/v$VERSION/$name.tar.gz"
+          echo "$SHA256  lint.tar.gz" | shasum -a 256 -c -
+          tar -xzf lint.tar.gz "$name/golangci-lint"
+          mkdir bin
+          mv "$name/golangci-lint" bin/
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Lint
+        run: golangci-lint run ./...
+
+  linux:
+    name: Linux — config only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *go
+      - *isolate
+      - name: Vet
+        run: go vet ./internal/config
+      - name: Tests
+        run: go test -count=1 ./internal/config

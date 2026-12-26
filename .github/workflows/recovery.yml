@@ -1,0 +1,58 @@
+name: Recovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  recovery:
+    name: Recovery ${{ matrix.shard }} of 6
+    runs-on: macos-15
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Isolate home, config, temp and cache folders
+        run: |
+          mkdir -p "$RUNNER_TEMP"/{home,config,tmp}
+          {
+            echo "GOPATH=$RUNNER_TEMP/go"
+            echo "GOMODCACHE=$RUNNER_TEMP/go/pkg/mod"
+            echo "GOCACHE=$RUNNER_TEMP/go-build"
+            echo "HOME=$RUNNER_TEMP/home"
+            echo "XDG_CONFIG_HOME=$RUNNER_TEMP/config"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+            echo "DISKMAP_CONFIG="
+          } >> "$GITHUB_ENV"
+      - name: Recovery cases
+        # Without a package argument go test shows the counts of a passing run too.
+        working-directory: internal/rusttargets
+        env:
+          DISKMAP_RECOVERY_SHARD: ${{ matrix.shard }}/6
+        run: go test -count=1 -timeout 7m -run '^TestRecovery$' | tee "$RUNNER_TEMP/recovery.txt"
+      - name: Report
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if ! grep '^recovery shard .* executed=[1-9]' "$RUNNER_TEMP/recovery.txt" >> "$GITHUB_STEP_SUMMARY"; then
+            echo "recovery shard $SHARD: incomplete" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
