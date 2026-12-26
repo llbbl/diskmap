@@ -8,12 +8,17 @@ import (
 	"os"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/rusttargets"
 )
 
-const usage = "usage: diskmap rust-targets [--apply] [path...]"
+const usage = `usage: diskmap rust-targets [--apply] [path...]
+       diskmap doctor`
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "doctor" {
+		os.Exit(doctor.Run(os.Stdout))
+	}
 	if len(os.Args) < 2 || os.Args[1] != "rust-targets" {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

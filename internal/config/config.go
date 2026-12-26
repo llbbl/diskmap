@@ -17,6 +17,7 @@ type Config struct {
 	Path    string `toml:"-"`
 	DataDir string `toml:"data_dir"`
 	Scan    struct {
+		Roots   []string `toml:"roots"`
 		Exclude []string `toml:"exclude"`
 	} `toml:"scan"`
 	Destinations map[string]Destination `toml:"destinations"`
@@ -26,6 +27,8 @@ type Config struct {
 type Destination struct {
 	Root        string `toml:"root"`
 	RustTargets string `toml:"rust_targets"`
+	// VolumeUUID is optional and identifies the volume expected at Root.
+	VolumeUUID string `toml:"volume_uuid"`
 }
 
 // Path returns the config file to use. The first variable that is set wins even
@@ -56,6 +59,11 @@ func Load() (*Config, error) {
 	}
 	if cfg.DataDir, err = expand(cfg.DataDir); err != nil {
 		return nil, fmt.Errorf("config data_dir: %w", err)
+	}
+	for i, p := range cfg.Scan.Roots {
+		if cfg.Scan.Roots[i], err = expand(p); err != nil {
+			return nil, fmt.Errorf("config scan.roots: %w", err)
+		}
 	}
 	for i, p := range cfg.Scan.Exclude {
 		if cfg.Scan.Exclude[i], err = expand(p); err != nil {

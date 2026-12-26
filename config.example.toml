@@ -16,6 +16,8 @@ nas_after_days = 365    # user data unused this long is offered for archive stor
 # Fast external drive for things still in use.
 [destinations.external]
 root = "/Volumes/External"
+# Optional: doctor fails if another volume is mounted here. It prints the UUID to use.
+# volume_uuid = "00000000-0000-0000-0000-000000000000"
 rust_targets = "/Volumes/External/rust-target"
 
 # Archive storage, such as a NAS share.
