@@ -23,6 +23,7 @@ import (
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/rusttargets"
+	"github.com/llbbl/diskmap/internal/text"
 	"github.com/llbbl/diskmap/internal/tui"
 	"github.com/llbbl/diskmap/internal/walk"
 )
@@ -181,6 +182,9 @@ func scanFolders(ctx context.Context, args []string, out io.Writer) error {
 		return buildError("scan", err)
 	}
 	printBuilt(out, res)
+	if res.Protected > 0 {
+		_, _ = fmt.Fprintf(out, "Skipped %s protected by macOS, which is normal. What is in them is not counted.\n", text.Count(res.Protected, "folder"))
+	}
 	if res.Warnings > 0 {
 		_, _ = fmt.Fprintf(out, "Could not read %d folders, so some or all of their contents are missing:\n", res.Warnings)
 		for _, folder := range res.Unreadable {

@@ -1,11 +1,11 @@
 package walk
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -28,6 +28,12 @@ const (
 
 // queued is how many folders can wait for a free worker. Tests make it smaller.
 var queued = 1024
+
+// Tests replace these to make them fail.
+var (
+	fstatat   = unix.Fstatat
+	readNames = (*os.File).Readdirnames
+)
 
 // Scan builds an index of the requested folders and makes it current. See index.Build for
 // how it treats ctx and progress. A system call that hangs, such as on a lost network share
@@ -197,13 +203,13 @@ func (k *walker) read(d folder) (subs []folder) {
 		return nil
 	}
 	found, omitted := false, false
-	var firstErr error
+	var failed error
 	for more := true; more; {
-		names, err := dir.Readdirnames(batch)
+		names, err := readNames(dir, batch)
 		if err != nil {
 			more = false
 			if !errors.Is(err, io.EOF) {
-				firstErr = cmp.Or(firstErr, err)
+				failed = worse(failed, err)
 			}
 		}
 		var dirs, files, allocated int64
@@ -213,13 +219,13 @@ func (k *walker) read(d folder) (subs []folder) {
 			}
 			var st unix.Stat_t
 			// Relative to the open folder, this works for a path of any length.
-			err := retry(func() error { return unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) })
+			err := retry(func() error { return fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) })
 			// ENOTDIR would mean that the open folder itself is gone, not just this name.
 			if errors.Is(err, unix.ENOENT) {
 				continue
 			}
 			if err != nil {
-				firstErr = cmp.Or(firstErr, err)
+				failed = worse(failed, err)
 				continue
 			}
 			found = true
@@ -252,8 +258,8 @@ func (k *walker) read(d folder) (subs []folder) {
 		k.c.Files.Add(files)
 		k.c.Allocated.Add(allocated)
 	}
-	if firstErr != nil {
-		k.lost(d, firstErr, found)
+	if failed != nil {
+		k.lost(d, failed, found)
 	} else if omitted {
 		k.send(k.w.AddSkip(d.num, index.ExcludedFiles))
 	}
@@ -290,6 +296,11 @@ func (k *walker) lost(d folder, err error, partly bool) {
 		k.send(k.w.AddSkip(d.num, index.Vanished))
 		return
 	}
+	if protected(d.root, d.path, err) {
+		k.send(k.w.AddSkip(d.num, index.Protected))
+		k.c.Protected.Add(1)
+		return
+	}
 	k.send(k.w.AddSkip(d.num, index.Unreadable))
 	k.c.Warnings.Add(1)
 	k.mu.Lock()
@@ -298,3 +309,14 @@ func (k *walker) lost(d folder, err error, partly bool) {
 		k.unreadable = append(k.unreadable, fmt.Sprintf("%q: %v", d.path, err))
 	}
 }
+
+// worse returns which of two errors in a folder to report. A denied permission can be normal, so it
+// must not hide another failure.
+func worse(first, next error) error {
+	if first == nil || denied(first) && !denied(next) && !gone(next) {
+		return next
+	}
+	return first
+}
+
+func denied(err error) bool { return errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) }

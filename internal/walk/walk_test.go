@@ -227,6 +227,21 @@ func TestScan_MarksWhatCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestWorse(t *testing.T) {
+	for _, tc := range []struct{ first, next, want error }{
+		{nil, unix.EACCES, unix.EACCES},
+		{unix.EACCES, unix.EIO, unix.EIO},
+		{unix.EIO, unix.EACCES, unix.EIO},
+		{unix.EIO, unix.ENOTDIR, unix.EIO},
+		{unix.EACCES, unix.EPERM, unix.EACCES},
+		{unix.EACCES, unix.ENOTDIR, unix.EACCES}, // else a warning would turn into a folder that disappeared
+	} {
+		if got := worse(tc.first, tc.next); got != tc.want {
+			t.Errorf("worse(%v, %v) = %v", tc.first, tc.next, got)
+		}
+	}
+}
+
 func TestScan_UnusableRootIsAnError(t *testing.T) {
 	root := tree(t, "file", "closed/f", "names-only/f")
 	data := t.TempDir()

@@ -204,6 +204,8 @@ func Reason(r index.Reason) string {
 	switch r {
 	case index.Unreadable:
 		return "could not be read in full"
+	case index.Protected:
+		return "protected by macOS"
 	case index.Vanished:
 		return "disappeared during the scan"
 	case index.Excluded:

@@ -12,14 +12,16 @@ const progressEvery = 100 * time.Millisecond
 // Counts is updated by the source of the rows while Build reports it. See Progress.
 type Counts struct {
 	Dirs, Files, Allocated, Warnings, InputBytes atomic.Int64
-	InputSize                                    int64 // set before Build
+	Protected                                    atomic.Int64 // folders, which are not in Warnings
+	InputSize                                    int64        // set before Build
 }
 
 // Built describes a published index and the work behind it.
 type Built struct {
 	Result
-	Warnings int64 // folders that could not be read, whose contents are missing
-	// Unreadable holds a few of those folders, each with the error. A gdu import has none
+	Warnings  int64 // folders that could not be read, whose contents are missing
+	Protected int64 // folders that the system keeps everyone out of, whose contents are missing too
+	// Unreadable holds a few of the folders in Warnings, each with the error. A gdu import has none
 	// here, because an export doesn't say what went wrong.
 	Unreadable []string
 	Elapsed    time.Duration
@@ -71,7 +73,7 @@ func Build(ctx context.Context, dataDir string, c *Counts, progress func(Progres
 	if err != nil {
 		return Built{}, errors.Join(err, w.Abort())
 	}
-	res := Built{Warnings: c.Warnings.Load()}
+	res := Built{Warnings: c.Warnings.Load(), Protected: c.Protected.Load()}
 	during(Finalizing, func() { res.Result, err = w.Finish(scan) })
 	if err != nil {
 		return Built{}, err
