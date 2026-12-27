@@ -169,6 +169,40 @@ User data that may be unused: 1 folder, 12 GiB
 - Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the
   report says so and shows the command that applies the new ones.
 
+### Compare
+See what grew or shrank between two scans. This only reads the indexes:
+
+```sh
+diskmap diff                    # the two newest indexes, the 10 largest increases and decreases
+diskmap diff --all              # every row
+diskmap diff <old.db> <new.db>  # any two indexes
+```
+
+```
+Overall change
+     +10 GiB  90 GiB before, 100 GiB now  ~
+
+Added: 1 folder, +12 GiB
+Removed: none
+Changed: 1 folder, -2.0 GiB
+Unknown: none
+
+Largest increases: 1 folder
+     +12 GiB  added    ~/Documents/holiday-videos
+```
+
+- A folder that is in only one index is one row, with everything below it. A folder in both is a row for the files
+  directly in it, so a single new or deleted file shows up in the row of its folder.
+- Only sizes and names are compared, not contents. A renamed folder is one removed and one added row.
+- A folder is unknown, not added or removed, if one of the scans may not have looked: it could not be read, was
+  excluded, is on another drive, or the index doesn't say what was left out. A gdu export and an index from an early
+  version don't, so what is missing from those is always unknown.
+- The overall change comes from the totals of the scanned folders. A file with several hard links is in the size of each
+  row that has one, so rows can add up to more. diskmap warns if they do.
+- Only folders that were the start of both scans are compared. The indexes don't record which drive was mounted, so there is
+  a warning if it could have been another one.
+- A decrease says how much less is allocated in that folder, not how much free space the drive gained.
+
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.
 Real paths belong there, not in this repo.

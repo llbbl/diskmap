@@ -229,7 +229,7 @@ func TestEachMissing_NamesOfExcludedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := map[int64]string{}
-	if err := openIndex(t, res.Path).EachMissing(t.Context(), func(dir int64, names []string) error {
+	if err := openIndex(t, res.Path).EachMissing(t.Context(), func(dir int64, _ Reason, names []string) error {
 		got[dir] = strings.Join(names, " ")
 		if names == nil {
 			got[dir] = "anything"

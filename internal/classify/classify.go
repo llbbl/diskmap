@@ -190,7 +190,7 @@ func (c *classifier) read(ctx context.Context, r *index.Reader, total int64, pro
 	}); err != nil {
 		return err
 	}
-	if err := r.EachMissing(ctx, func(dir int64, names []string) error {
+	if err := r.EachMissing(ctx, func(dir int64, _ index.Reason, names []string) error {
 		if !c.known(dir) {
 			return fmt.Errorf("folder %d has missing contents, but isn't in the index", dir)
 		}

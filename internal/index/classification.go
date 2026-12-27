@@ -261,6 +261,22 @@ func (r *Reader) EachTotal(ctx context.Context, fn func(id, parent int64, name s
 	}, "SELECT id, IFNULL(parent_id, 0), name, allocated, IFNULL(newest_mtime, 0) FROM dirs JOIN dir_totals ON dir_id = id ORDER BY id")
 }
 
+// EachOwn calls fn with the number of files directly in a folder and what they allocate. Folders
+// without files are left out. fn can be called again for a folder with a correction to add, which
+// makes several hard links in it count once, as they do in its total.
+func (r *Reader) EachOwn(ctx context.Context, fn func(dir, files, allocated int64) error) error {
+	var dir, files, allocated int64
+	return r.each(ctx, func(rows *sql.Rows) error {
+		if err := rows.Scan(&dir, &files, &allocated); err != nil {
+			return err
+		}
+		return fn(dir, files, allocated)
+	}, `SELECT dir_id, count(*), sum(allocated) FROM files GROUP BY dir_id
+		UNION ALL
+		SELECT dir_id, 0, max(allocated) - sum(allocated) FROM files
+		WHERE ino IS NOT NULL AND nlink IS NOT 1 GROUP BY dir_id, dev, ino HAVING count(*) > 1`)
+}
+
 // EachUnusual calls fn for every file without a time, with several hard links, larger than
 // large bytes or called .git. Only the last two have their name, and only a linked one an Ino.
 func (r *Reader) EachUnusual(ctx context.Context, large int64, fn func(File) error) error {
@@ -279,7 +295,7 @@ func (r *Reader) EachUnusual(ctx context.Context, large int64, fn func(File) err
 // EachMissing calls fn for every folder whose contents are missing or incomplete. If only files
 // directly in it are missing, they have one of names. Otherwise names is nil, and anything can
 // be. Without Summary.Missing there are no such folders, which says nothing.
-func (r *Reader) EachMissing(ctx context.Context, fn func(dir int64, names []string) error) error {
+func (r *Reader) EachMissing(ctx context.Context, fn func(dir int64, reason Reason, names []string) error) error {
 	if r.summary.Missing == nil {
 		return nil
 	}
@@ -291,9 +307,9 @@ func (r *Reader) EachMissing(ctx context.Context, fn func(dir int64, names []str
 			return err
 		}
 		if reason != ExcludedFiles {
-			return fn(dir, nil)
+			return fn(dir, reason, nil)
 		}
-		return fn(dir, r.excludedIn(path))
+		return fn(dir, reason, r.excludedIn(path))
 	}, "SELECT dir_id, reason, IIF(reason = ?, "+pathOf+", '') FROM skipped page", string(ExcludedFiles))
 }
 

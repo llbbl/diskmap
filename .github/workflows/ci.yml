@@ -92,6 +92,6 @@ jobs:
       - *go
       - *isolate
       - name: Vet
-        run: go vet ./internal/config ./internal/index ./internal/classify ./internal/gduimport ./internal/report ./internal/text ./internal/walk
+        run: go vet ./internal/config ./internal/index ./internal/classify ./internal/diff ./internal/gduimport ./internal/report ./internal/text ./internal/walk
       - name: Tests
-        run: go test -count=1 ./internal/config ./internal/index ./internal/classify ./internal/gduimport ./internal/report ./internal/text ./internal/walk
+        run: go test -count=1 ./internal/config ./internal/index ./internal/classify ./internal/diff ./internal/gduimport ./internal/report ./internal/text ./internal/walk
