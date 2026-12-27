@@ -67,7 +67,8 @@ type Summary struct {
 	Allocated             int64  // an inode counts once, even if several roots have links to it
 	Scope                 *Scope // nil if the index doesn't say
 	// Missing counts the folders whose contents are missing or incomplete, by reason. It is nil
-	// if the index doesn't record them, as in those made before version 2.
+	// if the index doesn't record them, as in those made before version 2, or not all of them, as
+	// in those of version 2 if a file could have been excluded.
 	Missing map[Reason]int64
 }
 
@@ -172,10 +173,10 @@ func (r *Reader) load() error {
 		return nil
 	}
 	r.reason = "IFNULL((SELECT reason FROM skipped WHERE dir_id = id), '')"
-	return r.loadCoverage()
+	return r.loadCoverage(version)
 }
 
-func (r *Reader) loadCoverage() error {
+func (r *Reader) loadCoverage(version int) error {
 	s := &r.summary
 	var exclude sql.NullString
 	var oneFilesystem sql.NullBool
@@ -202,7 +203,14 @@ func (r *Reader) loadCoverage() error {
 		}
 		s.Missing[reason] = n
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Version 2 has a row for every excluded folder. Any other path can be a file or nothing.
+	if version == 2 && s.Scope != nil && int64(len(s.Scope.Exclude)) > s.Missing[Excluded] {
+		s.Missing = nil
+	}
+	return nil
 }
 
 func unixTime(sec sql.NullInt64) time.Time {

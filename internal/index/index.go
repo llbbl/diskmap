@@ -23,7 +23,7 @@ import (
 var schema string
 
 const (
-	schemaVersion = 2
+	schemaVersion = 3
 	batchRows     = 50_000
 	current       = "current.db"
 )

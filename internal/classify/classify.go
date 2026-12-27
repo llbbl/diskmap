@@ -190,12 +190,12 @@ func (c *classifier) read(ctx context.Context, r *index.Reader, total int64, pro
 	}); err != nil {
 		return err
 	}
-	if err := r.EachMissing(ctx, func(dir int64, hidesGit bool) error {
+	if err := r.EachMissing(ctx, func(dir int64, names []string) error {
 		if !c.known(dir) {
 			return fmt.Errorf("folder %d has missing contents, but isn't in the index", dir)
 		}
 		c.nodes[dir].flags |= missing
-		if hidesGit {
+		if names == nil || slices.ContainsFunc(names, func(name string) bool { return key(name) == ".git" }) {
 			c.nodes[dir].flags |= unlisted
 		}
 		return nil

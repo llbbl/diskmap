@@ -186,8 +186,6 @@ func TestRun_AMissingListingCouldHideTheRepository(t *testing.T) {
 			projects: []string{"/r/pkg: git, unknown incomplete", "/s: go, 200 days"}, tags: tags},
 		"home is no repository": {entries: []string{home + "/!unreadable", home + "/a/go.mod@200"},
 			projects: []string{home + "/a: go, 200 days"}},
-		"only named files are missing": {entries: entries("/r/!excluded-files"),
-			projects: []string{"/r/pkg: go, 200 days", "/s: go, 200 days"}, tags: tags},
 	})
 }
 
@@ -196,7 +194,7 @@ func TestRun_ExcludedFile(t *testing.T) {
 	stale, unknown := []string{"/proj: node, 200 days", "/sib: go, 200 days"}, []string{"/proj: node, unknown incomplete", "/sib: go, 200 days"}
 	for name, tc := range map[string]struct {
 		files    []string
-		exclude  string
+		exclude  string // several are separated by spaces
 		projects []string
 		tag      string // another one than that of node_modules
 	}{
@@ -204,8 +202,9 @@ func TestRun_ExcludedFile(t *testing.T) {
 		"the only recent file":  {exclude: "/proj/working.txt", projects: unknown},
 		"further down":          {files: []string{"/proj/a/b/x@1"}, exclude: "/proj/a/b/x", projects: []string{"/proj: node, unknown incomplete", "/sib: go, 200 days"}},
 		"in build output":       {exclude: "/proj/node_modules/pkg/x", projects: []string{"/proj: node, 1 days", "/sib: go, 200 days"}},
+		"next to a project":     {files: []string{"/proj/working.txt@200", "/w/note@1", "/w/p/go.mod@200"}, exclude: "/w/note", projects: append(slices.Clone(stale), "/w/p: go, 200 days")},
+		"a .git elsewhere":      {files: []string{"/proj/working.txt@200", "/w/note@1", "/w/p/go.mod@200", "/big/.git/HEAD@1"}, exclude: "/w/note /big/.git", projects: append(slices.Clone(stale), "/w/p: go, 200 days")},
 		"in common build names": {files: []string{"/proj/working.txt@200", "/proj/dist/x@1", "/proj/dist/y@1"}, exclude: "/proj/dist/y", projects: stale, tag: "/proj/dist: build dist of /proj (incomplete)"},
-		"outside of projects":   {files: []string{"/proj/working.txt@200", "/note@1"}, exclude: "/note", projects: stale},
 		"a .git file":           {files: []string{"/w/.git@1", "/w/p/go.mod@200"}, exclude: "/w/.git", projects: []string{"/proj: node, 1 days", "/sib: go, 200 days", "/w/p: go, unknown incomplete"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -227,7 +226,9 @@ func TestRun_ExcludedFile(t *testing.T) {
 			}
 			req := walk.Request{Roots: []string{root}, DataDir: t.TempDir()}
 			if tc.exclude != "" {
-				req.Exclude = []string{root + tc.exclude}
+				for path := range strings.FieldsSeq(tc.exclude) {
+					req.Exclude = append(req.Exclude, root+path)
+				}
 			}
 			built, err := walk.Scan(t.Context(), req, nil)
 			if err != nil {

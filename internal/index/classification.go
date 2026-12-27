@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -232,25 +231,54 @@ func (r *Reader) EachFile(ctx context.Context, names []string, anyCase bool, fn 
 		collate, strings.Repeat(", ?", len(names)-1)), args...)
 }
 
-// EachMissing calls fn for every folder whose contents are missing or incomplete. hidesGit
-// means that one of them could be a .git. Without Summary.Missing there are none, which says
-// nothing.
-func (r *Reader) EachMissing(ctx context.Context, fn func(dir int64, hidesGit bool) error) error {
+// EachMissing calls fn for every folder whose contents are missing or incomplete. If only files
+// directly in it are missing, they have one of names. Otherwise names is nil, and anything can
+// be. Without Summary.Missing there are no such folders, which says nothing.
+func (r *Reader) EachMissing(ctx context.Context, fn func(dir int64, names []string) error) error {
 	if r.summary.Missing == nil {
 		return nil
 	}
-	gitExcluded := r.summary.Scope != nil && slices.ContainsFunc(r.summary.Scope.Exclude, func(path string) bool {
-		return strings.EqualFold(filepath.Base(path), ".git")
-	})
 	var dir int64
 	var reason Reason
+	var path string
 	return r.each(ctx, func(rows *sql.Rows) error {
-		if err := rows.Scan(&dir, &reason); err != nil {
+		if err := rows.Scan(&dir, &reason, &path); err != nil {
 			return err
 		}
-		return fn(dir, reason != ExcludedFiles || gitExcluded)
-	}, "SELECT dir_id, reason FROM skipped")
+		if reason != ExcludedFiles {
+			return fn(dir, nil)
+		}
+		return fn(dir, r.excludedIn(path))
+	}, "SELECT dir_id, reason, IIF(reason = ?, "+pathOf+", '') FROM skipped page", string(ExcludedFiles))
 }
+
+// excludedIn returns the names of the excluded paths directly in a folder, or of all if none
+// seems to be, because a folder can have a second path. The result is nil without any.
+func (r *Reader) excludedIn(folder string) (names []string) {
+	if r.summary.Scope == nil {
+		return nil
+	}
+	short := func(path string) string {
+		if rest, ok := strings.CutPrefix(path, DataVolume+"/"); ok {
+			return "/" + rest
+		}
+		return path
+	}
+	var all []string
+	for _, path := range r.summary.Scope.Exclude {
+		all = append(all, filepath.Base(path))
+		if short(filepath.Dir(path)) == short(folder) {
+			names = append(names, filepath.Base(path))
+		}
+	}
+	if names == nil {
+		return all
+	}
+	return names
+}
+
+// DataVolume is where macOS has a second path for most folders.
+const DataVolume = "/System/Volumes/Data"
 
 // Classify stores a classification in the index and replaces an earlier one. It changes a copy
 // and renames it over the index, because open readers, this one too, rely on a file that never
@@ -271,7 +299,11 @@ func (r *Reader) Classify(ctx context.Context, c Classification, projects []Proj
 	if err := r.copyTo(ctx, path); err != nil {
 		return fmt.Errorf("copy index: %w", err)
 	}
-	if err := writeClassification(ctx, path, c, projects, tags); err != nil {
+	scan, err := scanRow(ctx, r.db)
+	if err != nil {
+		return fmt.Errorf("read index: %w", err)
+	}
+	if err := writeClassification(ctx, path, scan, c, projects, tags); err != nil {
 		return fmt.Errorf("write classification: %w", err)
 	}
 	return r.replace(ctx, path)
@@ -319,7 +351,31 @@ const tagTotals = `
 		GROUP BY dir_id) own
 	WHERE own.dir_id = dir_tags.dir_id`
 
-func writeClassification(ctx context.Context, path string, c Classification, projects []Project, tags []Tag) (err error) {
+// scanRow returns all details of the scan as text, to tell the scans of two files apart.
+func scanRow(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) (string, error) {
+	rows, err := db.QueryContext(ctx, "SELECT * FROM scans")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		return "", err
+	}
+	values, into := make([]sql.NullString, len(columns)), make([]any, len(columns))
+	for i := range values {
+		into[i] = &values[i]
+	}
+	if !rows.Next() {
+		return "", errors.Join(errors.New("the index has no scan"), rows.Err())
+	}
+	err = rows.Scan(into...)
+	return fmt.Sprint(values), err
+}
+
+func writeClassification(ctx context.Context, path, scan string, c Classification, projects []Project, tags []Tag) (err error) {
 	// Nobody else opens the copy, so it needs neither a journal on disk nor syncing before replace.
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path,
 		RawQuery: "mode=rw&_pragma=journal_mode(memory)&_pragma=synchronous(off)"}).String())
@@ -332,6 +388,12 @@ func writeClassification(ctx context.Context, path string, c Classification, pro
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // does nothing after a commit
+	// SQLite opened the index by its path, a moment after r.file was read from there.
+	if copied, err := scanRow(ctx, tx); err != nil {
+		return err
+	} else if copied != scan {
+		return errReplaced
+	}
 	if _, err := tx.ExecContext(ctx, classificationSchema); err != nil {
 		return err
 	}

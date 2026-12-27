@@ -84,7 +84,7 @@ type place struct {
 	flags flags // homeDir, aboveHome, library, programs or cacheParent
 }
 
-const dataVolume = "/System/Volumes/Data"
+const dataVolume = index.DataVolume
 
 // places returns the paths that matter and every folder above them. The home folder can have
 // several paths: through a symlink, or on macOS through the data volume.
