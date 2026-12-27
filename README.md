@@ -172,6 +172,42 @@ User data that may be unused: 1 folder, 12 GiB
 - Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the
   report says so and shows the command that applies the new ones.
 
+### Large old files
+The report judges the files directly in a folder as a group, so one new file next to an old video hides the video. This lists
+such single files. It only reads, and changes neither the report nor a plan:
+
+```sh
+diskmap files              # not modified for nas_after_days, the 10 largest
+diskmap files --days 90    # try a shorter time, only for this list
+diskmap files --all        # every file
+```
+
+```
+Large old files: 1 file, 10 GiB
+  Single files of at least 1.0 GiB in your user data, not modified for more than
+  365 days. Check them before you act.
+  Not modified for more than 90 days: 3 files, 16 GiB
+  Not modified for more than 180 days: 2 files, 13 GiB
+  Not modified for more than 365 days: 1 file, 10 GiB
+  ...
+      10 GiB  500 days old  ~/Downloads/holiday.mov
+              Modified 2025-08-14. Last use unknown: Spotlight has no date for
+              it. Archive route: nas.
+```
+
+- Only files of at least `min_unused_size` are listed. Files in projects, git repos, packages such as `.photoslibrary`, build
+  output and caches are not, and neither are those in a folder that could be a repo because some of its contents are missing.
+  Any folder whose name has an extension counts as a package. Old files left out like this are added up below the list.
+- A folder that is old as a whole belongs to the report, so its files aren't repeated here. If the report leaves the folder
+  out because one file was used recently, the other old files in it are in neither list. A file with several hard links is
+  listed once, or not at all if one of its names is in a folder that the report or a cache section already covers.
+- The counts for 90, 180 and 365 days go by modification time only. The list also asks Spotlight, with the limits of the
+  report, and leaves out files used or changed within the days you chose. Without a date the last use is unknown, which doesn't
+  mean unused.
+- The archive route is the destination with the closest mirrored folder in the config, if there is just one. Only the names of the folders are
+  compared, so a mirror that is written in another case or leads through a link isn't recognized. `diskmap plan` moves
+  folders, not single files.
+
 ### Plan
 Preview which unused user data could go to archive storage. This never moves, changes or removes your files:
 

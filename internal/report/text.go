@@ -7,6 +7,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 
+	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/text"
 )
 
@@ -17,6 +18,12 @@ const RulesNote = "The [rules] in the config are different now. This report uses
 const SizeNote = "Sizes are allocated space, not a promise of what would be freed. A file with hard links in " +
 	"several rows is in the size of each, but only once in the total of a section. This report changed nothing."
 
+// FilesNote belongs next to LargeFiles instead.
+const FilesNote = "Sizes are allocated space, not a promise of what would be freed. A file with several hard links is " +
+	"listed once. This report changed nothing."
+
+const belowHome = "The scan started below your home folder, so these could belong to a project above the scanned folder."
+
 // About says what the ages in the report refer to.
 func (r *Report) About() string {
 	if end := r.Summary.FinishedAt; r.AsOf.Equal(end) {
@@ -26,7 +33,7 @@ func (r *Report) About() string {
 }
 
 // Text returns the title of a section and what to say above and below its rows. It can hold
-// text from the index. For Unused, Page comes first, because it leaves out rows.
+// text from the index. For Unused and LargeFiles, Page comes first, because it leaves out rows.
 func (r *Report) Text(s Section) (title string, above, below []string) {
 	switch s {
 	case Stale:
@@ -50,13 +57,13 @@ func (r *Report) Text(s Section) (title string, above, below []string) {
 		title = "User data that may be unused: " + total(r.Total(Unused, 0), "folder")
 		above = append(above, fmt.Sprintf("Folders of at least %s, not modified for more than %s. Check them before you act.",
 			text.Size(int64(r.Rules.MinUnusedSize)), text.Count(r.Rules.NASAfterDays, "day")))
-		if known, unknown := r.LastUses(); known.Rows+unknown.Rows > 0 {
+		if known, unknown := r.LastUses(s); known.Rows+unknown.Rows > 0 {
 			above = append(above, fmt.Sprintf("Large files last used long ago: %s. Last use unknown: %s.", total(known, "folder"), total(unknown, "folder")))
 		}
 		if r.BelowHome {
-			above = append(above, "The scan started below your home folder, so these could belong to a project above the scanned folder.")
+			above = append(above, belowHome)
 		}
-		used, changed := r.LeftOut()
+		used, changed := r.LeftOut(s)
 		if used.Rows > 0 {
 			below = append(below, "Left out, used recently according to Spotlight now: "+total(used, "folder"))
 		}
@@ -68,8 +75,59 @@ func (r *Report) Text(s Section) (title string, above, below []string) {
 		}
 	case Review:
 		title = "Review by hand: " + total(r.Total(Review, 0), "folder")
+	case LargeFiles:
+		title = "Large old files: " + total(r.Total(s, 0), "file")
+		above, below = r.filesText()
 	}
 	return title, above, below
+}
+
+func (r *Report) filesText() (above, below []string) {
+	limit := text.Size(int64(r.Rules.MinUnusedSize))
+	size := "over 100 MB"
+	if int64(r.Rules.MinUnusedSize) > LargeFile {
+		size = "of at least " + limit
+	}
+	above = append(above, fmt.Sprintf("Single files %s in your user data, not modified for more than %s. Check them before you act.",
+		size, text.Count(r.days, "day")))
+	for _, w := range r.windows {
+		above = append(above, fmt.Sprintf("Not modified for more than %s: %s", text.Count(w.days, "day"), total(w.Total, "file")))
+	}
+	above = append(above, "These counts go by modification time only. They include files that are left out below for a recent use or change.")
+	if r.Total(LargeFiles, 0).Rows > 0 {
+		known, unknown := r.LastUses(LargeFiles)
+		with, without := r.split(LargeFiles, func(row *Row) bool { return len(row.Routes) == 1 })
+		above = append(above, fmt.Sprintf("Last used long ago: %s. Last use unknown or not checked: %s.", total(known, "file"), total(unknown, "file")),
+			fmt.Sprintf("With an archive route: %s. Without one: %s. This only tells whether a mirror in the config covers the folder of the file.",
+				total(with, "file"), total(without, "file")))
+	}
+	if r.BelowHome {
+		above = append(above, belowHome)
+	}
+	undated := "their modification time is missing or in the future"
+	if !r.recorded() {
+		undated = Reason(index.NotRecorded)
+	}
+	used, changed := r.LeftOut(LargeFiles)
+	for _, left := range []struct {
+		why, noun string
+		Total
+	}{
+		{"Left out, used recently according to Spotlight now", "file", used},
+		{"Left out, changed since the scan", "file", changed},
+		{"Not judged, because " + undated, "file", r.undated},
+		{"Also old, but not listed because only 100 MB to " + limit + " are allocated", "file", r.small},
+		{"Also old, but not listed because they are in a repository, in a folder with an extension like a package, or in one with missing contents", "file", r.inUnits},
+	} {
+		if left.Rows > 0 {
+			below = append(below, left.why+": "+total(left.Total, left.noun))
+		}
+	}
+	if r.folders.Rows > 0 {
+		below = append(below, "Not looked into, because \"diskmap report\" judges them as a whole: "+total(r.folders, "folder")+
+			". If it leaves one out for a recent use, the other old files in it are in neither list.")
+	}
+	return above, below
 }
 
 // More adds up the rows of a section after the first ones. It is empty if there are none.
@@ -79,7 +137,7 @@ func (r *Report) More(s Section, shown int) string {
 		return ""
 	}
 	more := "and " + humanize.Comma(int64(rest.Rows)) + " more, " + text.Size(rest.Allocated)
-	if s == Unused {
+	if s == Unused || s == LargeFiles {
 		more += ", not checked for a recent use"
 	}
 	return more
@@ -90,7 +148,7 @@ func (row Row) Age() string {
 	switch row.Section {
 	case Stale:
 		return text.Count(row.IdleDays, "day") + " idle"
-	case Unused:
+	case Unused, LargeFiles:
 		return text.Count(row.IdleDays, "day") + " old"
 	}
 	return ""

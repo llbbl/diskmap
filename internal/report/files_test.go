@@ -1,0 +1,258 @@
+package report
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
+)
+
+func openFiles(t *testing.T, path string, search FileSearch, lastUsed LastUsed) *Report {
+	t.Helper()
+	r, err := Open(t.Context(), Request{Path: path, Home: home, Rules: rules, LastUsed: lastUsed, Files: &search})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	return r
+}
+
+// filesOf builds, classifies and opens an index of the whole disk.
+func filesOf(t *testing.T, search FileSearch, items ...item) *Report {
+	t.Helper()
+	path := build(t, now, []string{"/"}, items...)
+	classified(t, path, rules)
+	return openFiles(t, path, search, nil)
+}
+
+func TestLargeFiles_OnlyLooseUserData(t *testing.T) {
+	loads := home + "/Downloads"
+	recent := file(loads+"/notes.txt", 1, 1)
+	for name, tc := range map[string]struct {
+		items          []item
+		want           []string
+		small, undated Total
+		units          Total
+	}{
+		"old video next to a new file": {items: []item{file(loads+"/video", 10*gib, 500), recent}, want: []string{loads + "/video 10737418240"}},
+		"covered by a folder row":      {items: []item{file(loads+"/old/video", 10*gib, 500), recent}},
+		"covered by a row of files":    {items: []item{file(loads+"/video", gib, 500), file(loads+"/app/go.mod", 1, 1)}},
+		"files next to a project": {items: []item{file(loads+"/video", gib, 500), recent, file(loads+"/app/go.mod", 1, 1), file(loads+"/app/data", gib, 500)},
+			want: []string{loads + "/video 1073741824"}},
+		"repository":                         {items: []item{file(loads+"/r/.git/x", 1, 1), file(loads+"/r/x", gib, 500), file(loads+"/r/a/x", gib, 500), recent}, units: Total{2, 2 * gib}},
+		"possible repository":                {items: []item{{path: loads + "/r", skip: index.Unreadable}, file(loads+"/r/x", gib, 500), recent}, units: Total{1, gib}},
+		"package":                            {items: []item{file(loads+"/P.photoslibrary/x", gib, 500), file(loads+"/P.photoslibrary/a/x", gib, 500), file(loads+"/P.photoslibrary/new", 1, 1)}, units: Total{2, 2 * gib}},
+		"next to a project in a package":     {items: []item{file(loads+"/P.app/p/go.mod", 1, 1), file(loads+"/P.app/other/x", gib, 500), file(loads+"/P.app/x", gib, 500), recent}, units: Total{2, 2 * gib}},
+		"in a package, but not old or large": {items: []item{file(loads+"/P.app/x", gib, 5), file(loads+"/P.app/y", gib/2, 500), recent}},
+		"build output or cache":              {items: []item{file(loads+"/node_modules/x", gib, 500), file(home+"/.npm/x", gib, 500), recent}},
+		"not user data":                      {items: []item{file(home+"/Library/Application Support/x", gib, 500), file("/other/x", gib, 500), recent}},
+		"unknown and future times": {items: []item{{path: loads + "/x", size: gib, undated: true}, file(loads+"/y", 2*gib, -2), recent},
+			undated: Total{2, 3 * gib}},
+		"exactly the age": {items: []item{file(loads+"/x", gib, 365), {path: loads + "/y", size: gib, age: 365*day + time.Second}, recent},
+			want: []string{loads + "/y 1073741824"}},
+		"little allocated": {items: []item{{path: loads + "/cloud", size: 9 * gib, allocated: 1, age: 500 * day}, file(loads+"/x", gib-1, 500), file(loads+"/y", gib-1, 9), recent},
+			small: Total{1, gib - 1}},
+		"small in a small folder": {items: []item{file(loads+"/x", gib/2, 500), recent}, small: Total{1, gib / 2}},
+		"ties by path": {items: []item{file(home+"/b/x", gib, 500), file(home+"/b/new", 1, 1), file(home+"/a/y", gib, 500), file(home+"/a/new", 1, 1), file(home+"/a/x", gib, 400)},
+			want: []string{home + "/a/x 1073741824", home + "/a/y 1073741824", home + "/b/x 1073741824"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := filesOf(t, FileSearch{}, tc.items...)
+			same(t, "files", lines(page(t, r, LargeFiles)), tc.want...)
+			if r.small != tc.small || r.undated != tc.undated || r.inUnits != tc.units {
+				t.Errorf("small = %v, undated = %v, in units = %v", r.small, r.undated, r.inUnits)
+			}
+			for _, row := range page(t, r, Unused) {
+				if row.Path == loads && slices.Contains(tc.items, recent) {
+					t.Errorf("the folder is in the report too: %+v", row)
+				}
+			}
+		})
+	}
+}
+
+func TestLargeFiles_HardLinksCountOnce(t *testing.T) {
+	link := func(path string, ino uint64) item { return item{path: path, size: gib, age: 500 * day, ino: ino} }
+	r := filesOf(t, FileSearch{},
+		file(home+"/a/new", 1, 1), file(home+"/b/new", 1, 1), file(home+"/a/single", 3*gib, 500),
+		link(home+"/b/twice", 1), link(home+"/a/twice", 1),
+		link(home+"/a/covered", 2), link(home+"/b/old/covered", 2),
+		link(home+"/a/cached", 3), link(home+"/.npm/cached", 3),
+		link(home+"/a/packed", 4), link(home+"/a/P.app/packed", 4), link(home+"/b/P.app/x", 5), link(home+"/b/P.app/y", 5),
+		file(home+"/a/P.app/new", 1, 1), file(home+"/b/P.app/new", 1, 1))
+	same(t, "files", lines(page(t, r, LargeFiles)), home+"/a/single 3221225472", home+"/a/packed 1073741824", home+"/a/twice 1073741824")
+	if r.inUnits != (Total{1, gib}) {
+		t.Errorf("in units = %v", r.inUnits)
+	}
+	want := Total{3, 5 * gib}
+	if got := r.Total(LargeFiles, 0); got != want || r.windows[0].Total != want {
+		t.Errorf("total = %v, windows = %v", got, r.windows)
+	}
+}
+
+func TestLargeFiles_DaysChangeOnlyThisSection(t *testing.T) {
+	path := build(t, now, []string{"/"}, file(home+"/a/new", 1, 1), file(home+"/a/x", gib, 100), file(home+"/a/y", 2*gib, 200), file(home+"/a/z", 4*gib, 400),
+		file(home+"/old/x", gib, 500), item{path: home + "/half/x", size: gib, undated: true}, file(home+"/small/x", gib/2, 500),
+		file(home+"/p/go.mod", 1, 200), file(home+"/p/node_modules/x", 1, 1), file(home+"/.npm/x", 1, 1))
+	classified(t, path, rules)
+	plain := open(t, path, nil)
+	if rows := plain.rows[LargeFiles]; rows != nil || plain.windows != nil {
+		t.Errorf("not asked for, but found %v", rows)
+	}
+	for days, want := range map[int64][]string{
+		0:   {"z"},
+		90:  {"z", "y", "x"},
+		150: {"z", "y"},
+		500: nil,
+	} {
+		r := openFiles(t, path, FileSearch{Days: days}, nil)
+		same(t, fmt.Sprint(days, " days"), names(page(t, r, LargeFiles)), want...)
+		counts := []window{{90, Total{3, 7 * gib}}, {180, Total{2, 6 * gib}}, {365, Total{1, 4 * gib}}}
+		switch days {
+		case 150:
+			counts = slices.Insert(counts, 1, window{150, Total{2, 6 * gib}})
+		case 500:
+			counts = append(counts, window{days: 500})
+		}
+		if !slices.Equal(r.windows, counts) {
+			t.Errorf("%d days: windows = %v, want %v", days, r.windows, counts)
+		}
+		for s := range LargeFiles {
+			if got, want := page(t, r, s), page(t, plain, s); !reflect.DeepEqual(got, want) || r.Total(s, 0) != plain.Total(s, 0) {
+				t.Errorf("%d days, section %d: %+v, want %+v", days, s, got, want)
+			}
+		}
+		if r.Undecided != plain.Undecided {
+			t.Errorf("%d days: undecided = %d, want %d", days, r.Undecided, plain.Undecided)
+		}
+	}
+}
+
+func TestLargeFiles_LastUse(t *testing.T) {
+	home, path := live(t, "recent", "exact", "over", "undated", "changed", "last")
+	at := now.Add(-300 * day)
+	if err := os.Chtimes(filepath.Join(home, "changed"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	a := &answers{dates: map[string]time.Time{"recent": now.Add(-250 * day), "exact": now.Add(-365 * day),
+		"over": now.Add(-366 * day), "last": now.Add(-900 * day)}}
+	r := openFiles(t, path, FileSearch{}, a.lastUsed)
+	first, err := r.Page(t.Context(), LargeFiles, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, "first page", names(first), "over")
+	same(t, "asked", a.asked, "recent", "exact", "over")
+	if more := r.More(LargeFiles, 1); more != "and 3 more, 6.0 GiB, not checked for a recent use" {
+		t.Errorf("more = %q", more)
+	}
+	rows := page(t, r, LargeFiles)
+	same(t, "all", names(rows), "over", "undated", "last")
+	used, changed := r.LeftOut(LargeFiles)
+	known, unknown := r.LastUses(LargeFiles)
+	if used != (Total{2, 11 * gib}) || changed != (Total{1, 2 * gib}) || known != (Total{2, 5 * gib}) || unknown != (Total{1, 3 * gib}) {
+		t.Errorf("used %v, changed %v, known %v, unknown %v", used, changed, known, unknown)
+	}
+	if all := r.windows[2].Allocated; all != used.Allocated+changed.Allocated+known.Allocated+unknown.Allocated {
+		t.Errorf("the rest doesn't add up to %d", all)
+	}
+	if e := rows[0].Explanation; !strings.Contains(e, "last used "+date(now.Add(-366*day))) || rows[0].Unknown != "" {
+		t.Errorf("explanation = %q", e)
+	}
+	if e := rows[1].Explanation; !strings.Contains(e, "Last use unknown: Spotlight has no date for it.") || rows[1].Unknown != NoDate {
+		t.Errorf("explanation = %q", e)
+	}
+	if used, _ := r.LeftOut(Unused); used != (Total{}) {
+		t.Errorf("Unused also left out %v", used)
+	}
+
+	// With fewer days, less recent uses and changes don't matter.
+	r = openFiles(t, path, FileSearch{Days: 200}, a.lastUsed)
+	same(t, "200 days", names(page(t, r, LargeFiles)), "recent", "exact", "over", "undated", "changed", "last")
+	if err := os.Remove(filepath.Join(home, "last")); err != nil {
+		t.Fatal(err)
+	}
+	rows = page(t, openFiles(t, path, FileSearch{}, a.lastUsed), LargeFiles)
+	if last := rows[len(rows)-1]; last.Unknown != Changed || !strings.Contains(last.Explanation, "Last use unknown: it changed, is gone") {
+		t.Errorf("a missing file: %+v", last)
+	}
+}
+
+func TestLargeFiles_NeedTheEndOfTheScan(t *testing.T) {
+	path := build(t, time.Time{}, []string{"/"}, file(home+"/new", 1, 1), file(home+"/x", 2*gib, 500))
+	classified(t, path, rules)
+	r := openFiles(t, path, FileSearch{}, nil)
+	_, _, below := r.Text(LargeFiles)
+	if rows := page(t, r, LargeFiles); len(rows) != 0 || r.undated != (Total{1, 2 * gib}) || !strings.Contains(strings.Join(below, "\n"), "when the scan ended: 1 file") {
+		t.Errorf("rows = %+v, below = %q", rows, below)
+	}
+}
+
+func TestRoutes(t *testing.T) {
+	destinations := map[string]config.Destination{
+		"nas":  {Mirror: map[string]string{"/a/b": "/nas/b", "/a/both": "/nas/both"}},
+		"deep": {Mirror: map[string]string{"/a/b/c": "/deep/c", "/a/both/": "/deep/both"}},
+	}
+	for dir, want := range map[string][]string{
+		"/a/b": {"nas"}, "/a/b/x/y": {"nas"}, "/a/b/c": {"deep"}, "/a/b/c/d": {"deep"}, "/a/b/cc": {"nas"},
+		"/a/bc": nil, "/a": nil, "/": nil, "/a/both/x": {"deep", "nas"}, "/a/b/../bc": nil,
+		index.DataVolume + "/a/b/x": {"nas"}, index.DataVolume + "/a/b/c": {"deep"}, index.DataVolume + "x/a/b": nil,
+	} {
+		same(t, dir, routes(destinations, dir), want...)
+	}
+	mixed := map[string]config.Destination{"far": {Mirror: map[string]string{index.DataVolume + "/a": "/far"}}, "near": {Mirror: map[string]string{"/a/b": "/near"}}}
+	for _, volume := range []string{"", index.DataVolume} {
+		same(t, "the closest", routes(mixed, volume+"/a/b/x"), "near")
+		same(t, "the other", routes(mixed, volume+"/a/x"), "far")
+	}
+	same(t, "a mirror of everything", routes(map[string]config.Destination{"all": {Mirror: map[string]string{"/": "/all"}}}, "/x"), "all")
+	if got := routes(nil, "/a"); got != nil {
+		t.Errorf("without destinations: %q", got)
+	}
+}
+
+func TestLargeFiles_Routes(t *testing.T) {
+	search := FileSearch{Destinations: map[string]config.Destination{
+		"nas": {Mirror: map[string]string{home + "/a": "/nas/a", home + "/b/x": "/nas/x", home + "/c": "/nas/c"}},
+		"usb": {Mirror: map[string]string{home + "/c": "/usb/c"}}}}
+	r := filesOf(t, search, file(home+"/a/new", 1, 1), file(home+"/a/x", 3*gib, 500), file(home+"/b/new", 1, 1), file(home+"/b/x", 2*gib, 500),
+		file(home+"/c/new", 1, 1), file(home+"/c/x", gib, 500))
+	rows := page(t, r, LargeFiles)
+	if len(rows) != 3 || !strings.HasSuffix(rows[0].Explanation, " Archive route: nas.") || !strings.HasSuffix(rows[1].Explanation, " No archive route.") ||
+		!strings.HasSuffix(rows[2].Explanation, " No single archive route: nas and usb mirror the same folder.") {
+		t.Fatalf("rows = %+v", rows)
+	}
+	_, above, _ := r.Text(LargeFiles)
+	if !strings.Contains(strings.Join(above, "\n"), "With an archive route: 1 file, 3.0 GiB. Without one: 2 files, 3.0 GiB.") {
+		t.Errorf("above = %q", above)
+	}
+}
+
+func TestLargeFiles_NoSizeLimit(t *testing.T) {
+	path := build(t, now, []string{"/"}, file(home+"/new", 1, 1), file(home+"/x", big, 500), item{path: home + "/cloud", size: gib, allocated: -1, age: 500 * day})
+	classified(t, path, config.Rules{StaleDays: 90, NASAfterDays: 365})
+	r := openFiles(t, path, FileSearch{}, nil)
+	same(t, "files", names(page(t, r, LargeFiles)), "x")
+	if r.small != (Total{}) {
+		t.Errorf("small = %v", r.small)
+	}
+}
+
+func TestLargeFiles_FoldersOfTheReportStayMentioned(t *testing.T) {
+	_, path := live(t, "old/used", "old/never")
+	a := &answers{dates: map[string]time.Time{"used": now.Add(-3 * day)}}
+	r := openFiles(t, path, FileSearch{}, a.lastUsed)
+	_, _, before := r.Text(LargeFiles)
+	page(t, r, Unused)
+	_, _, after := r.Text(LargeFiles)
+	if !slices.Equal(before, after) || !strings.Contains(strings.Join(after, "\n"), "1 folder") || !strings.Contains(strings.Join(after, "\n"), "in neither list") {
+		t.Errorf("before %q, after %q", before, after)
+	}
+}

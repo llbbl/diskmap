@@ -1,0 +1,144 @@
+package report
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
+)
+
+// FileSearch asks for LargeFiles. It changes nothing in the other sections.
+type FileSearch struct {
+	Days         int64                         // since the last change, 0 for NASAfterDays in the stored rules
+	Destinations map[string]config.Destination // whose mirrors count as archive routes
+}
+
+// window is what was not modified for more than some days, whatever its last use.
+type window struct {
+	days int64
+	Total
+}
+
+func (t *Total) count(f index.File) {
+	t.Rows++
+	t.Allocated += f.Allocated
+}
+
+// loadFiles finds the rows of LargeFiles. The rows of all folders and r.links must be complete.
+func (r *Report) loadFiles(ctx context.Context, nodes []node, large []index.File) error {
+	type found struct {
+		index.File
+		dir, path string
+		unit      bool // in one, so it is only counted
+	}
+	limit := max(1, int64(r.Rules.MinUnusedSize)) // a file in the cloud has nothing allocated
+	var files []found
+	for _, f := range large {
+		n := &nodes[f.Dir]
+		if n.row != nil || !n.user && !n.files || f.Allocated < min(limit, LargeFile) {
+			continue
+		}
+		if _, covered := slices.BinarySearchFunc(r.links, f, func(l link, f index.File) int {
+			return cmp.Or(cmp.Compare(l.dev, f.Dev), cmp.Compare(l.ino, f.Ino))
+		}); covered {
+			continue
+		}
+		dir, err := r.reader.Path(ctx, f.Dir)
+		if err != nil {
+			return err
+		}
+		files = append(files, found{f, dir, filepath.Join(dir, f.Name), n.within || n.unit})
+	}
+	slices.SortFunc(files, func(a, b found) int {
+		if a.unit != b.unit { // a hard link counts where it can be listed
+			if a.unit {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(cmp.Compare(b.Allocated, a.Allocated), cmp.Compare(a.path, b.path))
+	})
+
+	days := []int64{90, 180, 365, r.days}
+	slices.Sort(days)
+	for _, d := range slices.Compact(days) {
+		r.windows = append(r.windows, window{days: d})
+	}
+	type inode struct{ dev, ino uint64 }
+	seen := map[inode]bool{}
+	for _, f := range files {
+		if id := (inode{f.Dev, f.Ino}); f.Ino != 0 {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+		}
+		at := time.Unix(f.Mtime, 0)
+		dated := r.recorded() && f.Mtime != 0 && !r.future(at)
+		old := dated && r.Older(at, r.days)
+		if f.unit {
+			if old && f.Allocated >= limit {
+				r.inUnits.count(f.File)
+			}
+			continue
+		}
+		if f.Allocated < limit {
+			if old {
+				r.small.count(f.File)
+			}
+			continue
+		}
+		if !dated {
+			r.undated.count(f.File)
+			continue
+		}
+		for i := range r.windows {
+			if r.Older(at, r.windows[i].days) {
+				r.windows[i].count(f.File)
+			}
+		}
+		if old {
+			row := &Row{Section: LargeFiles, Category: index.UserData, Dir: f.Dir, Path: f.path,
+				Allocated: f.Allocated, Unknown: NotChecked, Routes: routes(r.destinations, f.dir)}
+			r.date(row, at)
+			r.add(row)
+			r.large[row] = []index.File{f.File}
+		}
+	}
+	r.folders = r.Total(Unused, 0) // before Page leaves some out
+	return ctx.Err()
+}
+
+// routes names the destinations that mirror the closest folder at or above dir. Only a single one is
+// a route. It just compares paths, and touches nothing on the disk.
+func routes(destinations map[string]config.Destination, dir string) (names []string) {
+	dir = plain(dir)
+	closest := 0
+	for _, name := range slices.Sorted(maps.Keys(destinations)) {
+		for from := range destinations[name].Mirror {
+			from = plain(from)
+			if len(from) < closest || !config.Within(from, dir) {
+				continue
+			}
+			if len(from) > closest {
+				closest, names = len(from), nil
+			}
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// plain is path without the second name that macOS has for most folders.
+func plain(path string) string {
+	path = filepath.Clean(path)
+	if config.Within(index.DataVolume, path) {
+		return filepath.Join("/", path[len(index.DataVolume):])
+	}
+	return path
+}
