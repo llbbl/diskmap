@@ -213,6 +213,12 @@ func TestRecord_KeepsEverythingInBoth(t *testing.T) {
 			t.Errorf("no time for %s", s)
 		}
 		want.State, want.At[s] = s, c.Moves[0].At[s]
+		if s == Verified {
+			want.Manifest = c.Moves[0].Manifest
+		}
+		if (c.Moves[0].Manifest == [32]byte{}) != (s == Copying) {
+			t.Errorf("%s: manifest %x", s, c.Moves[0].Manifest)
+		}
 		if len(c.Moves) != 1 || c.Moves[0] != want {
 			t.Errorf("%s: got %+v, want %+v", s, c.Moves, want)
 		}
@@ -444,13 +450,13 @@ func TestOpen_Contradiction(t *testing.T) {
 		change string
 	}{
 		"source":              {nil, "UPDATE moves SET source = x'2f78'"},
-		"target":              {ways["verified"], "UPDATE moves SET destination = x'2f78'"},
+		"target":              {nil, "UPDATE moves SET destination = x'2f78'"},
 		"plan":                {nil, "UPDATE moves SET plan = 'x'"},
 		"time":                {nil, "UPDATE moves SET copying_at = copying_at + 1"},
 		"behind, other time":  {ways["done"], "UPDATE moves SET done_at = NULL, removing_at = 1"},
 		"failed and removing": {ways["removing"], "UPDATE moves SET removing_at = NULL, failed_at = 1"},
-		"failed and verified": {ways["verified"], "DELETE FROM files; UPDATE moves SET verified_at = NULL, failed_at = 1"},
-		"file hash":           {ways["verified"], "UPDATE files SET sha256 = zeroblob(32) WHERE path = CAST('dir/empty' AS BLOB)"},
+		"failed and verified": {ways["verified"], "DELETE FROM files; UPDATE moves SET manifest = NULL, verified_at = NULL, failed_at = 1"},
+		"failed twice":        {ways["failed late"], "DELETE FROM files; UPDATE moves SET manifest = NULL, verified_at = NULL"},
 	} {
 		for i := range 2 {
 			t.Run(fmt.Sprintf("%s in file %d", name, i), func(t *testing.T) {
@@ -477,11 +483,10 @@ func TestOpen_Contradiction(t *testing.T) {
 				if err != nil || len(list.Moves) != 2 || len(list.Notes) == 0 {
 					t.Errorf("read %+v, %v", list, err)
 				}
-				// Read doesn't look at the files of a move.
-				if strings.HasPrefix(name, "file ") == strings.Contains(strings.Join(list.Notes, ""), "contradict") {
+				if !strings.Contains(strings.Join(list.Notes, ""), "contradict") {
 					t.Errorf("notes %q", list.Notes)
 				}
-				if !strings.HasPrefix(name, "file ") && strings.Contains(strings.Join(list.Notes, ""), "about 2 moves") {
+				if strings.Contains(strings.Join(list.Notes, ""), "about 2 moves") {
 					t.Errorf("a contradiction is also described as normal: %q", list.Notes)
 				}
 				p.unchanged(t, before)
@@ -737,7 +742,7 @@ func TestHelper_BeginForever(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Println("ready")
+	ready := false
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); {
 		id, err := r.Begin(sample())
 		if err == nil {
@@ -745,6 +750,10 @@ func TestHelper_BeginForever(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !ready {
+			ready = true
+			fmt.Println("ready")
 		}
 	}
 }
@@ -851,43 +860,131 @@ func TestOpen_ForeignDatabaseIsLeftAlone(t *testing.T) {
 			if _, err := Open(p.data, p.config); err == nil {
 				t.Error("no error")
 			}
-			// Reading one in WAL mode leaves SQLite's own files next to it.
-			after := p.disk(t)
-			if after[p.paths[i]] != before[p.paths[i]] || after[p.paths[1-i]] != "" {
-				t.Errorf("%s: changed or copied", mode)
+			p.unchanged(t, before)
+			if _, err := Read(p.data, p.config); err == nil {
+				t.Error("read it")
 			}
+			p.unchanged(t, before)
 		}
 	}
 }
 
-func TestOpen_IncompleteList(t *testing.T) {
-	const cut = "DELETE FROM files WHERE path = CAST('dir/empty' AS BLOB)"
-	for name, other := range map[string]func(p place, i int) error{
-		"other complete": func(place, int) error { return nil },
-		"other behind": func(p place, i int) error {
-			return exe(p.paths[i], "DELETE FROM files; UPDATE moves SET verified_at = NULL")
-		},
-		"other missing": func(p place, i int) error { return os.Remove(p.paths[i]) },
-		"both":          func(p place, i int) error { return exe(p.paths[i], cut) },
+// The list decides what will be removed, so it has to be exactly the one that was verified.
+func TestOpen_ChangedList(t *testing.T) {
+	behind := "DELETE FROM files; UPDATE moves SET manifest = NULL, verified_at = NULL"
+	extra := func(path string) string {
+		return "INSERT INTO files SELECT id, CAST('" + path + "' AS BLOB), 'folder', 0, NULL, 0, 0, 0, 0, NULL, NULL, 0, 0, 0, NULL FROM moves"
+	}
+	where := func(change, path string) string { return change + " WHERE path = CAST('" + path + "' AS BLOB)" }
+	for name, change := range map[string]string{
+		"missing file":   where("DELETE FROM files", "dir/empty"),
+		"missing folder": where("DELETE FROM files", "dir"),
+		"missing link":   where("DELETE FROM files", "dir/link"),
+		"none":           "DELETE FROM files",
+		"extra folder":   extra("dir2"),
+		"renamed":        where("UPDATE files SET path = CAST('dir/other' AS BLOB)", "dir/empty"),
+		"outside":        where("UPDATE files SET path = CAST('../outside' AS BLOB)", "dir/empty"),
+		"hash":           where("UPDATE files SET sha256 = zeroblob(32)", "dir/empty"),
+		"time":           where("UPDATE files SET ctime = 1", "dir/empty"),
+		"lost":           where("UPDATE files SET lost = 'x'", "dir"),
+		"source":         "UPDATE moves SET source = x'2f78'",
+		"not verified":   behind + "; " + extra("dir2"),
+		"of no move":     "UPDATE files SET move = 'x'",
 	} {
-		for i := range 2 {
-			t.Run(fmt.Sprintf("%s, file %d", name, i), func(t *testing.T) {
-				p := newPlace(t)
-				r := p.open(t)
-				id := reach(t, r, ways["verified"])
-				shut(t, r)
-				p.sql(t, i, cut)
-				if err := other(p, 1-i); err != nil {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newPlace(t)
+			r := p.open(t)
+			reach(t, r, ways["verified"])
+			shut(t, r)
+			var good [2][]byte
+			for i := range 2 {
+				p.sql(t, i, "PRAGMA user_version") // leaves no journal
+				data, err := os.ReadFile(p.paths[i])
+				if err != nil {
 					t.Fatal(err)
 				}
-				before := p.disk(t)
-				if _, err := Open(p.data, p.config); err == nil || !strings.Contains(err.Error(), "files of move "+id+" is incomplete") {
-					t.Errorf("err = %v", err)
+				good[i] = data
+			}
+			for i := range 2 {
+				for other, prepare := range map[string]func() error{
+					"complete": func() error { return nil },
+					"behind":   func() error { return exe(p.paths[1-i], behind) },
+					"missing":  func() error { return os.Remove(p.paths[1-i]) },
+					"the same": func() error { return exe(p.paths[1-i], change) },
+				} {
+					if err := errors.Join(os.WriteFile(p.paths[i], good[i], 0o600), os.WriteFile(p.paths[1-i], good[1-i], 0o600), exe(p.paths[i], change), prepare()); err != nil {
+						t.Fatal(err)
+					}
+					before := p.disk(t)
+					if _, err := Open(p.data, p.config); err == nil || !strings.Contains(err.Error(), " is damaged: ") {
+						t.Errorf("file %d, other %s: err = %v", i, other, err)
+					}
+					p.unchanged(t, before)
 				}
-				p.unchanged(t, before)
-			})
-		}
+			}
+		})
 	}
+}
+
+// A name can get lost after a change is in the first file, while the second one is still busy.
+func TestChange_NameLostMeanwhile(t *testing.T) {
+	for name, path := range map[string]func(p place) string{
+		"first file":  func(p place) string { return p.paths[0] },
+		"first lock":  func(p place) string { return filepath.Dir(p.paths[0]) + "/moves.lock" },
+		"second lock": func(p place) string { return filepath.Dir(p.paths[1]) + "/moves.lock" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPlace(t)
+			r := p.open(t)
+			defer shut(t, r)
+			id := reach(t, r, ways["verified"])
+			busy, err := connect("file:" + p.paths[1] + "?mode=rw&_txlock=immediate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = busy.Close() }()
+			tx, err := busy.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- r.Change(id, Removing) }()
+			for start := time.Now(); p.contents(t, 0).Moves[0].State != Removing; time.Sleep(5 * time.Millisecond) {
+				if time.Since(start) > 4*time.Second {
+					t.Fatal("the first file wasn't written")
+				}
+			}
+			if err := errors.Join(os.Rename(path(p), path(p)+".away"), tx.Rollback()); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err == nil || !strings.Contains(err.Error(), "not in both files") {
+				t.Errorf("err = %v", err)
+			}
+			if err := os.Rename(path(p)+".away", path(p)); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Change(id, Done); err == nil || !strings.Contains(err.Error(), "opened again") {
+				t.Errorf("went on: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenAndRead_SwitchedToWAL(t *testing.T) {
+	p := newPlace(t)
+	r := p.open(t)
+	begin(t, r)
+	shut(t, r)
+	p.sql(t, 0, "PRAGMA journal_mode = wal")
+	before := p.disk(t)
+	if _, err := Open(p.data, p.config); err == nil || !strings.Contains(err.Error(), "WAL mode") {
+		t.Errorf("err = %v", err)
+	}
+	if list, err := Read(p.data, p.config); err != nil || len(list.Moves) != 1 || len(list.Notes) != 1 || !strings.Contains(list.Notes[0], "WAL mode") {
+		t.Errorf("read %+v, %v", list, err)
+	}
+	p.unchanged(t, before)
 }
 
 func TestOpenAndRead_JournalIsAPipe(t *testing.T) {

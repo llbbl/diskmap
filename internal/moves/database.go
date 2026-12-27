@@ -34,6 +34,8 @@ const (
 
 var errInterrupted = errors.New("a change to it was interrupted, which the next move will undo")
 
+var errNoRecord = errors.New("it is damaged, or not a record of moves")
+
 // database is one of the two files.
 type database struct {
 	*sql.DB
@@ -64,13 +66,8 @@ func open(path, mode string) (*database, error) {
 	if st, err := os.Lstat(path + "-journal"); err == nil && !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s-journal is not a regular file", path)
 	}
-	if mode == writable {
-		// Setting the journal mode can change the file, so first make sure that it is a record.
-		if db, err := open(path, readOnly); err == nil {
-			_ = db.Close() // it was only read
-		} else if !errors.Is(err, errInterrupted) {
-			return nil, err
-		}
+	if err := probe(path); err != nil {
+		return nil, fmt.Errorf("%s can't be used: %w", path, err)
 	}
 	db, err := connect((&url.URL{Scheme: "file", Path: path, RawQuery: mode}).String())
 	if err != nil {
@@ -86,11 +83,11 @@ func open(path, mode string) (*database, error) {
 		err = errInterrupted
 	case err != nil:
 	case application != applicationID:
-		err = errors.New("it is damaged, or not a record of moves")
+		err = errNoRecord
 	case version > schemaVersion:
 		err = fmt.Errorf("it has version %d, from a newer diskmap. This one knows version %d", version, schemaVersion)
 	case version != schemaVersion:
-		err = errors.New("it is damaged, or not a record of moves")
+		err = errNoRecord
 	}
 	if err != nil {
 		_ = db.Close() // nothing was written
@@ -99,7 +96,32 @@ func open(path, mode string) (*database, error) {
 	return &database{db, path, st}, nil
 }
 
-// check looks for damage in the whole file, and for verified moves without all of their files.
+// probe refuses another program's database, and one in WAL mode. Opening either one normally could change
+// it or put files next to it.
+func probe(path string) error {
+	db, err := connect((&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1"}).String())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }() // it was only read
+	var application int
+	var wal bool
+	err = db.QueryRow("SELECT application_id, substr(data, 19, 1) <> x'01' FROM pragma_application_id, sqlite_dbpage WHERE pgno = 1").Scan(&application, &wal)
+	switch {
+	case errors.Is(err, sql.ErrNoRows) || err == nil && application != applicationID:
+		return errNoRecord
+	case err != nil:
+		// This ignores the journal, so an unfinished change can look like damage.
+		if st, errJournal := os.Lstat(path + "-journal"); errJournal == nil && st.Size() > 0 {
+			return nil
+		}
+	case wal:
+		return errors.New("something has switched it to WAL mode, which diskmap doesn't use")
+	}
+	return err
+}
+
+// check looks for damage in the whole file, and for moves whose files aren't those that were verified.
 func (d *database) check() error {
 	var found string
 	err := d.QueryRow("PRAGMA quick_check(1)").Scan(&found)
@@ -107,18 +129,34 @@ func (d *database) check() error {
 		err = errors.New(found)
 	}
 	if err == nil {
-		var id string
-		err = d.QueryRow(`SELECT id FROM moves LEFT JOIN
-			(SELECT move, count(*) FILTER (WHERE kind = 'file') AS n, sum(size) AS total FROM files GROUP BY move) ON move = id
-			WHERE verified_at IS NOT NULL AND (n IS NOT files OR total IS NOT bytes) LIMIT 1`).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
-		} else if err == nil {
-			err = fmt.Errorf("the list of files of move %s is incomplete", id)
-		}
+		err = d.checkFiles()
 	}
 	if err != nil {
 		return fmt.Errorf("%s is damaged: %w", d.path, err)
+	}
+	return nil
+}
+
+func (d *database) checkFiles() error {
+	var id string
+	if err := d.QueryRow("SELECT move FROM files WHERE move NOT IN (SELECT id FROM moves WHERE verified_at IS NOT NULL) LIMIT 1").Scan(&id); err == nil {
+		return fmt.Errorf("it has files of move %s, which isn't verified", id)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	all, err := d.moves()
+	if err != nil {
+		return err
+	}
+	for _, m := range all {
+		if m.At[Verified] == 0 {
+			continue
+		}
+		if sum, err := manifest(m, d.files(m.ID)); err != nil {
+			return err
+		} else if sum != m.Manifest {
+			return fmt.Errorf("move %s or its list of files was changed", m.ID)
+		}
 	}
 	return nil
 }
@@ -183,11 +221,13 @@ func (d *database) flush() error {
 }
 
 const selectMoves = `SELECT id, plan, entry, source, destination_name, root, destination, volume_uuid, kind, files, bytes,
-	copying_at, IFNULL(verified_at, 0), IFNULL(failed_at, 0), IFNULL(removing_at, 0), IFNULL(done_at, 0) FROM moves`
+	copying_at, IFNULL(verified_at, 0), IFNULL(failed_at, 0), IFNULL(removing_at, 0), IFNULL(done_at, 0), manifest FROM moves`
 
 func scanMove(row interface{ Scan(...any) error }) (m Move, err error) {
+	var sum []byte
 	err = row.Scan(&m.ID, &m.Plan, &m.Entry, &m.Source, &m.DestinationName, &m.Root, &m.Destination, &m.VolumeUUID, &m.Kind, &m.Files, &m.Bytes,
-		&m.At[Copying], &m.At[Verified], &m.At[Failed], &m.At[Removing], &m.At[Done])
+		&m.At[Copying], &m.At[Verified], &m.At[Failed], &m.At[Removing], &m.At[Done], &sum)
+	copy(m.Manifest[:], sum)
 	for s, at := range m.At {
 		if at != 0 {
 			m.State = State(s)
@@ -260,12 +300,12 @@ func (d *database) put(old, next Move, files iter.Seq2[File, error]) error {
 		return errors.New("something else changed this move meanwhile")
 	}
 	if _, err := tx.Exec(`INSERT INTO moves (id, plan, entry, source, destination_name, root, destination, volume_uuid, kind, files, bytes,
-			copying_at, verified_at, failed_at, removing_at, done_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0))
+			copying_at, verified_at, failed_at, removing_at, done_at, manifest)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,zeroblob(32)))
 		ON CONFLICT (id) DO UPDATE SET verified_at = excluded.verified_at, failed_at = excluded.failed_at,
-			removing_at = excluded.removing_at, done_at = excluded.done_at`,
+			removing_at = excluded.removing_at, done_at = excluded.done_at, manifest = excluded.manifest`,
 		next.ID, next.Plan, next.Entry, []byte(next.Source), next.DestinationName, []byte(next.Root), []byte(next.Destination), next.VolumeUUID, next.Kind, next.Files, next.Bytes,
-		next.At[Copying], next.At[Verified], next.At[Failed], next.At[Removing], next.At[Done]); err != nil {
+		next.At[Copying], next.At[Verified], next.At[Failed], next.At[Removing], next.At[Done], next.Manifest[:]); err != nil {
 		return err
 	}
 	if files != nil {

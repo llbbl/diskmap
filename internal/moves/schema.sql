@@ -18,6 +18,7 @@ CREATE TABLE moves (
 	failed_at INTEGER,
 	removing_at INTEGER,
 	done_at INTEGER,
+	manifest BLOB CHECK (IIF(verified_at IS NULL, manifest IS NULL, length(manifest) IS 32)), -- SHA-256 of the move and its files
 	CHECK (removing_at IS NULL OR (verified_at IS NOT NULL AND failed_at IS NULL)),
 	CHECK (done_at IS NULL OR removing_at IS NOT NULL)
 ) STRICT, WITHOUT ROWID;

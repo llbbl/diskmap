@@ -56,6 +56,8 @@ type Move struct {
 	Bytes           int64 // of files and links, for each name of a hard link
 	State           State
 	At              [Done + 1]int64 // when each state began, in unix nanoseconds, 0 if it never did
+	// Manifest is a hash of the fields above State and of all files, zero before Verified.
+	Manifest [sha256.Size]byte
 }
 
 // FileKind says what a File is.
@@ -110,11 +112,9 @@ func Open(dataDir, config string) (r *Record, err error) {
 	}()
 
 	// Another config can have the same data_dir, so both folders need a lock.
-	for i, path := range paths {
+	for _, path := range paths {
 		lock, err := lockRun(filepath.Join(filepath.Dir(path), "moves.lock"))
-		if i == 0 && (errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP)) { // such as on some network shares
-			continue
-		} else if err != nil {
+		if err != nil {
 			return r, err
 		}
 		r.locks = append(r.locks, lock)
@@ -156,7 +156,7 @@ func Open(dataDir, config string) (r *Record, err error) {
 			return r, err
 		}
 	}
-	return r, nil
+	return r, r.inPlace()
 }
 
 // Close releases the record for the next run.
@@ -216,7 +216,7 @@ func lockRun(path string) (*os.File, error) {
 	// Without O_NONBLOCK, opening a pipe would wait.
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("lock the record of moves: %v", err) // opening a socket is "not supported", too
+		return nil, fmt.Errorf("lock the record of moves: %w", err)
 	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = f.Close()
@@ -228,12 +228,18 @@ func lockRun(path string) (*os.File, error) {
 	return f, nil
 }
 
-// leads reports whether b is the same move as a, no less far ahead.
+// leads reports whether a move that is like a can have become like b, or is.
 func leads(b, a Move) bool {
+	if a.State == Failed { // which is final, whether the move was verified before or not
+		return a == b
+	}
 	for s, at := range a.At {
 		if at != 0 && at != b.At[s] {
 			return false
 		}
+	}
+	if a.At[Verified] == 0 {
+		a.Manifest = b.Manifest
 	}
 	a.State, a.At = b.State, b.At
 	return a == b
@@ -271,13 +277,6 @@ func (r *Record) repair() error {
 		default:
 			return contradiction(a, b, m.ID)
 		}
-		if m.At[Verified] != 0 && o.At[Verified] != 0 {
-			if same, err := sameFiles(a.files(m.ID), b.files(m.ID)); err != nil {
-				return fmt.Errorf("compare %s with %s: %w", a.path, b.path, err)
-			} else if !same {
-				return contradiction(a, b, m.ID)
-			}
-		}
 	}
 	for _, m := range others {
 		steps = append(steps, step{b, a, Move{}, m})
@@ -306,20 +305,36 @@ func contradiction(a, b *database, id string) error {
 	return fmt.Errorf("%s and %s contradict each other about move %s. Neither was changed, and nothing can be moved until one of them is corrected or moved away", a.path, b.path, id)
 }
 
-func sameFiles(a, b iter.Seq2[File, error]) (bool, error) {
-	next, stop := iter.Pull2(b)
-	defer stop()
-	for f, err := range a {
-		g, errB, ok := next()
-		if err := cmp.Or(err, errB); err != nil {
-			return false, err
+// manifest returns the hash of a move and its files, which come sorted by path. It refuses a list that
+// isn't complete, or has a path outside of the source.
+func manifest(m Move, files iter.Seq2[File, error]) (sum [sha256.Size]byte, err error) {
+	h := sha256.New()
+	// Quoted text is never ambiguous, and %+q doesn't depend on the Unicode version of Go.
+	_, _ = fmt.Fprintf(h, "%+q %+q %+q %+q %+q %+q %+q %+q %+q %d %d\n",
+		m.ID, m.Plan, m.Entry, m.Source, m.DestinationName, m.Root, m.Destination, m.VolumeUUID, m.Kind, m.Files, m.Bytes)
+	var count, size int64
+	for f, err := range files {
+		if err != nil {
+			return sum, err
 		}
-		if !ok || f != g {
-			return false, nil
+		// Files will be removed by these names.
+		if !filepath.IsLocal(f.Path) || filepath.Clean(f.Path) != f.Path {
+			return sum, fmt.Errorf("%q of move %s is not a path below the source", f.Path, m.ID)
 		}
+		if f.Kind == Regular {
+			count++
+		}
+		if f.Size < 0 || f.Size > m.Bytes-size { // the sum could overflow
+			return sum, fmt.Errorf("the files of move %s have more than its %d bytes", m.ID, m.Bytes)
+		}
+		size += f.Size
+		_, _ = fmt.Fprintf(h, "%+q %+q %d %x %d %d %d %d %d %+q %d %d %d %+q\n",
+			f.Path, f.Kind, f.Size, f.SHA256, f.Mtime, f.Mode, f.UID, f.GID, f.Created, f.Target, f.Dev, f.Ino, f.Ctime, f.Lost)
 	}
-	_, err, more := next()
-	return !more, err
+	if count != m.Files || size != m.Bytes {
+		return sum, fmt.Errorf("move %s has %d files with %d bytes, but its list has %d with %d", m.ID, m.Files, m.Bytes, count, size)
+	}
+	return [sha256.Size]byte(h.Sum(nil)), nil
 }
 
 // ready returns an error if no change is possible.
@@ -327,6 +342,11 @@ func (r *Record) ready() error {
 	if r.broken != nil {
 		return fmt.Errorf("the record of moves has to be opened again after a change that failed: %w", r.broken)
 	}
+	return r.inPlace()
+}
+
+// inPlace returns an error if one of the files or locks has lost its name.
+func (r *Record) inPlace() error {
 	// SQLite would go on writing to a file that has lost its name.
 	for _, db := range r.dbs {
 		if st, err := os.Lstat(db.path); err != nil {
@@ -357,7 +377,11 @@ func (r *Record) write(old, next Move, files iter.Seq2[File, error]) error {
 			return r.broken
 		}
 	}
-	return nil
+	// A file that lost its name meanwhile has taken the change with it.
+	if err := r.inPlace(); err != nil {
+		r.broken = fmt.Errorf("move %s is %s, but not in both files: %w", next.ID, next.State, err)
+	}
+	return r.broken
 }
 
 // Begin adds a move that is about to be copied and returns its new ID. It sets State and At itself.
@@ -365,7 +389,7 @@ func (r *Record) Begin(m Move) (string, error) {
 	if err := r.ready(); err != nil {
 		return "", err
 	}
-	m.ID, m.State, m.At = rand.Text(), Copying, [Done + 1]int64{Copying: time.Now().UnixNano()}
+	m.ID, m.State, m.At, m.Manifest = rand.Text(), Copying, [Done + 1]int64{Copying: time.Now().UnixNano()}, [sha256.Size]byte{}
 	return m.ID, r.write(Move{}, m, nil)
 }
 
@@ -400,30 +424,19 @@ func (r *Record) advance(id string, to State, files []File) error {
 		return r.write(old, next, nil)
 	}
 
-	var count, size int64
-	for _, f := range files {
-		// Files will be removed by these names, so none may lead out of the source.
-		if !filepath.IsLocal(f.Path) || filepath.Clean(f.Path) != f.Path {
-			return fmt.Errorf("%q is not a path below the source", f.Path)
-		}
-		if f.Kind == Regular {
-			count++
-		}
-		if f.Size < 0 || f.Size > old.Bytes-size { // the sum could overflow
-			return fmt.Errorf("move %s has %d bytes, but more were verified", id, old.Bytes)
-		}
-		size += f.Size
-	}
-	if count != old.Files || size != old.Bytes {
-		return fmt.Errorf("move %s has %d files with %d bytes, but %d with %d were verified", id, old.Files, old.Bytes, count, size)
-	}
-	return r.write(old, next, func(yield func(File, error) bool) {
+	files = slices.Clone(files)
+	slices.SortFunc(files, func(a, b File) int { return cmp.Compare(a.Path, b.Path) }) // like the database
+	list := func(yield func(File, error) bool) {
 		for _, f := range files {
 			if !yield(f, nil) {
 				return
 			}
 		}
-	})
+	}
+	if next.Manifest, err = manifest(old, list); err != nil {
+		return err
+	}
+	return r.write(old, next, list)
 }
 
 // Unfinished returns the moves that are neither done nor failed, the oldest first.
