@@ -183,11 +183,12 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
 - Set where folders go with `[destinations.<name>.mirror]` in the config. The closest mirrored folder wins, and the path
   below it stays the same. A folder that contains another mirrored folder is left for you to decide.
 - Only unused user data from the report whose last use is known is planned. Each folder is checked again on the disk, without
-  opening a file. One that changed, holds something in `scan.exclude`, is partly in the cloud, or has something
-  at its target already is listed for you to decide, with the reason.
+  opening a file. One that changed, now belongs to a project, holds something in `scan.exclude`, is partly in the cloud,
+  or has something at its target already is listed for you to decide, with the reason.
 - A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
   Destinations of the same total size are counted together, because they could share their space.
 - If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
+- A plan never replaces another one. If the filesystem of `data_dir` can't guarantee that, as with exFAT, saving fails.
 - diskmap can't apply a plan yet.
 
 ### Compare

@@ -11,11 +11,15 @@ import (
 	"path/filepath"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/index"
 )
 
 const nameLayout = "plan-20060102-150405.000.json"
+
+var rename = index.RenameNew // replaced in tests
 
 // Save writes the plan to a new file in the plans folder of dataDir, which must exist, and
 // returns its path. On error, or if ctx is cancelled, it leaves nothing behind.
@@ -73,7 +77,9 @@ func (p *Plan) Save(ctx context.Context, dataDir string) (path string, err error
 		return "", err
 	}
 	final := filepath.Join(dir, p.Created.Format(nameLayout))
-	if err := index.RenameNew(f.Name(), final); err != nil {
+	if err := rename(f.Name(), final); errors.Is(err, unix.ENOTSUP) {
+		return "", fmt.Errorf("the filesystem of %s can't rename a file without the risk of replacing another plan", dataDir)
+	} else if err != nil {
 		return "", err
 	}
 	return final, nil

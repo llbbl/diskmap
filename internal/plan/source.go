@@ -8,11 +8,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/report"
@@ -33,28 +35,38 @@ func kindOf(st *unix.Stat_t) uint32 { return uint32(st.Mode) & unix.S_IFMT }
 
 var errCloud = errors.New("it is in a cloud folder that was not downloaded")
 
-// resolve follows path from the top and returns where it leads. It returns errCloud before it
-// would look into a cloud placeholder, because that would download it.
+// resolve follows path from the top and returns where it leads, or would lead if everything on the
+// way existed. It returns errCloud before it would look into a cloud placeholder, because that
+// would download it.
 func resolve(path string) (at string, st unix.Stat_t, err error) {
 	at = "/"
 	rest := strings.Split(path, "/")
+	next := at
+	defer func() {
+		if err != nil {
+			at = filepath.Join(append([]string{next}, rest...)...)
+		}
+	}()
 	err = lstat(at, &st)
 	for links := 0; err == nil && len(rest) > 0; {
 		name := rest[0]
 		rest = rest[1:]
-		switch {
-		case name == "" || name == ".":
+		switch name {
+		case "", ".":
 			continue
-		case name == "..":
+		case "..":
 			at = filepath.Dir(at)
+			next = at
 			err = lstat(at, &st)
 			continue
+		}
+		next = filepath.Join(at, name)
+		switch {
 		case kindOf(&st) != unix.S_IFDIR:
 			return at, st, unix.ENOTDIR
 		case placeholder(&st):
 			return at, st, errCloud
 		}
-		next := filepath.Join(at, name)
 		if err = lstat(next, &st); err != nil {
 			break
 		}
@@ -126,6 +138,14 @@ func (p *planner) locate(path string, files bool) (source, error) {
 	if top {
 		return s, errors.New("it is the top folder of a volume")
 	}
+	keys := keysOf(s.path)
+	for _, r := range p.reserved {
+		if n := len(r.keys); n == len(keys) && slices.Equal(r.keys, keys) {
+			return s, errors.New("it is " + r.what)
+		} else if n < len(keys) && slices.Equal(r.keys, keys[:n]) {
+			return s, errors.New("it is inside " + r.what)
+		}
+	}
 	for _, at := range places {
 		if _, ok := s.above[at.id]; !ok { // the short path comes first
 			s.above[at.id] = at.rel
@@ -177,23 +197,26 @@ type tree struct {
 	logical, allocated    int64
 	needs                 int64 // the room to plan for
 	newest                time.Time
-	large                 int  // files that the report asked Spotlight about
-	hardLinked            bool // some files are hard links to each other
-	other                 int  // left out, because only regular files are covered
+	large                 map[report.Checked]bool // the files whose last use matters
+	hardLinked            bool                    // some files are hard links to each other
+	other                 int                     // left out, because only regular files are covered
 	names                 []string
 }
 
 type folder struct {
-	rel string
-	id  fileID
+	rel  string
+	id   fileID
+	node int64 // in live
 }
 
 type inspection struct {
 	*planner
-	from  source
-	found tree
-	queue []folder
-	links map[fileID]*hardLink
+	from     source
+	found    tree
+	queue    []folder
+	links    map[fileID]*hardLink
+	live     *classify.Live
+	reserved []reserved // only what is below the source, with names from there
 }
 
 type hardLink struct {
@@ -203,7 +226,19 @@ type hardLink struct {
 
 // inspect lists a source. It returns an error if anything in it can't or must not be moved.
 func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
-	i := &inspection{planner: p, from: from, queue: []folder{{"", from.id}}, links: map[fileID]*hardLink{}}
+	i := &inspection{planner: p, from: from, links: map[fileID]*hardLink{}, live: classify.NewLive(p.Home),
+		found: tree{large: map[report.Checked]bool{}}}
+	keys := keysOf(from.path)
+	for _, r := range p.reserved {
+		if len(r.keys) > len(keys) && slices.Equal(r.keys[:len(keys)], keys) {
+			i.reserved = append(i.reserved, reserved{r.keys[len(keys):], r.what})
+		}
+	}
+	top, err := i.above()
+	if err != nil {
+		return tree{}, err
+	}
+	i.queue = []folder{{"", from.id, top}}
 	for len(i.queue) > 0 {
 		d := i.queue[len(i.queue)-1]
 		i.queue = i.queue[:len(i.queue)-1]
@@ -224,7 +259,36 @@ func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
 	if i.found.files == 0 {
 		return tree{}, errors.New("it has no files any more")
 	}
+	if !i.live.UserData(top, from.files) {
+		return tree{}, errors.New("it now belongs to a project or holds one, or holds build output. Scan again to see it in the report")
+	}
 	return i.found, nil
+}
+
+// above adds the source and the folders it is in to live, with the files that would make one of
+// them a project. It returns the ID of the source.
+func (i *inspection) above() (int64, error) {
+	id, err := i.live.Add(0, "/", unix.S_IFDIR)
+	at := "/"
+	for part := range strings.SplitSeq(strings.Trim(i.from.path, "/"), "/") {
+		if err != nil {
+			return 0, err
+		}
+		for _, name := range classify.EvidenceFiles() {
+			var st unix.Stat_t
+			if err := lstat(filepath.Join(at, name), &st); walk.Gone(err) {
+				continue
+			} else if err != nil {
+				return 0, fmt.Errorf("%s can't be checked: %w", filepath.Join(at, name), err)
+			}
+			if _, err := i.live.Add(id, name, kindOf(&st)); err != nil {
+				return 0, err
+			}
+		}
+		at = filepath.Join(at, part)
+		id, err = i.live.Add(id, part, unix.S_IFDIR)
+	}
+	return id, err
 }
 
 func (i *inspection) read(ctx context.Context, d folder) error {
@@ -255,7 +319,7 @@ func (i *inspection) read(ctx context.Context, d folder) error {
 			if err := walk.Retry(func() error { return fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) }); err != nil {
 				return fmt.Errorf("%s can't be checked: %w", rel, err)
 			}
-			if err := i.item(rel, &st); err != nil {
+			if err := i.item(d, rel, &st); err != nil {
 				return err
 			}
 		}
@@ -265,8 +329,12 @@ func (i *inspection) read(ctx context.Context, d folder) error {
 	}
 }
 
-func (i *inspection) item(rel string, st *unix.Stat_t) error {
+func (i *inspection) item(in folder, rel string, st *unix.Stat_t) error {
 	kind, id := kindOf(st), idOf(st)
+	node, err := i.live.Add(in.node, filepath.Base(rel), kind)
+	if err != nil {
+		return err
+	}
 	if i.from.files && kind != unix.S_IFREG {
 		if kind != unix.S_IFDIR {
 			i.found.other++
@@ -275,6 +343,11 @@ func (i *inspection) item(rel string, st *unix.Stat_t) error {
 	}
 	if what, ok := i.protected[id]; ok {
 		return errors.New("it contains " + what)
+	}
+	for _, r := range i.reserved {
+		if len(r.keys) == strings.Count(rel, "/")+1 && slices.Equal(r.keys, keysOf(rel)) {
+			return errors.New("it contains " + r.what)
+		}
 	}
 	if len(i.routes[id]) > 0 {
 		return fmt.Errorf("the config has a mirror of its own for %s", rel)
@@ -288,7 +361,7 @@ func (i *inspection) item(rel string, st *unix.Stat_t) error {
 	switch kind {
 	case unix.S_IFDIR:
 		i.found.folders++
-		i.queue = append(i.queue, folder{rel, id})
+		i.queue = append(i.queue, folder{rel, id, node})
 		return nil
 	case unix.S_IFREG:
 		i.found.files++
@@ -313,7 +386,7 @@ func (i *inspection) item(rel string, st *unix.Stat_t) error {
 		i.found.newest = at
 	}
 	if st.Size > report.LargeFile {
-		i.found.large++
+		i.found.large[report.Checked{Rel: rel, Dev: id.dev, Ino: id.ino, Size: st.Size, Mtime: st.Mtim}] = true
 	}
 	// The target may not keep hard links, or store sparse and compressed files as compactly.
 	i.found.needs = sum(i.found.needs, max(st.Size, st.Blocks*512))

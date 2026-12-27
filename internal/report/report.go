@@ -643,7 +643,7 @@ func Reason(u index.Unknown) string {
 	case NoDate:
 		return "Spotlight has no date for some files"
 	case Changed:
-		return "a large file changed, is gone or can't be read"
+		return "a large file changed, is gone, is behind a link or can't be read"
 	case CheckFailed:
 		return "Spotlight could not be asked"
 	case NotChecked:

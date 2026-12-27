@@ -14,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
@@ -327,7 +329,10 @@ func TestSpotlight(t *testing.T) {
 		}
 		return
 	}
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	paths := []string{filepath.Join(dir, "-name"), filepath.Join(dir, "a\nb; c")}
 	var files []index.File
 	for _, p := range paths {
@@ -341,7 +346,7 @@ func TestSpotlight(t *testing.T) {
 		files = append(files, index.File{Mtime: st.ModTime().Unix()})
 	}
 	never := func(time.Time) bool { return false }
-	if dates, _, err := lookUp(t.Context(), lastUsed, never, files, paths); err != nil || len(dates) != 2 || !dates[0].IsZero() || !dates[1].IsZero() {
+	if dates, _, _, err := lookUp(t.Context(), lastUsed, never, files, paths); err != nil || len(dates) != 2 || !dates[0].IsZero() || !dates[1].IsZero() {
 		t.Errorf("new files, which were never opened: %v, %v", dates, err)
 	}
 	if dates, err := lastUsed(t.Context(), append(paths, filepath.Join(dir, "gone"))); err == nil {
@@ -402,5 +407,30 @@ func TestOpen_AnExcludedFileIsNoProofOfDisuse(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDirect(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.MkdirAll(base+"/a/b", 0o700), os.WriteFile(base+"/a/b/file", nil, 0o600),
+		os.Symlink("a", base+"/link"), os.Symlink("file", base+"/a/b/link")); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{"/a/b/file": true, "/link/b/file": false, "/a/b/link": false, "/a/b": false, "/a/none": false} {
+		if _, ok := direct(base + path); ok != want {
+			t.Errorf("%s: %v", path, ok)
+		}
+	}
+	var cloud unix.Stat_t
+	if err := lstat(base+"/a", &cloud); err != nil {
+		t.Fatal(err)
+	}
+	placeholder = func(st *unix.Stat_t) bool { return st.Ino == cloud.Ino }
+	t.Cleanup(func() { placeholder = walk.Placeholder })
+	if _, ok := direct(base + "/a/b/file"); ok {
+		t.Error("looked into a cloud placeholder")
 	}
 }

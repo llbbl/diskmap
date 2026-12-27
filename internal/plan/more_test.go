@@ -355,6 +355,11 @@ func TestSameName(t *testing.T) {
 		{composed, "caf\u00e8", false},
 		{"\u65e5\u672c", "\u4e2d\u56fd", false},
 		{composed + "s", composed, false},
+		{"e\u0301", "e\u0341", true},             // one accent with two code points
+		{"a\u0323\u0301", "a\u0301\u0323", true}, // two accents in another order
+		{"\u0344", "\u0308\u0301", true},         // one that stands for two
+		{"K", "\u212a", true},
+		{"stra\u00dfe", "STRASSE", true},
 	} {
 		if sameName(tc.a, tc.b) != tc.want || sameName(tc.b, tc.a) != tc.want {
 			t.Errorf("%+q and %+q: want %v", tc.a, tc.b, tc.want)
@@ -590,11 +595,6 @@ func TestCheckTarget_ManyNames(t *testing.T) {
 		w.file(fmt.Sprintf("%s/V/%s %d", w.drive, composed, i), 1, 1)
 		names = append(names, fmt.Sprintf("%s %d", composed, i+4000))
 	}
-	for _, same := range namesOf(names) {
-		if len(same) > 1 {
-			t.Fatalf("%d names have the same key", len(same))
-		}
-	}
 	e := Entry{Kind: Files, Destination: w.drive + "/V", names: names}
 	d := &Destination{Root: w.drive, volume: w.volume}
 	start := time.Now()
@@ -607,15 +607,110 @@ func TestCheckTarget_ManyNames(t *testing.T) {
 	}
 }
 
-// Names that could be the same must have the same key, or they are never compared.
-func TestNames_FindsWhatSameNameFinds(t *testing.T) {
-	all := []string{"a", "A", "K", "\u212a", "s", "\u017f", "\u03b1\u0345", "\u1fb3", composed, decomposed, "CAF\u00c9", "cafe", "\u1ec7", "e\u0323\u0302",
-		"\ud55c", "\u1112\u1161\u11ab", "\u30ac", "\u30ab\u3099", "\xff", "\xfe", ""}
-	for _, a := range all {
-		for _, b := range all {
-			if _, found := namesOf([]string{a}).find(b); found != sameName(a, b) || strings.EqualFold(a, b) && !found {
-				t.Errorf("%+q and %+q: found %v", a, b, found)
+// None of these come from what is really in the selected folder.
+func TestMake_LooksUpNothingOutside(t *testing.T) {
+	for name, link := range map[string]string{"itself": "", "on the way": "..", "below": "sub"} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.file(w.old+"/sub/film", big, 800)
+			req := w.request(w.scan(w.home))
+			moved, outside := filepath.Join(w.old, link), w.data+"/outside"
+			w.check(os.Rename(moved, outside))
+			w.check(os.Symlink(outside, moved))
+			ask := req.LastUsed
+			req.LastUsed = func(ctx context.Context, paths []string) ([]time.Time, error) {
+				for _, path := range paths {
+					if real, err := filepath.EvalSymlinks(path); err != nil || real != path {
+						t.Errorf("asked about %s, which is %s, %v", path, real, err)
+					}
+				}
+				return ask(ctx, paths)
 			}
+			p, err := Make(t.Context(), req)
+			w.check(err)
+			if w.moves(p) != "" || len(p.Undecided) != 1 {
+				t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+			}
+		})
+	}
+}
+
+// Both spellings are the same for macOS, and only their canonical form shows it.
+func TestMake_FilesOnlyInAnotherSpelling(t *testing.T) {
+	const name, same = "e\u0301", "e\u0341"
+	w := newWorld(t)
+	w.mirror(w.home+"/Videos", w.drive+"/Videos")
+	w.file(w.home+"/Videos/"+name, big, 800)
+	w.file(w.home+"/Videos/app/go.mod", 5, 1)
+	w.file(w.drive+"/Videos/"+same, 5, 1)
+	if p := w.make(); strings.Contains(w.moves(p), "Videos") || !strings.Contains(w.why(p), "Videos: ") {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+// The filesystem can know a name that the listing doesn't show in any known form.
+func TestCheckTarget_AsksTheFilesystem(t *testing.T) {
+	w := newWorld(t)
+	w.mkdir(w.drive + "/V")
+	before := lstat
+	lstat = func(path string, st *unix.Stat_t) error {
+		if path == w.drive+"/V/x" {
+			path = w.drive + "/V"
 		}
+		return before(path, st)
+	}
+	e := Entry{Kind: Files, Destination: w.drive + "/V", names: []string{"x"}}
+	if err := checkTarget(t.Context(), &Destination{Root: w.drive, volume: w.volume}, e); err == nil {
+		t.Error("the target is taken")
+	}
+}
+
+func TestSave_NeedsAnExclusiveRename(t *testing.T) {
+	w := newWorld(t)
+	p := w.make()
+	real := rename
+	t.Cleanup(func() { rename = real })
+	rename = func(string, string) error { return &os.LinkError{Op: "rename", Err: unix.ENOTSUP} }
+	before := snapshot(t, w.data)
+	if path, err := p.Save(t.Context(), w.data); err == nil || path != "" || !strings.Contains(err.Error(), "replacing another plan") {
+		t.Errorf("%q, %v", path, err)
+	}
+	if after := snapshot(t, w.data); len(after) != len(before) {
+		t.Errorf("left behind: %v", after)
+	}
+}
+
+func TestSave_OnlyOneWins(t *testing.T) {
+	w := newWorld(t)
+	p := w.make()
+	const savers = 16
+	results := make(chan string, savers)
+	for i := range savers {
+		mine := *p
+		mine.ID = fmt.Sprint("saver ", i)
+		mine.Destinations = []*Destination{new(*p.Destinations[0])}
+		go func() {
+			if _, err := mine.Save(t.Context(), w.data); err != nil {
+				results <- ""
+				return
+			}
+			results <- mine.ID
+		}()
+	}
+	var won []string
+	for range savers {
+		if id := <-results; id != "" {
+			won = append(won, id)
+		}
+	}
+	files, err := os.ReadDir(w.data + "/plans")
+	w.check(err)
+	if len(won) != 1 || len(files) != 1 {
+		t.Fatalf("winners %q, %d files", won, len(files))
+	}
+	saved, err := os.ReadFile(w.data + "/plans/" + files[0].Name())
+	w.check(err)
+	if !strings.Contains(string(saved), `"`+won[0]+`"`) {
+		t.Errorf("%s won, but the file is\n%s", won[0], saved)
 	}
 }

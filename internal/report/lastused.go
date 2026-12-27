@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -12,7 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/walk"
 )
 
 // Checks touch the disk as it is now, so they stay small. The limits on all files and on the
@@ -34,6 +36,16 @@ type LastUse struct {
 	// Modified is the time of a large file that changed since the scan, and recently. It comes
 	// from the file itself, and is zero if there is none.
 	Modified time.Time
+	// Checked are the files that were looked up. A date only says something about these.
+	Checked []Checked
+}
+
+// Checked is a file as it was just before its last use was looked up.
+type Checked struct {
+	Rel      string // the path from the row's folder
+	Dev, Ino uint64
+	Size     int64
+	Mtime    unix.Timespec
 }
 
 // LastUsed returns the current last use of each file, zero if unknown.
@@ -133,14 +145,15 @@ func (r *Report) checkRow(ctx context.Context, row *Row) (index.Unknown, error) 
 	recent := func(t time.Time) bool { return !r.Older(t, r.Rules.NASAfterDays) && !t.After(start) }
 	type answer struct {
 		dates    []time.Time
+		checked  []Checked
 		modified time.Time
 		err      error
 	}
 	// A drive that doesn't respond, or a privacy question, can block a call for longer than ctx allows.
 	done := make(chan answer, 1)
 	go func() {
-		dates, modified, err := lookUp(limited, r.lastUsed, recent, ask, paths)
-		done <- answer{dates, modified, err}
+		dates, checked, modified, err := lookUp(limited, r.lastUsed, recent, ask, paths)
+		done <- answer{dates, checked, modified, err}
 	}()
 	var got answer
 	select {
@@ -160,6 +173,14 @@ func (r *Report) checkRow(ctx context.Context, row *Row) (index.Unknown, error) 
 	}
 
 	row.LastUse.Modified = got.modified
+	for _, c := range got.checked {
+		rel, err := filepath.Rel(row.Path, c.Rel)
+		if err != nil {
+			return CheckFailed, nil
+		}
+		c.Rel = rel
+		row.LastUse.Checked = append(row.LastUse.Checked, c)
+	}
 	for _, at := range got.dates {
 		if !at.IsZero() {
 			row.LastUse.Dated++
@@ -179,45 +200,67 @@ func (r *Report) checkRow(ctx context.Context, row *Row) (index.Unknown, error) 
 	return "", nil
 }
 
-// lookUp returns the dates of the files that are still as the index has them. If another one
-// was modified since then and recently, it returns only that time.
-func lookUp(ctx context.Context, lastUsed LastUsed, recent func(time.Time) bool, files []index.File, paths []string) (dates []time.Time, modified time.Time, err error) {
+// Tests replace this to imitate cloud storage.
+var placeholder = walk.Placeholder
+
+// direct returns what is at path, if that is a file with no link and no cloud placeholder on the
+// way. A lookup would leave the folder through a link, and download the contents of a placeholder.
+func direct(path string) (st unix.Stat_t, ok bool) {
+	at := "/"
+	for part := range strings.SplitSeq(strings.Trim(filepath.Clean(path), "/"), "/") {
+		if err := lstat(at, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || placeholder(&st) {
+			return st, false
+		}
+		at = filepath.Join(at, part)
+	}
+	err := lstat(at, &st)
+	return st, err == nil && st.Mode&unix.S_IFMT == unix.S_IFREG
+}
+
+func lstat(path string, st *unix.Stat_t) error {
+	return walk.Retry(func() error { return unix.Lstat(path, st) })
+}
+
+// lookUp returns the dates of the files that are still as the index has them, and those files
+// with their full paths. If another one was modified since then and recently, it returns only
+// that time.
+func lookUp(ctx context.Context, lastUsed LastUsed, recent func(time.Time) bool, files []index.File, paths []string) (dates []time.Time, checked []Checked, modified time.Time, err error) {
 	var same []string
-	var mtimes []int64
 	for i, f := range files {
 		if err := ctx.Err(); err != nil {
-			return nil, modified, err
+			return nil, nil, modified, err
 		}
 		if !filepath.IsAbs(paths[i]) {
-			return nil, modified, errors.New("the index has relative paths")
+			return nil, nil, modified, errors.New("the index has relative paths")
 		}
-		st, err := os.Lstat(paths[i])
-		if err != nil || !st.Mode().IsRegular() {
+		st, ok := direct(paths[i])
+		if !ok {
 			continue
 		}
-		switch at := st.ModTime(); {
-		case at.Unix() == f.Mtime && st.Size() == f.Size:
-			same, mtimes = append(same, paths[i]), append(mtimes, f.Mtime)
+		switch at := time.Unix(st.Mtim.Unix()); {
+		case at.Unix() == f.Mtime && st.Size == f.Size:
+			same = append(same, paths[i])
+			checked = append(checked, Checked{Rel: paths[i], Dev: uint64(st.Dev), Ino: st.Ino, Size: st.Size, Mtime: st.Mtim})
 		case at.Unix() > f.Mtime && recent(at):
-			return nil, at, nil
+			return nil, nil, at, nil
 		}
 	}
 	if len(same) == 0 {
-		return nil, modified, nil
+		return nil, nil, modified, nil
 	}
 	if dates, err = lastUsed(ctx, same); err != nil {
-		return nil, modified, err
+		return nil, nil, modified, err
 	}
 	if len(dates) != len(same) {
-		return nil, modified, fmt.Errorf("got %d dates for %d files", len(dates), len(same))
+		return nil, nil, modified, fmt.Errorf("got %d dates for %d files", len(dates), len(same))
 	}
 	// For a file that isn't indexed, Spotlight returns the modification time instead.
 	for i, at := range dates {
-		if at.Unix() == mtimes[i] {
+		if sec, _ := checked[i].Mtime.Unix(); at.Unix() == sec {
 			dates[i] = time.Time{}
 		}
 	}
-	return dates, modified, nil
+	return dates, checked, modified, nil
 }
 
 // ExplainUse is the explanation of a row of Unused. It names Newest as the time of the newest file.

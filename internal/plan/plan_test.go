@@ -255,9 +255,43 @@ func TestMake_LeavesOut(t *testing.T) {
 		"future file": {during: func(w *world) { w.file(w.old+"/sub/x", 1, -10) }, want: "sub/x was modified on"},
 		"no time": {during: func(w *world) { w.check(os.Chtimes(w.old+"/sub/small", time.Unix(0, 0), time.Unix(0, 0))) },
 			want: "sub/small has no usable time"},
-		"new large file": {during: func(w *world) { w.file(w.old+"/x", big, 800) }, want: "were added or removed since"},
-		"pipe":           {during: func(w *world) { w.check(unix.Mkfifo(w.old+"/pipe", 0o600)) }, want: "pipe is a socket, pipe or device"},
-		"hard link out":  {during: func(w *world) { w.check(os.Link(w.old+"/sub/small", w.home+"/twin")) }, want: "sub/small has another hard link outside"},
+		"new large file": {during: func(w *world) { w.file(w.old+"/x", big, 800) }, want: "since its last use was looked up"},
+		"other large file": {during: func(w *world) {
+			w.check(os.Rename(w.old+"/video", w.home+"/video"))
+			w.file(w.old+"/replacement", big+10, 800)
+		}, want: "since its last use was looked up"},
+		"large file replaced": {during: func(w *world) {
+			st, err := os.Lstat(w.old + "/video")
+			w.check(err)
+			w.file(w.home+"/twin", big, 800)
+			w.check(os.Chtimes(w.home+"/twin", st.ModTime(), st.ModTime()))
+			w.check(os.Rename(w.home+"/twin", w.old+"/video"))
+		}, want: "since its last use was looked up"},
+		"excluded file replaced": {setup: func(w *world) { w.cfg.Scan.Exclude = []string{w.old + "/sub/small"} }, during: func(w *world) {
+			w.file(w.home+"/twin", 20, 700)
+			w.check(os.Rename(w.home+"/twin", w.old+"/sub/small"))
+		}, want: "sub/small, which the config excludes"},
+		"excluded folder replaced": {setup: func(w *world) { w.cfg.Scan.Exclude = []string{w.old + "/sub"} }, during: func(w *world) {
+			w.check(os.Rename(w.old+"/sub", w.home+"/sub"))
+			w.file(w.old+"/sub/small", 10, 700)
+		}, want: "sub, which the config excludes"},
+		"exclusion shows up": {setup: func(w *world) { w.cfg.Scan.Exclude = []string{w.old + "/" + composed + "/x"} },
+			during: func(w *world) { w.file(w.old+"/"+decomposed+"/X", 1, 700) }, want: "x, which the config excludes"},
+		"exclusion shows up behind a link": {setup: func(w *world) {
+			w.check(os.Symlink(w.old+"/none", w.home+"/link"))
+			w.cfg.Scan.Exclude = []string{w.home + "/link/x"}
+		}, during: func(w *world) { w.file(w.old+"/none/x", 1, 700) }, want: "x, which the config excludes"},
+		"excluded itself, replaced": {setup: func(w *world) { w.cfg.Scan.Exclude = []string{w.old} }, during: func(w *world) {
+			w.check(os.Rename(w.old, w.home+"/before"))
+			w.mkdir(w.old)
+			w.check(os.Rename(w.home+"/before/video", w.old+"/video"))
+		}, want: "it is /"},
+		"project above":    {during: func(w *world) { w.file(w.home+"/Documents/go.mod", 1, 1) }, want: "belongs to a project"},
+		"project below":    {during: func(w *world) { w.file(w.old+"/sub/package.json", 1, 700) }, want: "belongs to a project"},
+		"build output":     {during: func(w *world) { w.file(w.old+"/node_modules/pkg/file", 1, 700) }, want: "belongs to a project"},
+		"repository above": {during: func(w *world) { w.mkdir(w.home + "/Documents/.git") }, want: "belongs to a project"},
+		"pipe":             {during: func(w *world) { w.check(unix.Mkfifo(w.old+"/pipe", 0o600)) }, want: "pipe is a socket, pipe or device"},
+		"hard link out":    {during: func(w *world) { w.check(os.Link(w.old+"/sub/small", w.home+"/twin")) }, want: "sub/small has another hard link outside"},
 		"unreadable": {during: func(w *world) {
 			w.check(os.Chmod(w.old+"/sub", 0))
 			w.t.Cleanup(func() { _ = os.Chmod(w.old+"/sub", 0o700) })

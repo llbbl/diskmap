@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/llbbl/diskmap/internal/walk"
 )
@@ -59,16 +59,23 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 	if below == "" {
 		wanted = e.names
 	}
-	taken := namesOf(present)
+	taken := make(map[string]string, len(present))
+	for _, name := range present {
+		taken[nameKey(name)] = name
+	}
 	for _, name := range wanted {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		switch other, found := taken.find(name); {
-		case found && other == name:
+		// The filesystem itself knows best which names it treats as the same.
+		var st unix.Stat_t
+		if err := lstat(filepath.Join(at, name), &st); err == nil {
 			return fmt.Errorf("something is already at its target %s", filepath.Join(at, name))
-		case found:
-			return fmt.Errorf("its target %s may differ from %s only in case or Unicode form", filepath.Join(at, name), filepath.Join(at, other))
+		} else if !walk.Gone(err) {
+			return fmt.Errorf("its target can't be checked: %w", err)
+		}
+		if other, found := taken[nameKey(name)]; found {
+			return fmt.Errorf("its target %s differs from %s only in case or Unicode form", filepath.Join(at, name), filepath.Join(at, other))
 		}
 	}
 	return nil
@@ -142,89 +149,9 @@ func (e Entry) collides(o Entry) bool {
 		slices.ContainsFunc(e.names, func(name string) bool { return sameName(name, b[len(a)]) })
 }
 
-type letter struct {
-	base  rune
-	marks string
-}
+var fold = cases.Fold()
 
-// letters splits a name into letters with their accents, without the difference between upper and
-// lower case. Korean syllables become their parts, which is how the decomposed form has them.
-func letters(name string) []letter {
-	var all []letter
-	for _, r := range name {
-		upper := r // or whichever of its forms comes first
-		for form := unicode.SimpleFold(r); form != r; form = unicode.SimpleFold(form) {
-			upper = min(upper, form)
-		}
-		r = upper
-		if s := r - 0xAC00; s >= 0 && s < 11172 {
-			all = append(all, letter{base: 0x1100 + s/588}, letter{base: 0x1161 + s%588/28})
-			if r = 0x11A7 + s%28; s%28 == 0 {
-				continue
-			}
-		}
-		if len(all) > 0 && unicode.Is(unicode.M, r) {
-			all[len(all)-1].marks += string(r)
-		} else {
-			all = append(all, letter{base: r})
-		}
-	}
-	return all
-}
+// nameKey is the same for names that differ only in case or Unicode form.
+func nameKey(name string) string { return norm.NFD.String(fold.String(norm.NFD.String(name))) }
 
-// same reports whether two letters could be the same one apart from the Unicode form. The standard
-// library can't decompose letters, so any accented letter matches any other letter with more
-// separate accents. A false match only keeps a folder out of the plan.
-func (l letter) same(o letter) bool {
-	if len(l.marks) > len(o.marks) {
-		l, o = o, l
-	}
-	return l == o || len(l.marks) < len(o.marks) && l.base >= utf8.RuneSelf
-}
-
-type spelled struct {
-	name    string
-	letters []letter
-}
-
-// names finds names that could be the same one apart from case and Unicode form. All of those
-// have the same key, so that only a few need to be compared.
-type names map[string][]spelled
-
-func keyOf(name []letter) string {
-	var key strings.Builder
-	for _, l := range name {
-		if l.marks != "" || l.base >= utf8.RuneSelf {
-			l.base = 0
-		}
-		key.WriteRune(l.base)
-	}
-	return key.String()
-}
-
-func namesOf(all []string) names {
-	n := names{}
-	for _, name := range all {
-		l := letters(name)
-		n[keyOf(l)] = append(n[keyOf(l)], spelled{name, l})
-	}
-	return n
-}
-
-// find returns the name itself if it is there, or else one that could be the same.
-func (n names) find(name string) (similar string, found bool) {
-	l := letters(name)
-	for _, other := range n[keyOf(l)] {
-		if other.name == name {
-			return name, true
-		}
-		if !found && slices.EqualFunc(l, other.letters, letter.same) {
-			similar, found = other.name, true
-		}
-	}
-	return similar, found
-}
-
-func sameName(a, b string) bool {
-	return slices.EqualFunc(letters(a), letters(b), letter.same)
-}
+func sameName(a, b string) bool { return nameKey(a) == nameKey(b) }

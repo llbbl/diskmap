@@ -345,7 +345,7 @@ func (w *Writer) publish() error {
 		return err
 	}
 	w.linked = true
-	if err := RenameNew(w.partial(), w.path); err != nil {
+	if err := renameNew(w.partial(), w.path); err != nil {
 		return err
 	}
 	w.renamed = true
@@ -360,27 +360,33 @@ func (w *Writer) publish() error {
 // renamex is replaced in tests.
 var renamex = sysRename
 
-// RenameNew renames a file and fails if something is already at to.
+// RenameNew renames a file and fails if something is already at to. It returns ENOTSUP on
+// filesystems that can't do both in one step, such as exFAT.
 func RenameNew(from, to string) error {
-	err := renamex(from, to, renameExcl)
-	if errors.Is(err, unix.ENOTSUP) {
-		// exFAT, FAT32 and some network filesystems can only be checked just before the rename.
-		if _, err = os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
-			return os.Rename(from, to)
-		} else if err == nil {
-			err = fs.ErrExist
-		}
-	}
-	if err != nil {
+	if err := renamex(from, to, renameExcl); err != nil {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 	}
 	return nil
 }
 
+// renameNew also works where RenameNew doesn't, but then only checks just before the rename.
+func renameNew(from, to string) error {
+	err := RenameNew(from, to)
+	if !errors.Is(err, unix.ENOTSUP) {
+		return err
+	}
+	if _, err = os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
+		return os.Rename(from, to)
+	} else if err == nil {
+		err = fs.ErrExist
+	}
+	return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+}
+
 // switchCurrent puts link at current.db without overwriting anything but a link to an index.
 func (w *Writer) switchCurrent(link string) error {
 	path := filepath.Join(filepath.Dir(w.path), current)
-	err := RenameNew(link, path)
+	err := renameNew(link, path)
 	if err == nil {
 		w.linked = false
 		return nil

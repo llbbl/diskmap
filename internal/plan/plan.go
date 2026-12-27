@@ -111,17 +111,40 @@ type Candidate struct {
 	Why string
 }
 
+var errLarge = errors.New("a file over 100 MB was added, removed or replaced since its last use was looked up")
+
 type fileID struct{ dev, ino uint64 }
 
 func idOf(st *unix.Stat_t) fileID { return fileID{uint64(st.Dev), st.Ino} }
 
 type route struct{ name, target string }
 
+// reserved is a path that may not be moved, whatever is there when it is checked.
+type reserved struct {
+	keys []string
+	what string
+}
+
+// keysOf returns the comparable names on the way to path. Both macOS paths of a file have the same.
+func keysOf(path string) []string {
+	if rest, ok := strings.CutPrefix(path, index.DataVolume+"/"); ok {
+		path = rest
+	}
+	var keys []string
+	for name := range strings.SplitSeq(path, "/") {
+		if name != "" {
+			keys = append(keys, nameKey(name))
+		}
+	}
+	return keys
+}
+
 type planner struct {
 	Request
 	*Plan
 	report    *report.Report
 	protected map[fileID]string       // what may not be moved, and why
+	reserved  []reserved              // the same by name, because a file can be replaced or show up later
 	routes    map[fileID][]route      // by mirrored folder
 	known     map[string]*Destination // by name
 }
@@ -209,6 +232,9 @@ func (p *planner) loadConfig() error {
 		if err != nil {
 			return fmt.Errorf("excluded path: %w", err)
 		}
+		if !slices.Contains(found, path) {
+			found = append(found, path)
+		}
 		for _, path := range found {
 			if err := p.protect(path, path+", which the config excludes"); err != nil {
 				return err
@@ -247,6 +273,10 @@ func (p *planner) loadConfig() error {
 // cloud placeholder needs no protection, because a placeholder is never part of an entry.
 func (p *planner) protect(path, what string) error {
 	dir, st, err := resolve(filepath.Dir(path))
+	to, _, _ := resolve(path)
+	for _, at := range []string{path, filepath.Join(dir, filepath.Base(path)), to} {
+		p.reserved = append(p.reserved, reserved{keysOf(at), what})
+	}
 	if err == nil && placeholder(&st) {
 		err = errCloud
 	}
@@ -293,8 +323,13 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	if err != nil {
 		return err
 	}
-	if found.large != row.LastUse.Files {
-		return errors.New("files over 100 MB were added or removed since the scan")
+	if len(found.large) != row.LastUse.Files || len(found.large) != len(row.LastUse.Checked) {
+		return errLarge
+	}
+	for _, c := range row.LastUse.Checked {
+		if !found.large[c] {
+			return errLarge
+		}
 	}
 	live := *row
 	live.Newest = found.newest
