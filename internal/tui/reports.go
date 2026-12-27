@@ -222,9 +222,7 @@ func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 	s := v.sections[v.at.section]
 	if v.at.row < len(s.rows) {
 		row := s.rows[v.at.row]
-		cmd := m.show(browsePage)
-		m.back = reportsPage
-		return true, tea.Batch(cmd, m.open.find(row.Dir, row.FilesOnly))
+		return true, m.reveal(row.Dir, row.FilesOnly, reportsPage)
 	}
 	if s.loading {
 		return true, nil
@@ -254,24 +252,11 @@ func (m *model) reports() (lines []string, focus int, hints string) {
 	sel := spots[at]
 	focus = -1
 	add := func(at spot, block []string) {
-		mark := "  "
 		if at == sel {
-			mark = "> "
 			// Half of the screen is below the focus, so this shows more of a long block.
 			focus = len(lines) + min(len(block)/2, max(0, m.height-7)/2)
 		}
-		for i, line := range block {
-			if i > 0 {
-				mark = "  "
-			}
-			line = mark + line
-			if i == 0 && at == sel {
-				line = accent.Render(line)
-			} else if i == 0 && at.row < 0 && at != top {
-				line = bold.Render(line)
-			}
-			lines = append(lines, line)
-		}
+		lines = append(lines, withCursor(block, at == sel, at.row < 0 && at != top)...)
 	}
 	var about []string
 	for _, line := range append(slices.Clone(v.about), report.SizeNote) {
@@ -303,6 +288,22 @@ func (m *model) reports() (lines []string, focus int, hints string) {
 		}
 	}
 	return lines, focus, hints
+}
+
+// withCursor puts the cursor before a block if it is selected, or else the space for it.
+func withCursor(block []string, selected, title bool) (lines []string) {
+	for i, line := range block {
+		switch {
+		case i == 0 && selected:
+			line = accent.Render("> " + line)
+		case i == 0 && title:
+			line = bold.Render("  " + line)
+		default:
+			line = "  " + line
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 func (s *section) rest() string {

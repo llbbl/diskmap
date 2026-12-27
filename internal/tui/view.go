@@ -262,8 +262,9 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 		order = "name"
 	}
 	hints = "? help  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  q quit"
-	if m.back == reportsPage {
-		hints = "esc reports  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  ? help"
+	if m.back != homePage {
+		from := map[page]string{reportsPage: "reports", historyPage: "comparison"}[m.back]
+		hints = "esc " + from + "  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  ? help"
 	}
 	if t.goal != nil {
 		hints = "Looking for the folder… Any key here stops that."
@@ -441,7 +442,16 @@ func (m *model) inspect(n *node) []string {
 }
 
 func (m *model) history() (lines []string, focus int, hints string) {
-	hints = "? help  ↑↓ move  enter open  r refresh  tab next page  q quit"
+	if m.comparison != nil {
+		return m.compareView()
+	}
+	hints = "? help  ↑↓ move  enter open  c compare  r refresh  tab next page  q quit"
+	if m.mark != nil {
+		hints = "c compare with the marked scan  ↑↓ move  enter open  ? help  q quit"
+		if m.cursor < len(m.scans) && m.marked(m.scans[m.cursor]) {
+			hints = "c on another scan compares, here it unmarks  ↑↓ move  ? help  q quit"
+		}
+	}
 	switch {
 	case m.listErr != nil:
 		return m.wrap(bad.Render("Problem: ")+errText(m.listErr), "Press 5 for Doctor, or r to try again."), -1, hints
@@ -451,7 +461,10 @@ func (m *model) history() (lines []string, focus int, hints string) {
 		return m.wrap("No scans yet.", "Press 6 to scan the disk or import a gdu export."), -1, hints
 	}
 	for i, s := range m.scans {
-		var tags string
+		mark, tags := " ", ""
+		if m.marked(s) {
+			mark, tags = "*", " (marked)" // a narrow screen has no room for the word
+		}
 		if s.Current {
 			tags += " (latest)"
 		}
@@ -466,11 +479,11 @@ func (m *model) history() (lines []string, focus int, hints string) {
 			line = "Can't be read" + tags
 		}
 		if i != m.cursor {
-			lines = append(lines, "  "+line)
+			lines = append(lines, " "+mark+line)
 			continue
 		}
 		focus = len(lines)
-		lines = append(lines, accent.Render("> "+line))
+		lines = append(lines, accent.Render(">"+mark+line))
 		details := []string{errText(s.err)}
 		if s.err == nil {
 			details = []string{
@@ -647,6 +660,13 @@ Reports
   r                    make the report again
 History
   enter                open the selected scan
+  c                    mark a scan, then c on another one compares both. c on the marked one unmarks it
+Comparison
+  ↑ ↓ j k              move, and show more about a row
+  enter                show the folder in Browse, or load more. esc leads back
+  x                    swap the old and the new side
+  r                    compare again
+  esc                  back to History
 Doctor
   r                    check again
 New scan
@@ -656,7 +676,7 @@ New scan
   o, n                 open the result, or start over
 
 In a classified scan, Browse shows the tag of a folder, or when a project was last active.
-Reports are only for reading. diskmap never runs the commands in them.
+Reports and comparisons are only for reading. diskmap never runs the commands in a report.
 Sizes are the space allocated on disk. A file with several hard links counts once in each folder's total.
 While you type a path, letters and digits go into it. Use tab, esc or ctrl+c.`
 
@@ -666,7 +686,10 @@ func (m *model) wrap(texts ...string) []string {
 	return strings.Split(wrapped, "\n")
 }
 
-func field(name, value string) string { return fmt.Sprintf("%-12s %s", name, value) }
+// nameWidth is the space for the name of a field.
+const nameWidth = 12
+
+func field(name, value string) string { return fmt.Sprintf("%-*s %s", nameWidth, name, value) }
 
 func clean(s string) string { return text.Clean(s) }
 

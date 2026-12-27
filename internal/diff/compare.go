@@ -205,7 +205,7 @@ func (k *comparer) both(path string, a, b int64) {
 		return
 	}
 	o, n := &k.old.nodes[a], &k.new.nodes[b]
-	row := &Row{Path: path, State: Unknown, Old: o.total, New: n.total, OldMissing: o.reason, NewMissing: n.reason}
+	row := &Row{Path: path, OldDir: a, NewDir: b, State: Unknown, Old: o.total, New: n.total, OldMissing: o.reason, NewMissing: n.reason}
 	same := bothLeftOut(o.reason, n.reason)
 	// Nothing below it can be compared, so one row says it all.
 	if o.reason != "" && len(o.children) == 0 || n.reason != "" && len(n.children) == 0 {
@@ -309,7 +309,7 @@ func (k *comparer) lackFiles(path string, a, b int64) (before, after index.Reaso
 // removed returns the row of folder id, which is in from but not in folder parent of to.
 func removed(from, to *side, id, parent int64, dir, path string, repeated bool) *Row {
 	n := &from.nodes[id]
-	row := &Row{Path: path, State: Removed, Old: n.total, OldMissing: n.reason,
+	row := &Row{Path: path, OldDir: id, State: Removed, Old: n.total, OldMissing: n.reason,
 		NewMissing: to.lacksFolder(parent, dir, n.name), Incomplete: n.incomplete}
 	// gdu writes U+FFFD for every byte that isn't valid UTF-8, so different names become equal.
 	if repeated || from.Source == "gdu" && strings.Contains(n.name, "\uFFFD") {
@@ -323,6 +323,7 @@ func removed(from, to *side, id, parent int64, dir, path string, repeated bool) 
 
 func (r *Row) swapped() *Row {
 	r.Old, r.New, r.OldMissing, r.NewMissing = r.New, r.Old, r.NewMissing, r.OldMissing
+	r.OldDir, r.NewDir = r.NewDir, r.OldDir
 	if r.State == Removed {
 		r.State = Added
 	}
@@ -377,6 +378,8 @@ func (c *Comparison) arrange(rows []*Row) {
 			s = Shrinkage
 		}
 		c.rows[s] = append(c.rows[s], row)
+		c.totals[s].add(row)
+		c.totals[All].add(row)
 		t := c.states[row.State]
 		t.add(row)
 		c.states[row.State] = t

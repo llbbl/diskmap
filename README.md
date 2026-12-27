@@ -209,6 +209,7 @@ Largest increases: 1 folder
 - Only folders that were the start of both scans are compared. The indexes don't record which drive was mounted, so there is
   a warning if a scan reached a folder where drives are usually mounted, such as `/Volumes`, `/mnt` or `/media`.
 - A decrease says how much less is allocated in that folder, not how much free space the drive gained.
+- The viewer shows the same comparison: press `c` on two scans in its History.
 
 ### Viewer
 Scan, browse and read the report in one place:
@@ -221,7 +222,9 @@ diskmap tui
   output or a tool cache, and when a project was last active.
 - **Reports** has the sections of `diskmap report`, with the evidence for the selected row. Enter shows its folder in Browse,
   and Esc leads back.
-- **History** opens earlier scans, **Doctor** checks the setup, and **New scan** scans or imports and then classifies.
+- **History** opens earlier scans and compares two of them. Press `c` on one scan and then on another. The one that ended
+  first is the old side, and `x` swaps them. Enter on a row shows its folder in Browse, in the scan that has it.
+- **Doctor** checks the setup, and **New scan** scans or imports and then classifies.
 - The viewer never moves or deletes files, and never runs a cleanup command. Press `?` for all keys.
 
 ## Config
