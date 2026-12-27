@@ -21,6 +21,7 @@ import (
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/rusttargets"
 	"github.com/llbbl/diskmap/internal/tui"
 	"github.com/llbbl/diskmap/internal/walk"
@@ -30,6 +31,7 @@ const (
 	usageClassify    = "diskmap classify [index]"
 	usageDoctor      = "diskmap doctor"
 	usageImport      = "diskmap import <gdu.json>"
+	usageReport      = "diskmap report [--all] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
 	usageTUI         = "diskmap tui"
@@ -44,6 +46,9 @@ func main() {
 		"import": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return importGDU(ctx, args, os.Stdout) })
 		},
+		"report": func(args []string) error {
+			return stoppable(func(ctx context.Context) error { return printReport(ctx, args, report.Spotlight(), os.Stdout) })
+		},
 		"rust-targets": rustTargets,
 		"scan": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return scanFolders(ctx, args, os.Stdout) })
@@ -55,7 +60,7 @@ func main() {
 		run = commands[os.Args[1]]
 	}
 	if run == nil {
-		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageClassify, usageDoctor, usageImport, usageRustTargets, usageScan, usageTUI)
+		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageClassify, usageDoctor, usageImport, usageReport, usageRustTargets, usageScan, usageTUI)
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {
@@ -145,7 +150,7 @@ func stoppable(run func(context.Context) error) error {
 	defer context.AfterFunc(ctx, func() {
 		signal.Ignore(syscall.SIGHUP) // closing a terminal window sends this more than once
 		stop()
-		fmt.Fprintln(os.Stderr, "Stopping safely. Press Ctrl-C again to quit at once, which can leave an unfinished index behind.")
+		fmt.Fprintln(os.Stderr, "Stopping safely. Press Ctrl-C again to quit at once. That can leave the unfinished index of a scan, import or classify behind.")
 	})()
 	return run(ctx)
 }
@@ -196,13 +201,7 @@ func classifyIndex(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	// Links are resolved only here, so a scan that ends meanwhile doesn't change which index it is.
-	var path string
-	if flags.NArg() == 1 {
-		path, err = filepath.EvalSymlinks(flags.Arg(0))
-	} else {
-		path, err = currentIndex(cfg.DataDir)
-	}
+	path, err := resolveIndex(cfg, flags.Args())
 	if err != nil {
 		return err
 	}
@@ -214,6 +213,15 @@ func classifyIndex(ctx context.Context, args []string, out io.Writer) error {
 	}
 	_, _ = fmt.Fprintln(out, path)
 	return nil
+}
+
+// resolveIndex returns the index in args, or else the current one. Links are resolved only
+// here, so a scan that ends meanwhile doesn't change which index a command works on.
+func resolveIndex(cfg *config.Config, args []string) (string, error) {
+	if len(args) == 1 {
+		return filepath.EvalSymlinks(args[0])
+	}
+	return currentIndex(cfg.DataDir)
 }
 
 func currentIndex(dataDir string) (string, error) {
@@ -238,10 +246,13 @@ func classifyNew(ctx context.Context, noun string, cfg *config.Config, path stri
 		if ctx.Err() != nil {
 			err = fmt.Errorf("stopped: %w", err)
 		}
-		return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: diskmap classify '%s'",
-			err, strings.ReplaceAll(path, "'", `'\''`))
+		return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: %s", err, classifyCommand(path))
 	}
 	return nil
+}
+
+func classifyCommand(path string) string {
+	return "diskmap classify '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 func runClassify(ctx context.Context, cfg *config.Config, path string, out io.Writer) error {

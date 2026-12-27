@@ -39,8 +39,13 @@ type Classification struct {
 // Stale reports whether p was idle for longer than the rules allow. It is false if the
 // activity is unknown.
 func (c Classification) Stale(p Project) bool {
-	idle := c.AsOf.Unix() - p.LastActivity.Unix()
-	return p.Unknown == "" && idle > 0 && (idle-1)/(24*60*60) >= c.Rules.StaleDays
+	return p.Unknown == "" && c.Older(p.LastActivity, c.Rules.StaleDays)
+}
+
+// Older reports whether t is more than days before AsOf. Exactly that long is not.
+func (c Classification) Older(t time.Time, days int64) bool {
+	idle := c.AsOf.Unix() - t.Unix()
+	return idle > 0 && (idle-1)/(24*60*60) >= days
 }
 
 // Unknown says why the last activity of a project is unknown.
@@ -162,6 +167,18 @@ func (r *Reader) Tags(ctx context.Context, kind TagKind, offset, limit int) ([]T
 		ORDER BY allocated DESC, dir_id`, offset, limit, kind)
 }
 
+// Path returns the full path of folder dir.
+func (r *Reader) Path(ctx context.Context, dir int64) (string, error) {
+	var path sql.NullString
+	if err := r.db.QueryRowContext(ctx, "SELECT "+pathOf+" FROM (SELECT ? AS dir_id) page", dir).Scan(&path); err != nil {
+		return "", fmt.Errorf("read path: %w", err)
+	}
+	if !path.Valid {
+		return "", fmt.Errorf("folder %d is not in the index", dir)
+	}
+	return path.String, nil
+}
+
 func classified[T any](ctx context.Context, r *Reader, scan func(*sql.Rows) (T, error), query string, offset, limit int, args ...any) ([]T, error) {
 	if r.classification == nil {
 		return nil, ErrUnclassified
@@ -229,6 +246,34 @@ func (r *Reader) EachFile(ctx context.Context, names []string, anyCase bool, fn 
 		return fn(dir, mtime, name)
 	}, fmt.Sprintf("SELECT dir_id, IFNULL(mtime, 0), CASE WHEN name %s IN (?%s) THEN name ELSE '' END FROM files",
 		collate, strings.Repeat(", ?", len(names)-1)), args...)
+}
+
+// EachTotal calls fn for every folder, parents first, with what is allocated below it and the
+// time of its newest file. The parent of a root is 0, and so is an unknown time.
+func (r *Reader) EachTotal(ctx context.Context, fn func(id, parent int64, name string, allocated, newest int64) error) error {
+	var id, parent, allocated, newest int64
+	var name string
+	return r.each(ctx, func(rows *sql.Rows) error {
+		if err := rows.Scan(&id, &parent, &name, &allocated, &newest); err != nil {
+			return err
+		}
+		return fn(id, parent, name, allocated, newest)
+	}, "SELECT id, IFNULL(parent_id, 0), name, allocated, IFNULL(newest_mtime, 0) FROM dirs JOIN dir_totals ON dir_id = id ORDER BY id")
+}
+
+// EachUnusual calls fn for every file without a time, with several hard links, larger than
+// large bytes or called .git. Only the last two have their name, and only a linked one an Ino.
+func (r *Reader) EachUnusual(ctx context.Context, large int64, fn func(File) error) error {
+	return r.each(ctx, func(rows *sql.Rows) error {
+		var f File
+		var dev, ino int64 // SQLite has no unsigned integers
+		if err := rows.Scan(&f.Dir, &f.Name, &f.Size, &f.Allocated, &f.Mtime, &dev, &ino); err != nil {
+			return err
+		}
+		f.Dev, f.Ino = uint64(dev), uint64(ino)
+		return fn(f)
+	}, `SELECT dir_id, IIF(size > ?1 OR name = '.git' COLLATE NOCASE, name, ''), size, allocated, IFNULL(mtime, 0), IFNULL(dev, 0), IIF(nlink IS NOT 1, IFNULL(ino, 0), 0)
+		FROM files WHERE size > ?1 OR mtime IS NULL OR (ino IS NOT NULL AND nlink IS NOT 1) OR name = '.git' COLLATE NOCASE`, large)
 }
 
 // EachMissing calls fn for every folder whose contents are missing or incomplete. If only files
