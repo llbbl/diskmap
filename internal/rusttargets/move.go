@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/llbbl/diskmap/internal/index"
 )
 
 const (
@@ -168,7 +170,7 @@ func (r *runner) move(dir, dest string, size totals, resume bool) error {
 
 	// The copy must have its final name on disk before anything refers to it, or a power
 	// failure can leave a link and log lines for a folder that is still in staging.
-	err = syncPath(filepath.Dir(dest))
+	err = index.SyncPath(filepath.Dir(dest))
 	if err == nil {
 		// A program that opened a file before the rename can still have written to it.
 		_, err = compare(old, dest, logged)
@@ -298,7 +300,7 @@ func (r *runner) finish(dir, dest string, sum *totals) error {
 		rec = &record{own.ID, time.Now().UTC(), "rust-target", target, dest, sum.files, sum.bytes}
 	}
 	// Here rather than after the symlink call, so a resumed move does it too.
-	if err := syncPath(dir); err != nil {
+	if err := index.SyncPath(dir); err != nil {
 		return fmt.Errorf("flush symlink, %s was kept: %w", old, err)
 	}
 	for _, log := range r.logs {
@@ -429,7 +431,7 @@ func ensureLogged(log string, rec record) error {
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	return syncPath(filepath.Dir(log))
+	return index.SyncPath(filepath.Dir(log))
 }
 
 // prepare checks everything a move needs before the first folder is touched. The
@@ -443,7 +445,7 @@ func (r *runner) prepare() (*os.File, error) {
 	if err := os.MkdirAll(r.dest.RustTargets, 0o755); err != nil {
 		return nil, err
 	}
-	if err := syncPath(filepath.Dir(r.dest.RustTargets)); err != nil {
+	if err := index.SyncPath(filepath.Dir(r.dest.RustTargets)); err != nil {
 		return nil, err
 	}
 	if err := r.checkContained(r.dest.RustTargets); err != nil {

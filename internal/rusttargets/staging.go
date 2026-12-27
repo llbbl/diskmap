@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
 )
 
 const (
@@ -59,7 +60,7 @@ func createStaging(entry string, own owner) error {
 		return err
 	}
 	for _, path := range []string{filepath.Join(entry, ownerFile), entry, filepath.Dir(entry), filepath.Dir(filepath.Dir(entry))} {
-		if err := syncPath(path); err != nil {
+		if err := index.SyncPath(path); err != nil {
 			return err
 		}
 	}
@@ -125,7 +126,7 @@ func (r *runner) discardStaging(dest string, own owner) error {
 	if err != nil {
 		return fmt.Errorf("discard staged copy %s: %w", entry, err)
 	}
-	return syncPath(filepath.Dir(entry))
+	return index.SyncPath(filepath.Dir(entry))
 }
 
 // checkContained returns an error unless the part of path that exists is really inside the

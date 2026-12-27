@@ -35,6 +35,7 @@ const (
 	usageDiff        = "diskmap diff [--all] [old.db new.db]"
 	usageDoctor      = "diskmap doctor"
 	usageImport      = "diskmap import <gdu.json>"
+	usageMoves       = "diskmap moves"
 	usagePlan        = "diskmap plan [--all] [--save] [index]"
 	usageReport      = "diskmap report [--all] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
@@ -59,6 +60,7 @@ func main() {
 		"import": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return importGDU(ctx, args, os.Stdout) })
 		},
+		"moves": func(args []string) error { return listMoves(args, os.Stdout) },
 		"plan": func(args []string) error {
 			return stoppable(func(ctx context.Context) error {
 				return printPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)
@@ -78,7 +80,7 @@ func main() {
 		run = commands[os.Args[1]]
 	}
 	if run == nil {
-		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageApply, usageClassify, usageDiff, usageDoctor, usageImport, usagePlan, usageReport, usageRustTargets, usageScan, usageTUI)
+		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageApply, usageClassify, usageDiff, usageDoctor, usageImport, usageMoves, usagePlan, usageReport, usageRustTargets, usageScan, usageTUI)
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {

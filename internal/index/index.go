@@ -346,7 +346,7 @@ func (w *Writer) publish() error {
 		return err
 	}
 	w.linked = true
-	if err := renameNew(w.partial(), w.path); err != nil {
+	if err := PlaceNew(w.partial(), w.path); err != nil {
 		return err
 	}
 	w.renamed = true
@@ -370,8 +370,19 @@ func RenameNew(from, to string) error {
 	return nil
 }
 
-// renameNew also works where RenameNew doesn't, but then only checks just before the rename.
-func renameNew(from, to string) error {
+// SyncPath flushes a file or a folder's entries. On macOS it also flushes the drive's own
+// cache, which a plain fsync does not.
+func SyncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Sync()
+}
+
+// PlaceNew also works where RenameNew doesn't, but then only checks just before the rename.
+func PlaceNew(from, to string) error {
 	err := RenameNew(from, to)
 	if !errors.Is(err, unix.ENOTSUP) {
 		return err
@@ -387,7 +398,7 @@ func renameNew(from, to string) error {
 // switchCurrent puts link at current.db without overwriting anything but a link to an index.
 func (w *Writer) switchCurrent(link string) error {
 	path := filepath.Join(filepath.Dir(w.path), current)
-	err := renameNew(link, path)
+	err := PlaceNew(link, path)
 	if err == nil {
 		w.linked = false
 		return nil

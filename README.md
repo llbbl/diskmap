@@ -198,6 +198,10 @@ is moved: diskmap can't do that from a plan yet.
 
 Saving a plan needs a scan made by this version or a later one, because older ones have no ID to tell them apart.
 
+`diskmap moves` lists the moves made from a plan, the newest first, and how far each one got. The record is kept twice, as
+`moves.db` in `data_dir` and next to the config file, which must be different folders. Nothing writes to it yet, so the list
+is empty. Moves of `rust-targets` are not in it.
+
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:
 
