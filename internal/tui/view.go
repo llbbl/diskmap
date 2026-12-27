@@ -5,11 +5,8 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -18,6 +15,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/text"
 )
 
 // Colors only repeat what the text says, because NO_COLOR removes them.
@@ -590,24 +588,7 @@ func (m *model) wrap(texts ...string) []string {
 
 func field(name, value string) string { return fmt.Sprintf("%-12s %s", name, value) }
 
-// clean makes s safe to show on one line. Everything that isn't printable is escaped, such
-// as control characters, invalid UTF-8 and characters that change the text direction.
-func clean(s string) string {
-	var b strings.Builder
-	for len(s) > 0 {
-		r, n := utf8.DecodeRuneInString(s)
-		switch {
-		case r == utf8.RuneError && n == 1:
-			fmt.Fprintf(&b, `\x%02x`, s[0])
-		case strconv.IsPrint(r), unicode.Is(unicode.Zs, r):
-			b.WriteRune(r)
-		default:
-			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
-		}
-		s = s[n:]
-	}
-	return b.String()
-}
+func clean(s string) string { return text.Clean(s) }
 
 func errText(err error) string {
 	if err == nil {

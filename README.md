@@ -107,7 +107,7 @@ diskmap classify <index.db>   # another one
 
 `scan` and `import` do this for the index they just made. If only that part fails, the index is still there, and the
 message has the command to try again. Scans and imports started in the viewer aren't classified yet, so run `classify`
-after them, and again after you change `[rules]` in the config. For now it only prints a summary. A report comes next.
+after them, and again after you change `[rules]` in the config. It only prints a summary. `diskmap report` shows the details.
 
 - A project is a folder with a `go.mod`, `package.json`, `Cargo.toml` or `pyproject.toml`. Everything in a git repo is one
   project, so one active package keeps the whole repo active. Your home folder itself is never a project.
@@ -128,6 +128,46 @@ after them, and again after you change `[rules]` in the config. For now it only 
 - The result goes into a copy that then replaces the index, so an open viewer isn't disturbed. This needs free space
   for a second copy for a moment. Ctrl-C keeps the earlier result. A crash can leave an `index-*.db.partial-*` folder,
   which you can delete.
+
+### Report
+See what a classified index suggests looking at. This only reads, and never removes or moves anything:
+
+```sh
+diskmap report               # the current index, the 10 largest rows of each section
+diskmap report --all         # every row
+diskmap report <index.db>    # another index
+```
+
+```
+Stale build output: 1 project, 30 GiB, idle for more than 90 days
+      30 GiB  412 days idle  ~/Projects/old-shop
+              Holds node_modules, target. Last activity 2025-10-14.
+  Active projects, not listed: 9 projects, 48 GiB
+
+User data that may be unused: 1 folder, 12 GiB
+  Large files last used long ago: none. Last use unknown: 1 folder, 12 GiB.
+      12 GiB  800 days old  ~/Documents/holiday-videos
+              Newest file 2024-09-21. Last use unknown: Spotlight has no date for
+              some files.
+```
+
+- It also lists tool caches, with the tool's own cleanup command if there is one, and `~/Library/Application Support`
+  to review by hand. diskmap never runs these commands. They clean the cache that the tool is set to use, which may not
+  be the listed folder.
+- Sizes are allocated space, not a promise of what would be freed. A file with hard links in several rows is in the size
+  of each, but only once in the total of a section.
+- Build output of a project with unknown activity, or without a known project, has its own total and is never called stale.
+- Unused user data means the outermost folders of at least `min_unused_size` in which no file was modified for
+  `nas_after_days`. A folder with missing contents or file times, or with a file in `scan.exclude`, isn't listed, only
+  counted as undecided.
+- A git repo, or a folder whose name has an extension such as `.photoslibrary`, is listed as a whole or not at all, because
+  its contents only work together. It isn't listed if it also holds a project or build output.
+- On macOS, Spotlight is asked when each file over 100 MB in the folders shown was last used, for at most 50 files per
+  folder, 500 files and 10 seconds in all. A recent use takes the folder off the list, and so does a recent change to one
+  of these files since the scan. Without a date the last use is unknown, which doesn't mean unused. The dates are from
+  now, not from the scan, and aren't stored.
+- Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the
+  report says so and shows the command that applies the new ones.
 
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.
