@@ -15,6 +15,7 @@ const pageSize = 200
 // node is a loaded folder or file. Folders load their children a page at a time.
 type node struct {
 	index.Entry
+	label   index.Label
 	parent  *node
 	kids    []*node
 	open    bool
@@ -51,16 +52,28 @@ type tree struct {
 	path    string
 	summary index.Summary
 	reader  *index.Reader
+	tagged  bool  // the index is classified
 	root    *node // folder 0, which holds the scan's roots and has no row
 	by      index.Order
 	sel     *node
 	note    bool // the selection is the line below sel's children, such as "Enter loads more"
 	inspect bool
+	goal    *goal // where the user wants to go, until it is reached or another key is pressed
 }
 
 func newTree(path string, r *index.Reader) *tree {
 	root := &node{open: true}
-	return &tree{path: path, summary: r.Summary(), reader: r, root: root, sel: root, note: true}
+	_, err := r.Classification()
+	return &tree{path: path, summary: r.Summary(), reader: r, tagged: err == nil, root: root, sel: root, note: true}
+}
+
+// swap goes on with a file that replaced the open one. Folders keep their IDs when an index
+// is classified, so everything stays as it is on the screen.
+func (t *tree) swap(r *index.Reader) []tea.Cmd {
+	old := t.reader
+	_, err := r.Classification()
+	t.reader, t.tagged = r, err == nil
+	return append(t.resort(t.root), closeReader(old))
 }
 
 type pageMsg struct {
@@ -69,6 +82,7 @@ type pageMsg struct {
 	request       int
 	offset, limit int
 	entries       []index.Entry
+	labels        map[int64]index.Label
 	err           error
 }
 
@@ -80,9 +94,27 @@ func (t *tree) load(n *node, offset, limit int) tea.Cmd {
 	n.request++
 	n.cancel, n.err = cancel, nil
 	msg := pageMsg{tree: t, node: n, request: n.request, offset: offset, limit: limit}
-	dir, by := n.Dir, t.by
+	dir, by, reader := n.Dir, t.by, t.reader
 	return func() tea.Msg {
-		msg.entries, msg.err = t.reader.Children(ctx, dir, by, offset, limit)
+		for len(msg.entries) < limit {
+			size := min(index.MaxPage, limit-len(msg.entries))
+			page, err := reader.Children(ctx, dir, by, offset+len(msg.entries), size)
+			if err != nil {
+				msg.entries, msg.err = nil, err
+				return msg
+			}
+			msg.entries = append(msg.entries, page...)
+			if len(page) < size {
+				break
+			}
+		}
+		var dirs []int64
+		for _, e := range msg.entries {
+			if e.Dir != 0 {
+				dirs = append(dirs, e.Dir)
+			}
+		}
+		msg.labels, msg.err = reader.Labels(ctx, dirs)
 		return msg
 	}
 }
@@ -125,7 +157,7 @@ func (t *tree) add(msg pageMsg) tea.Cmd {
 			k = &node{parent: n}
 		}
 		delete(before, id) // a damaged export can list a name twice
-		k.Entry = e
+		k.Entry, k.label = e, msg.labels[e.Dir]
 		kids = append(kids, k)
 	}
 	for _, k := range before {
@@ -166,7 +198,7 @@ func (t *tree) resort(n *node) (cmds []tea.Cmd) {
 	for _, k := range n.kids {
 		cmds = append(cmds, t.resort(k)...)
 	}
-	return append(cmds, t.load(n, 0, min(index.MaxPage, max(pageSize, len(n.kids)))))
+	return append(cmds, t.load(n, 0, max(pageSize, len(n.kids))))
 }
 
 // row is a line in Browse: a node, or the note below a folder's children.
@@ -195,8 +227,85 @@ func (t *tree) rows() (rows []row, at int) {
 	return rows, max(0, at)
 }
 
+// goal is a folder to select, however far down in the tree it is.
+type goal struct {
+	dir   int64
+	chain []int64 // the folders that lead there, nil until they are known
+	open  bool    // show what is in it, too
+}
+
+type chainMsg struct {
+	goal   *goal
+	reader *index.Reader // that was asked
+	chain  []int64
+	err    error
+}
+
+// find selects a folder once the ones above it are loaded.
+func (t *tree) find(dir int64, open bool) tea.Cmd {
+	g, reader := &goal{dir: dir, open: open}, t.reader
+	t.goal, t.inspect = g, false
+	return func() tea.Msg {
+		chain, err := reader.Chain(context.Background(), dir)
+		return chainMsg{g, reader, chain, err}
+	}
+}
+
+func (m *model) found(msg chainMsg) tea.Cmd {
+	if m.open == nil || msg.goal != m.open.goal {
+		return nil
+	}
+	if msg.err != nil && msg.reader != m.open.reader {
+		return m.open.find(msg.goal.dir, msg.goal.open) // swap closed the reader meanwhile
+	}
+	if msg.err != nil {
+		m.open.goal = nil
+		m.notice = "Can't find this folder: " + errText(msg.err)
+		return nil
+	}
+	msg.goal.chain = msg.chain
+	return m.seek()
+}
+
+// seek goes down to the goal as far as folders are loaded, and then loads what it needs next.
+// ponytail: it loads all rows before the goal, so a folder far down among 100,000 takes a while.
+// If that matters, ask the index for the position first.
+func (m *model) seek() tea.Cmd {
+	t := m.open
+	if t.goal == nil || t.goal.chain == nil {
+		return nil
+	}
+	n := t.root
+	for _, id := range t.goal.chain {
+		n.open = true
+		if n.cancel != nil {
+			return nil // the page that is loading leads here again
+		}
+		i := slices.IndexFunc(n.kids, func(k *node) bool { return k.Dir == id })
+		if i < 0 && !n.all && n.err == nil {
+			return t.load(n, len(n.kids), index.MaxPage)
+		}
+		if i < 0 {
+			t.goal, t.sel, t.note = nil, n, n.err != nil || n == t.root
+			m.notice = "This folder is not in the list of the one above it."
+			if n.err != nil {
+				m.notice = "The folders above this one can't be read."
+			}
+			return nil
+		}
+		n = n.kids[i]
+	}
+	open := t.goal.open
+	t.goal, t.sel, t.note = nil, n, false
+	if open {
+		return t.expand(n)
+	}
+	return nil
+}
+
 func (m *model) browseKey(key string) tea.Cmd {
 	t := m.open
+	t.goal = nil
 	if t.inspect {
 		if key == "esc" || key == "backspace" || key == "left" || key == "enter" {
 			t.inspect, m.scroll = false, 0
@@ -251,7 +360,7 @@ func (m *model) browseKey(key string) tea.Cmd {
 		}
 		return tea.Batch(t.resort(t.root)...)
 	case "esc":
-		return m.show(homePage)
+		return m.show(m.back)
 	}
 	return nil
 }

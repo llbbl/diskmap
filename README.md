@@ -105,9 +105,9 @@ diskmap classify              # the current index
 diskmap classify <index.db>   # another one
 ```
 
-`scan` and `import` do this for the index they just made. If only that part fails, the index is still there, and the
-message has the command to try again. Scans and imports started in the viewer aren't classified yet, so run `classify`
-after them, and again after you change `[rules]` in the config. It only prints a summary. `diskmap report` shows the details.
+`scan` and `import` do this for the index they just made, also in the viewer. If only that part fails, the index is still
+there, and the message has the command to try again. Run `classify` again after you change `[rules]` in the config. It only
+prints a summary. `diskmap report` shows the details.
 
 - A project is a folder with a `go.mod`, `package.json`, `Cargo.toml` or `pyproject.toml`. Everything in a git repo is one
   project, so one active package keeps the whole repo active. Your home folder itself is never a project.
@@ -207,6 +207,20 @@ Largest increases: 1 folder
 - Only folders that were the start of both scans are compared. The indexes don't record which drive was mounted, so there is
   a warning if a scan reached a folder where drives are usually mounted, such as `/Volumes`, `/mnt` or `/media`.
 - A decrease says how much less is allocated in that folder, not how much free space the drive gained.
+
+### Viewer
+Scan, browse and read the report in one place:
+
+```sh
+diskmap tui
+```
+
+- **Browse** shows the folders of a scan with their sizes. In a classified scan it also shows what a folder is, such as build
+  output or a tool cache, and when a project was last active.
+- **Reports** has the sections of `diskmap report`, with the evidence for the selected row. Enter shows its folder in Browse,
+  and Esc leads back.
+- **History** opens earlier scans, **Doctor** checks the setup, and **New scan** scans or imports and then classifies.
+- The viewer never moves or deletes files, and never runs a cleanup command. Press `?` for all keys.
 
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.

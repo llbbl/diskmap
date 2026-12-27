@@ -47,6 +47,19 @@ type Result struct {
 	Elapsed                  time.Duration
 }
 
+// String sums up the result in one line.
+func (r Result) String() string {
+	return fmt.Sprintf("Classified in %s: %d projects (%d idle for more than %d days, %d with unknown activity), "+
+		"%d build folders (%d without a known project), %d tool caches, %d user data folders, %d to review by hand",
+		r.Elapsed.Round(time.Millisecond), r.Projects, r.Stale, r.Rules.StaleDays, r.Unknown,
+		r.Tags[index.BuildOutput], r.Unowned, r.Tags[index.ToolCache], r.Tags[index.UserData], r.Tags[index.ManualReview])
+}
+
+// Command is what to run in a shell to classify the index at path.
+func Command(path string) string {
+	return "diskmap classify '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
 const progressEvery = 100 * time.Millisecond
 
 // Run classifies one finished index and stores the result in it, replacing an earlier one.

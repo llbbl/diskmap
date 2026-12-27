@@ -9,16 +9,19 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
@@ -43,6 +46,7 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 	_, err := tea.NewProgram(m, opts...).Run()
 	interrupted := ctx.Err() != nil
 	stop() // from here on, another signal ends a wait that takes too long
+	m.dropReport()
 
 	if j := m.job; j != nil && (m.leaving || !j.finished) {
 		if !j.finished {
@@ -54,6 +58,7 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 			_, _ = fmt.Fprintln(out, line)
 		}
 	}
+	m.closing.Wait()
 	if interrupted {
 		return errors.New("stopped by a signal")
 	}
@@ -65,6 +70,7 @@ type page int
 const (
 	homePage page = iota
 	browsePage
+	reportsPage
 	historyPage
 	doctorPage
 	newPage
@@ -80,13 +86,16 @@ type scan struct {
 
 type model struct {
 	// Replaced in tests.
-	now      func() time.Time
-	checkup  func() []doctor.Finding
-	importer func(context.Context, gduimport.Request, func(index.Progress)) (gduimport.Result, error)
-	scanner  func(context.Context, walk.Request, func(index.Progress)) (index.Built, error)
+	now        func() time.Time
+	checkup    func() []doctor.Finding
+	importer   func(context.Context, gduimport.Request, func(index.Progress)) (gduimport.Result, error)
+	scanner    func(context.Context, walk.Request, func(index.Progress)) (index.Built, error)
+	classifier func(context.Context, classify.Request, func(classify.Progress)) (classify.Result, error)
+	lastUsed   report.LastUsed
 
 	width, height int
 	page          page
+	back          page // where esc in Browse leads
 	help          bool
 	scroll        int    // first visible line of a page without a cursor
 	notice        string // shown until the next key
@@ -97,10 +106,12 @@ type model struct {
 	scans   []scan
 	cursor  int // in scans
 
-	opening  int    // the latest request
-	pending  string // the index being opened, if any
-	openFrom page   // where the user asked for it
-	open     *tree  // the selected scan, which only the user replaces
+	opening  int            // the latest request
+	pending  string         // the index being opened, if any
+	openFrom page           // where the user asked for it
+	open     *tree          // the selected scan, which only the user replaces
+	report   *reports       // on the open scan, nil until the user wants to see it
+	closing  sync.WaitGroup // reports
 
 	checking  bool
 	findings  []doctor.Finding
@@ -113,7 +124,8 @@ type model struct {
 }
 
 func newModel() *model {
-	return &model{now: time.Now, checkup: doctor.Check, scanner: walk.Scan, importer: gduimport.Import}
+	return &model{now: time.Now, checkup: doctor.Check, scanner: walk.Scan, importer: gduimport.Import,
+		classifier: classify.Run, lastUsed: report.Spotlight()}
 }
 
 type (
@@ -125,7 +137,7 @@ type (
 	openedMsg struct {
 		request int
 		path    string
-		reader  *index.Reader
+		reader  *index.Reader // nil without an err if the open scan is still the file at path
 		err     error
 	}
 	findingsMsg []doctor.Finding
@@ -177,13 +189,15 @@ func (m *model) latest() *scan {
 func (m *model) openScan(path string) tea.Cmd {
 	m.opening++
 	m.pending, m.openFrom = path, m.page
-	if m.open != nil && m.open.path == path {
-		m.pending = ""
-		m.follow()
-		return nil
-	}
 	request := m.opening
+	var same *index.Reader
+	if m.open != nil && m.open.path == path {
+		same = m.open.reader
+	}
 	return func() tea.Msg {
+		if same != nil && !same.Replaced() {
+			return openedMsg{request: request, path: path}
+		}
 		r, err := index.Open(path)
 		return openedMsg{request, path, r, err}
 	}
@@ -200,7 +214,7 @@ func (m *model) follow() {
 		}
 		m.job = nil
 	}
-	m.page, m.scroll = browsePage, 0
+	m.page, m.scroll, m.back = browsePage, 0, homePage
 }
 
 func closeReader(r *index.Reader) tea.Cmd {
@@ -220,9 +234,12 @@ func (m *model) check() tea.Cmd {
 }
 
 func (m *model) show(p page) tea.Cmd {
-	m.page, m.scroll = p, 0
-	if p == doctorPage && m.findings == nil {
+	m.page, m.scroll, m.back = p, 0, homePage
+	switch {
+	case p == doctorPage && m.findings == nil:
 		return m.check()
+	case p == reportsPage && m.report == nil:
+		return m.loadReport()
 	}
 	return nil
 }
@@ -244,8 +261,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.opened(msg)
 	case pageMsg:
 		if msg.tree == m.open {
-			return m, m.open.add(msg)
+			cmd := m.open.add(msg)
+			return m, tea.Batch(cmd, m.seek())
 		}
+	case chainMsg:
+		return m, m.found(msg)
+	case reportMsg:
+		return m, m.reported(msg)
 	case findingsMsg:
 		m.checking, m.findings, m.checkedAt = false, msg, m.now()
 	case planMsg:
@@ -253,6 +275,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case progressMsg:
 		if msg.job == m.job && !m.job.finished {
 			m.job.progress = msg.Progress
+			if m.leaving && msg.Phase == classifying {
+				m.job.stop() // the index is safe now, and the user wants to quit
+			}
 			return m, m.job.next
 		}
 	case endedMsg:
@@ -278,12 +303,21 @@ func (m *model) listed(msg scansMsg) tea.Cmd {
 			m.cursor = i
 		}
 	}
-	if s := m.latest(); s != nil && s.err == nil && m.open == nil && m.pending == "" {
-		cmd := m.openScan(s.Path)
-		m.openFrom = homePage // nobody asked, so stay on this page
-		return cmd
+	path := ""
+	if m.open != nil {
+		path = m.open.path // it may be classified by now
+	} else if s := m.latest(); s != nil && s.err == nil {
+		path = s.Path
 	}
-	return nil
+	from := homePage // nobody asked, so stay on this page
+	if m.pending != "" && m.pending == path {
+		from = m.openFrom
+	} else if m.pending != "" || path == "" {
+		return nil
+	}
+	cmd := m.openScan(path)
+	m.openFrom = from
+	return cmd
 }
 
 func (m *model) opened(msg openedMsg) tea.Cmd {
@@ -298,14 +332,27 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		m.notice = "This scan can't be opened: " + errText(msg.err)
 		return nil
 	}
-	var cmds []tea.Cmd
-	if m.open != nil {
-		m.open.root.stop()
-		cmds = append(cmds, closeReader(m.open.reader))
+	if msg.reader == nil {
+		m.follow()
+		return nil
 	}
-	m.open = newTree(msg.path, msg.reader)
+	var cmds []tea.Cmd
+	if m.open != nil && m.open.path == msg.path {
+		cmds = m.open.swap(msg.reader)
+	} else {
+		if m.open != nil {
+			m.open.root.stop()
+			cmds = append(cmds, closeReader(m.open.reader))
+		}
+		m.open = newTree(msg.path, msg.reader)
+		cmds = append(cmds, m.open.load(m.open.root, 0, pageSize))
+	}
+	m.dropReport()
 	m.follow()
-	return tea.Batch(append(cmds, m.open.load(m.open.root, 0, pageSize))...)
+	if m.page == reportsPage {
+		cmds = append(cmds, m.loadReport())
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *model) ended(j *job) tea.Cmd {
@@ -366,11 +413,14 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "?":
 		m.help, m.scroll = true, 0
 		return nil
-	case "1", "2", "3", "4", "5":
+	case "1", "2", "3", "4", "5", "6":
 		return m.show(page(key[0] - '1'))
 	case "r":
-		if m.page == doctorPage {
+		switch m.page {
+		case doctorPage:
 			return tea.Batch(m.refresh(), m.check())
+		case reportsPage:
+			return tea.Batch(m.refresh(), m.loadReport())
 		}
 		return m.refresh()
 	}
@@ -378,6 +428,10 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 	case browsePage:
 		if m.open != nil {
 			return m.browseKey(key)
+		}
+	case reportsPage:
+		if done, cmd := m.reportKey(key); done {
+			return cmd
 		}
 	case historyPage:
 		m.cursor, _ = move(key, m.cursor, len(m.scans), m.pageStep())

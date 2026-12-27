@@ -104,6 +104,11 @@ func Open(path string) (*Reader, error) {
 }
 
 func open(path string) (*Reader, error) {
+	// A URL takes the first folder of a relative path for a host.
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
 	st, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -296,3 +301,66 @@ const childrenQuery = `
 	UNION ALL
 	SELECT 0, rowid, name, size, allocated, 0, mtime, '' FROM files WHERE dir_id = ?
 	ORDER BY `
+
+// Replaced reports whether another file is at the path now, such as a classified copy. It is
+// false if that can't be told.
+func (r *Reader) Replaced() bool {
+	st, err := os.Lstat(r.path)
+	return err == nil && !os.SameFile(st, r.file)
+}
+
+// Chain returns the IDs of the folders that lead to dir, from a root to dir itself.
+func (r *Reader) Chain(ctx context.Context, dir int64) ([]int64, error) {
+	var chain []int64
+	if err := r.each(ctx, func(rows *sql.Rows) error {
+		var id int64
+		err := rows.Scan(&id)
+		chain = append(chain, id)
+		return err
+	}, `WITH RECURSIVE up(id, parent) AS (
+			SELECT id, parent_id FROM dirs WHERE id = ?
+			UNION SELECT d.id, d.parent_id FROM up JOIN dirs d ON d.id = parent)
+		SELECT id FROM up ORDER BY id`, dir); err != nil {
+		return nil, fmt.Errorf("read path: %w", err)
+	}
+	if len(chain) == 0 {
+		return nil, fmt.Errorf("folder %d is not in the index", dir)
+	}
+	return chain, nil
+}
+
+// Label is what a classification says about one folder. Fields are empty if they don't apply.
+type Label struct {
+	Tag          TagKind
+	Rule         string
+	Project      string    // the kind, if the folder is a project
+	LastActivity time.Time // of the project, zero if Unknown is set
+	Unknown      Unknown
+}
+
+// Labels returns the labels of those of the folders that have one, and none if the index is
+// not classified.
+func (r *Reader) Labels(ctx context.Context, dirs []int64) (map[int64]Label, error) {
+	labels := map[int64]Label{}
+	if r.classification == nil || len(dirs) == 0 {
+		return labels, nil
+	}
+	ids, err := json.Marshal(dirs)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.each(ctx, func(rows *sql.Rows) error {
+		var dir int64
+		var l Label
+		var last sql.NullInt64
+		err := rows.Scan(&dir, &l.Tag, &l.Rule, &l.Project, &last, &l.Unknown)
+		l.LastActivity = unixTime(last)
+		labels[dir] = l
+		return err
+	}, `SELECT value, IFNULL(t.kind, ''), IFNULL(rule, ''), IFNULL(p.kind, ''), last_activity, IFNULL(unknown, '')
+		FROM json_each(?) LEFT JOIN dir_tags t ON t.dir_id = value LEFT JOIN projects p ON p.dir_id = value
+		WHERE t.dir_id IS NOT NULL OR p.dir_id IS NOT NULL`, string(ids)); err != nil {
+		return nil, fmt.Errorf("read classification: %w", err)
+	}
+	return labels, nil
+}

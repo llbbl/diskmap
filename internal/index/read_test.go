@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -328,4 +329,41 @@ func TestReader_OldIndexHasUnknownCoverage(t *testing.T) {
 	if got := reasons(t, r); !slices.Equal(got, []Reason{"", "", ""}) {
 		t.Errorf("reasons %q", got)
 	}
+}
+
+func TestReader_LabelsChainAndReplaced(t *testing.T) {
+	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}, {2, 1, "a", 1}, {3, 2, "a", 1}, {4, 1, "b", 1}}, nil)
+	old := openIndex(t, path)
+	if got, err := old.Labels(t.Context(), []int64{1, 2}); err != nil || len(got) != 0 {
+		t.Errorf("unclassified: %v, %v", got, err)
+	}
+	if old.Replaced() {
+		t.Error("replaced before it was classified")
+	}
+	if err := old.Classify(t.Context(), Classification{}, []Project{{Dir: 2, Kind: "go", LastActivity: time.Unix(5, 0)}, {Dir: 4, Kind: "git", Unknown: Undated}},
+		[]Tag{{Dir: 3, Kind: BuildOutput, Rule: "target"}}); err != nil {
+		t.Fatal(err)
+	}
+	r := openIndex(t, path)
+	if !old.Replaced() || r.Replaced() {
+		t.Errorf("Replaced = %v for the old file, %v for the new one", old.Replaced(), r.Replaced())
+	}
+	want := map[int64]Label{2: {Project: "go", LastActivity: time.Unix(5, 0)}, 3: {Tag: BuildOutput, Rule: "target"}}
+	if got, err := r.Labels(t.Context(), []int64{1, 2, 3}); err != nil || !maps.Equal(got, want) {
+		t.Errorf("labels = %v, %v, want %v", got, err, want)
+	}
+	if got, err := r.Chain(t.Context(), 3); err != nil || !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Errorf("chain = %v, %v", got, err)
+	}
+	if _, err := r.Chain(t.Context(), 9); err == nil {
+		t.Error("found a folder that is not there")
+	}
+}
+
+func TestOpen_RelativePath(t *testing.T) {
+	path := buildPath(t, t.TempDir(), []Dir{{ID: 1, Name: "/r"}}, nil)
+	t.Chdir(filepath.Dir(filepath.Dir(path)))
+	openIndex(t, filepath.Join(filepath.Base(filepath.Dir(path)), filepath.Base(path)))
+	t.Chdir(filepath.Dir(path))
+	openIndex(t, filepath.Base(path))
 }

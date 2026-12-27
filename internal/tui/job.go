@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/dustin/go-humanize"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
@@ -37,6 +38,7 @@ type plan struct {
 	scan     *walk.Request // as walk.Check returned it
 	export   gduimport.Request
 	into     os.FileInfo // the data_dir of an import; a scan request has its own check
+	rules    config.Rules
 	size     int64
 	modified time.Time
 }
@@ -98,7 +100,7 @@ func prepareScan() (*plan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w. Correct roots or exclude below [scan] in %s", err, cfg.Path)
 	}
-	return &plan{scan: &req}, nil
+	return &plan{scan: &req, rules: cfg.Rules}, nil
 }
 
 func prepareImport(path string) (*plan, error) {
@@ -135,7 +137,7 @@ func prepareImport(path string) (*plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &plan{export: gduimport.Request{Path: path, DataDir: cfg.DataDir}, into: into, size: st.Size(), modified: st.ModTime()}, nil
+	return &plan{export: gduimport.Request{Path: path, DataDir: cfg.DataDir}, into: into, rules: cfg.Rules, size: st.Size(), modified: st.ModTime()}, nil
 }
 
 // sameTarget fails if data_dir is no longer the folder that the user confirmed.
@@ -194,8 +196,11 @@ func (m *model) newKey(key string) (done bool, cmd tea.Cmd) {
 	return true, nil
 }
 
-// job is a scan or import started here. res, missing and err may only be read once done is
-// closed.
+// classifying is the phase after index.Finalizing. The new index is already published then.
+const classifying index.Phase = "classifying"
+
+// job is a scan or import started here. The fields from res to pending may only be read once done
+// is closed, and the first three of them once progress has the classifying phase.
 type job struct {
 	plan
 	cancel  context.CancelFunc
@@ -204,6 +209,10 @@ type job struct {
 	res     index.Built
 	missing map[index.Reason]int64 // as in the new index, nil if unknown
 	err     error
+
+	late    bool // the request to stop came after the index was finished
+	result  classify.Result
+	pending error // why the new index is not classified
 
 	// The rest belongs to the UI loop.
 	progress index.Progress
@@ -224,34 +233,65 @@ func (m *model) start(p plan) tea.Cmd {
 	j := &job{plan: p, cancel: cancel, latest: make(chan index.Progress, 1), done: make(chan struct{})}
 	m.job, m.form = j, form{path: m.form.path, request: m.form.request + 1}
 	m.scroll = 0
-	scanner, importer := m.scanner, m.importer
+	scanner, importer, classifier := m.scanner, m.importer, m.classifier
 	// This isn't a tea.Cmd because those may never run if the program ends right now, and
 	// then waiting for done would take forever.
 	go func() {
 		defer close(j.done)
 		defer cancel()
-		defer func() {
-			if r := recover(); r != nil {
-				j.err = fmt.Errorf("the %s crashed: %v", p.noun(), r)
-			}
-		}()
-		if p.scan == nil {
-			if j.err = p.sameTarget(); j.err != nil {
-				return
-			}
-			j.res, j.err = importer(ctx, p.export, j.report)
+		if j.err = j.build(ctx, scanner, importer); j.err != nil {
 			return
 		}
-		j.res, j.err = scanner(ctx, *p.scan, j.report)
-		if j.err != nil {
-			return
-		}
-		if r, err := index.Open(j.res.Path); err == nil {
-			j.missing = r.Summary().Missing
-			_ = r.Close() // it was only read
+		j.late = ctx.Err() != nil
+		if j.pending = j.classify(ctx, classifier); j.pending != nil && ctx.Err() != nil {
+			j.pending = fmt.Errorf("stopped: %w", j.pending)
 		}
 	}()
 	return j.next
+}
+
+func (j *job) build(ctx context.Context, scanner func(context.Context, walk.Request, func(index.Progress)) (index.Built, error),
+	importer func(context.Context, gduimport.Request, func(index.Progress)) (gduimport.Result, error)) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the %s crashed: %v", j.noun(), r)
+		}
+	}()
+	if j.scan == nil {
+		if err := j.sameTarget(); err != nil {
+			return err
+		}
+		j.res, err = importer(ctx, j.export, j.report)
+		return err
+	}
+	if j.res, err = scanner(ctx, *j.scan, j.report); err != nil {
+		return err
+	}
+	if r, err := index.Open(j.res.Path); err == nil {
+		j.missing = r.Summary().Missing
+		_ = r.Close() // it was only read
+	}
+	return nil
+}
+
+func (j *job) classify(ctx context.Context, run func(context.Context, classify.Request, func(classify.Progress)) (classify.Result, error)) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the classification crashed: %v", r)
+		}
+	}()
+	start := time.Now()
+	report := func(classify.Progress) {
+		j.report(index.Progress{Phase: classifying, Elapsed: j.res.Elapsed + time.Since(start),
+			Dirs: j.res.Dirs, Files: j.res.Files, Allocated: j.res.Allocated, Warnings: j.res.Warnings})
+	}
+	report(classify.Progress{})
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	j.result, err = run(ctx, classify.Request{Path: j.res.Path, Home: home, Rules: j.rules, Now: start}, report)
+	return err
 }
 
 // report replaces the waiting snapshot. It never blocks, because it is the only sender.
@@ -302,10 +342,14 @@ func (j *job) outcome() []string {
 			"Index: " + clean(j.res.Path),
 		}
 		lines = append(lines, j.gaps()...)
-		if j.stopping {
+		if j.late {
 			lines = append(lines, "The request to stop came too late, so the "+j.noun()+" completed.")
 		}
-		return lines
+		if j.pending != nil {
+			return append(lines, "The new index is available, but not classified: "+errText(j.pending),
+				"To classify it, run: "+clean(classify.Command(j.res.Path)))
+		}
+		return append(lines, j.result.String())
 	case errors.Is(j.err, context.Canceled):
 		lines := []string{j.title() + " stopped. The earlier scans are unchanged."}
 		// index.Build joins a second error if it couldn't remove the unfinished index.
@@ -344,4 +388,9 @@ func (j *job) gaps() (lines []string) {
 		}
 	}
 	return lines
+}
+
+// classifies reports whether the running job is classifying the index at path.
+func (m *model) classifies(path string) bool {
+	return m.job != nil && !m.job.finished && m.job.progress.Phase == classifying && m.job.res.Path == path
 }

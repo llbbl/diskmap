@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -250,13 +249,9 @@ func classifyNew(ctx context.Context, noun string, cfg *config.Config, path stri
 		if ctx.Err() != nil {
 			err = fmt.Errorf("stopped: %w", err)
 		}
-		return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: %s", err, classifyCommand(path))
+		return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: %s", err, classify.Command(path))
 	}
 	return nil
-}
-
-func classifyCommand(path string) string {
-	return "diskmap classify '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 func runClassify(ctx context.Context, cfg *config.Config, path string, out io.Writer) error {
@@ -268,10 +263,7 @@ func runClassify(ctx context.Context, cfg *config.Config, path string, out io.Wr
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(out, "Classified in %s: %d projects (%d idle for more than %d days, %d with unknown activity), "+
-		"%d build folders (%d without a known project), %d tool caches, %d user data folders, %d to review by hand\n",
-		res.Elapsed.Round(time.Millisecond), res.Projects, res.Stale, res.Rules.StaleDays, res.Unknown,
-		res.Tags[index.BuildOutput], res.Unowned, res.Tags[index.ToolCache], res.Tags[index.UserData], res.Tags[index.ManualReview])
+	_, _ = fmt.Fprintln(out, res)
 	return nil
 }
 
