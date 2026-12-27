@@ -115,3 +115,14 @@ func TestRustTargets_RejectsUnusableDestinations(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_OneFilesystemUnlessTurnedOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	for body, want := range map[string]bool{"": true, "[scan]\none_filesystem = true": true, "[scan]\none_filesystem = false": false} {
+		write(t, path, body)
+		if cfg, err := Load(); err != nil || cfg.Scan.OneFilesystem != want {
+			t.Errorf("%q: %v, %v, want %v", body, cfg, err, want)
+		}
+	}
+}

@@ -41,7 +41,7 @@ func refuseNull[T any]() *json.Unmarshalers {
 }
 
 type reader struct {
-	*counts
+	*index.Counts
 	dec       *jsontext.Decoder
 	w         *index.Writer
 	lastID    int64
@@ -51,14 +51,14 @@ type reader struct {
 // Read streams an export into w and leaves Finish or Abort to the caller. It returns the
 // scan's details and the number of folders gdu could not read.
 func Read(in io.Reader, w *index.Writer) (index.Scan, int64, error) {
-	var c counts
+	var c index.Counts
 	scan, err := read(in, w, &c)
-	return scan, c.unreadable.Load(), err
+	return scan, c.Warnings.Load(), err
 }
 
-func read(in io.Reader, w *index.Writer, c *counts) (index.Scan, error) {
+func read(in io.Reader, w *index.Writer, c *index.Counts) (index.Scan, error) {
 	// Duplicate keys are allowed because checking for them costs time on every item.
-	r := &reader{counts: c, w: w, dec: jsontext.NewDecoder(bufio.NewReaderSize(in, 1<<20),
+	r := &reader{Counts: c, w: w, dec: jsontext.NewDecoder(bufio.NewReaderSize(in, 1<<20),
 		jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))}
 	scan, err := r.export()
 	if err != nil {
@@ -106,7 +106,7 @@ func (r *reader) export() (index.Scan, error) {
 	}
 	scan.Roots = []string{root}
 	// gdu --depth leaves out what is below the limit, which would look like empty folders.
-	if items := r.dirs.Load() + r.files.Load(); r.rootItems != 0 && r.rootItems != items {
+	if items := r.Dirs.Load() + r.Files.Load(); r.rootItems != 0 && r.rootItems != items {
 		return scan, fmt.Errorf("incomplete export: it lists %d of %d items (made with --depth?)", items, r.rootItems)
 	}
 	if err := r.expect(']'); err != nil {
@@ -133,15 +133,18 @@ func (r *reader) dir(parent int64, dev uint64) (string, error) {
 	if parent == 0 {
 		r.rootItems = d.Items
 	}
-	if d.ReadError {
-		r.unreadable.Add(1)
-	}
 	r.lastID++
 	id := r.lastID
 	if err := r.w.AddDir(index.Dir{ID: id, Parent: parent, Name: d.Name, Mtime: d.Mtime}); err != nil {
 		return "", err
 	}
-	r.dirs.Add(1)
+	r.Dirs.Add(1)
+	if d.ReadError {
+		r.Warnings.Add(1)
+		if err := r.w.AddSkip(id, index.Unreadable); err != nil {
+			return "", err
+		}
+	}
 	for {
 		switch r.dec.PeekKind() {
 		case ']':
@@ -165,8 +168,8 @@ func (r *reader) dir(parent int64, dev uint64) (string, error) {
 			if err := r.w.AddFile(row); err != nil {
 				return "", err
 			}
-			r.files.Add(1)
-			r.allocated.Add(f.Dsize)
+			r.Files.Add(1)
+			r.Allocated.Add(f.Dsize)
 		}
 	}
 }

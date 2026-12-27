@@ -99,9 +99,6 @@ type model struct {
 	pending  string // the index being opened, if any
 	openFrom page   // where the user asked for it
 	open     *tree  // the selected scan, which only the user replaces
-	// The unreadable folders per index path, for this session's imports. An index doesn't
-	// record them.
-	unread map[string]int64
 
 	checking  bool
 	findings  []doctor.Finding
@@ -114,7 +111,7 @@ type model struct {
 }
 
 func newModel() *model {
-	return &model{now: time.Now, checkup: doctor.Check, importer: gduimport.Import, unread: map[string]int64{}}
+	return &model{now: time.Now, checkup: doctor.Check, importer: gduimport.Import}
 }
 
 type (
@@ -318,7 +315,6 @@ func (m *model) imported(j *job) tea.Cmd {
 	if j.err != nil {
 		return nil
 	}
-	m.unread[j.res.Path] = j.res.Warnings
 	return m.refresh()
 }
 

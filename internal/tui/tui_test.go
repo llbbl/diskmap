@@ -3,10 +3,12 @@ package tui
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -265,7 +267,7 @@ func TestFirstUse_FromBrokenConfigToFileDetails(t *testing.T) {
 	want := add(t, t.TempDir(), first) // the operation the CLI runs
 	got := a.job.res
 	got.Path, got.Elapsed, want.Path, want.Elapsed = "", 0, "", 0
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("imported %+v, the CLI imports %+v", got, want)
 	}
 
@@ -742,7 +744,8 @@ func TestScreen_ScrollsOnASmallTerminal(t *testing.T) {
 
 func TestUnknowns_AreNotZero(t *testing.T) {
 	a, dataDir := setup(t)
-	add(t, dataDir, `[1,2,{},[{"name":"/r"},{"name":"f","dsize":512}]]`)
+	res := add(t, dataDir, `[1,2,{},[{"name":"/r"},{"name":"f","dsize":512}]]`)
+	makeOld(t, res.Path)
 	a.settle(a.Init())
 	a.shows("date unknown", "not recorded in this index")
 	a.hides("1970")
@@ -857,12 +860,59 @@ func TestBrowse_NothingMoreKeepsTheCursor(t *testing.T) {
 	}
 }
 
+// makeOld turns an index into one of version 1, which doesn't record what is missing.
+func makeOld(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`DROP TABLE skipped; ALTER TABLE scans DROP COLUMN exclude;
+		ALTER TABLE scans DROP COLUMN one_filesystem; PRAGMA user_version=1`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBrowse_UnreadableFolderIsNotCalledEmpty(t *testing.T) {
-	a, dataDir := setup(t)
-	add(t, dataDir, first)
-	a.settle(a.Init())
-	a.press("2")
-	a.choose("locked/")
-	a.press("right")
-	a.shows("empty, or not readable during the scan")
+	for name, tc := range map[string]struct {
+		old       bool
+		row, want string
+	}{
+		"current index": {false, "locked/ (could not be read)", "Contents missing or incomplete: could not be read"},
+		"older index":   {true, "locked/", "Nothing recorded here: empty, or not readable during the scan"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, dataDir := setup(t)
+			res := add(t, dataDir, first)
+			if tc.old {
+				makeOld(t, res.Path)
+			}
+			a.settle(a.Init())
+			a.press("2")
+			a.choose(tc.row)
+			a.press("right")
+			a.shows(tc.want)
+		})
+	}
+}
+
+// A folder that was read in part has children and still needs the note.
+func TestNoteText_SaysWhatIsMissing(t *testing.T) {
+	recorded := index.Summary{Scope: &index.Scope{}, Missing: map[index.Reason]int64{}}
+	top := &node{}
+	for _, tc := range []struct {
+		n    node
+		s    index.Summary
+		want string
+	}{
+		{node{parent: top, all: true}, recorded, "This folder is empty."},
+		{node{parent: top, all: true}, index.Summary{Missing: map[index.Reason]int64{}}, "empty, or left out by gdu"},
+		{node{parent: top, all: true, kids: []*node{{}}, Entry: index.Entry{Missing: index.Unreadable}}, recorded, "could not be read"},
+		{node{parent: top, all: true, Entry: index.Entry{Missing: index.Excluded}}, recorded, "excluded from the scan"},
+	} {
+		if got := noteText(&tc.n, tc.s); !strings.Contains(got, tc.want) {
+			t.Errorf("note %q, want %q", got, tc.want)
+		}
+	}
 }

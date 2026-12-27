@@ -5,7 +5,7 @@ data_dir = "~/diskmap-data"
 
 [scan]
 roots = ["/System/Volumes/Data"]
-one_filesystem = true
+one_filesystem = true   # the default; false also scans drives and shares mounted below a root
 # Cloud-synced placeholders report misleading sizes.
 exclude = ["~/Library/CloudStorage", "~/Library/Mobile Documents"]
 

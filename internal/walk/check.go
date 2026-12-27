@@ -1,0 +1,221 @@
+// Package walk scans folders into an index. It only lists folders and reads the details of
+// what is in them. It never opens a file.
+package walk
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// Request says what to scan and where the index goes.
+type Request struct {
+	Roots         []string // folders
+	Exclude       []string // files and folders to leave out, with everything below them
+	OneFilesystem bool     // don't enter other filesystems mounted below a root
+	DataDir       string   // must exist
+}
+
+type fileID struct{ dev, ino uint64 }
+
+func idOf(st *unix.Stat_t) fileID { return fileID{uint64(st.Dev), st.Ino} }
+
+func isDir(st *unix.Stat_t) bool { return st.Mode&unix.S_IFMT == unix.S_IFDIR }
+
+// plan is a checked request.
+type plan struct {
+	Request
+	roots []folder
+	// A folder is excluded by its ID too, because a path can be spelled in several ways, such
+	// as in another case.
+	excludeIDs   map[fileID]bool
+	excludePaths map[string]map[string]bool // names by the path of their folder
+	dataDir      fileID
+}
+
+// Check returns the request that Scan would carry out, with every path absolute and its
+// symlinks resolved, and each root listed once. It fails if a root can't be scanned, is
+// excluded or overlaps another one.
+func Check(req Request) (Request, error) {
+	p, err := check(req)
+	return p.Request, err
+}
+
+func check(req Request) (plan, error) {
+	p := plan{Request: req, excludeIDs: map[fileID]bool{}, excludePaths: map[string]map[string]bool{}}
+	p.Roots, p.Exclude = nil, nil
+	if len(req.Roots) == 0 {
+		return p, errors.New("no folder to scan")
+	}
+	for _, exclude := range req.Exclude {
+		path, err := resolve(exclude)
+		if err != nil {
+			return p, fmt.Errorf("excluded path: %w", err)
+		}
+		p.Exclude = append(p.Exclude, path)
+		for _, path := range spellings(path) {
+			dir, name := filepath.Split(path)
+			dir = filepath.Clean(dir)
+			if p.excludePaths[dir] == nil {
+				p.excludePaths[dir] = map[string]bool{}
+			}
+			p.excludePaths[dir][name] = true
+		}
+		var st unix.Stat_t
+		if err := lstat(path, &st); err == nil && isDir(&st) {
+			p.excludeIDs[idOf(&st)] = true
+		} else if err != nil && !gone(err) {
+			return p, fmt.Errorf("excluded path %s: %w", path, err)
+		}
+	}
+	for _, root := range req.Roots {
+		if err := p.addRoot(root); err != nil {
+			return p, err
+		}
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(p.DataDir, &st); err == nil { // index.Create reports the error
+		p.dataDir = idOf(&st)
+	}
+	return p, nil
+}
+
+func (p *plan) addRoot(root string) error {
+	path, err := filepath.Abs(root)
+	if err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	if err != nil {
+		return fmt.Errorf("folder to scan: %w", err)
+	}
+	var st unix.Stat_t
+	if err := lstat(path, &st); err != nil {
+		return fmt.Errorf("folder to scan: %s: %w", path, err)
+	}
+	if !isDir(&st) {
+		return fmt.Errorf("%s is not a folder", path)
+	}
+	if virtual(path, true) {
+		return fmt.Errorf("%s is on a virtual filesystem, which holds no stored data", path)
+	}
+	above, err := ancestors(path)
+	if err != nil {
+		return fmt.Errorf("folder to scan: %w", err)
+	}
+	for id := range above {
+		if p.excludeIDs[id] {
+			return fmt.Errorf("%s is excluded, or in a folder that is", path)
+		}
+	}
+	added := folder{path: path, root: path, id: idOf(&st)}
+	for _, old := range p.roots {
+		if old.id == added.id {
+			return nil
+		}
+		below, err := ancestors(old.path)
+		if err != nil {
+			return fmt.Errorf("folder to scan: %w", err)
+		}
+		// A one-filesystem scan of the outer folder doesn't reach one on another filesystem.
+		if (above[old.id] || below[added.id]) && (!p.OneFilesystem || old.id.dev == added.id.dev) {
+			return fmt.Errorf("%s and %s overlap; scan only one of them", old.path, added.path)
+		}
+	}
+	p.roots = append(p.roots, added)
+	p.Roots = append(p.Roots, path)
+	return nil
+}
+
+// ancestors returns the IDs of a folder and of every folder it is in.
+func ancestors(path string) (map[fileID]bool, error) {
+	ids := map[fileID]bool{}
+	for _, path := range spellings(path) {
+		for {
+			var st unix.Stat_t
+			if err := lstat(path, &st); err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			ids[idOf(&st)] = true
+			if path == "/" {
+				break
+			}
+			path = filepath.Dir(path)
+		}
+	}
+	return ids, nil
+}
+
+// spellings returns path and, if the system has one, its other path that isn't a symlink.
+func spellings(path string) []string {
+	if other := alias(path); other != "" {
+		return []string{path, other}
+	}
+	return []string{path}
+}
+
+// resolve makes path absolute and resolves its symlinks. What doesn't exist is kept as it is.
+func resolve(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil && gone(err) && path != "/" {
+		dir, err := resolve(filepath.Dir(path))
+		return filepath.Join(dir, filepath.Base(path)), err
+	}
+	return target, err
+}
+
+// gone reports whether err means that a path leads to nothing.
+func gone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR)
+}
+
+func lstat(path string, st *unix.Stat_t) error {
+	return retry(func() error { return unix.Lstat(path, st) })
+}
+
+// retry repeats a call that a signal interrupted, as package os does.
+func retry(call func() error) error {
+	for {
+		if err := call(); !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+const openFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+
+// openDir opens a folder whose path may be longer than the system accepts in one call.
+func openDir(path string) (*os.File, error) {
+	at, rest := unix.AT_FDCWD, path
+	for {
+		part := rest
+		rest = ""
+		if len(part) >= unix.PathMax {
+			cut := strings.LastIndexByte(part[:unix.PathMax-1], '/')
+			part, rest = part[:cut], part[cut+1:]
+		}
+		var fd int
+		err := retry(func() (err error) {
+			fd, err = unix.Openat(at, part, openFlags, 0)
+			return err
+		})
+		if at != unix.AT_FDCWD {
+			_ = unix.Close(at)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if rest == "" {
+			return os.NewFile(uintptr(fd), path), nil
+		}
+		at = fd
+	}
+}

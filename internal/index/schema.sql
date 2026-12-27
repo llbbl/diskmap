@@ -5,7 +5,9 @@ CREATE TABLE scans (
 	roots TEXT NOT NULL, -- JSON array of paths
 	source TEXT NOT NULL, -- 'walk' or 'gdu'
 	dirs INTEGER NOT NULL,
-	files INTEGER NOT NULL
+	files INTEGER NOT NULL,
+	exclude TEXT, -- JSON array of paths the scan left out; NULL when the source doesn't say
+	one_filesystem INTEGER -- 1 if the scan stayed on the filesystem of each root; NULL like exclude
 );
 CREATE TABLE dirs (
 	id INTEGER PRIMARY KEY,
@@ -30,4 +32,9 @@ CREATE TABLE dir_totals (
 	allocated INTEGER NOT NULL,
 	files INTEGER NOT NULL,
 	newest_mtime INTEGER -- files only: adding or deleting a file updates its folder's own mtime
+);
+-- Folders whose contents are missing or incomplete. Nothing below them counts as deleted.
+CREATE TABLE skipped (
+	dir_id INTEGER PRIMARY KEY,
+	reason TEXT NOT NULL -- one of the Reason constants
 );

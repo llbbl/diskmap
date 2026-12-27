@@ -3,10 +3,12 @@ package index
 import (
 	"bytes"
 	"cmp"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -150,9 +152,9 @@ func TestReader_KeepsUnknownApartFromZero(t *testing.T) {
 	}
 	old := time.Unix(-42, 0)
 	for dir, want := range map[int64][]Entry{
-		0: {{1, "/one", 3, 30, 2, old}, {2, "/two", 1, 10, 1, time.Time{}}},
-		1: {{3, "sub", 3, 30, 1, old}, {0, "empty", 0, 0, 0, time.Time{}}},
-		3: {{0, "dated", 3, 30, 0, old}},
+		0: {{1, "/one", 3, 30, 2, old, ""}, {2, "/two", 1, 10, 1, time.Time{}, ""}},
+		1: {{3, "sub", 3, 30, 1, old, ""}, {0, "empty", 0, 0, 0, time.Time{}, ""}},
+		3: {{0, "dated", 3, 30, 0, old, ""}},
 	} {
 		if got, err := r.Children(t.Context(), dir, BySize, 0, 10); err != nil || !slices.Equal(got, want) {
 			t.Errorf("folder %d = %v, %v, want %v", dir, got, err, want)
@@ -256,5 +258,74 @@ func TestOpen_CreatesAndChangesNothing(t *testing.T) {
 				t.Errorf("data_dir has %q, want %q with the same index", after, before)
 			}
 		})
+	}
+}
+
+// marked builds an index with a read folder 2 and a skipped folder 3.
+func marked(t *testing.T, scope *Scope) string {
+	t.Helper()
+	w, err := Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(w.AddDir(Dir{ID: 1, Name: "/r"}), w.AddDir(Dir{ID: 2, Parent: 1, Name: "a"}),
+		w.AddDir(Dir{ID: 3, Parent: 1, Name: "b"}), w.AddSkip(3, Unreadable), w.AddFile(File{Dir: 1, Name: "f"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.Finish(Scan{Source: "walk", Roots: []string{"/r"}, Scope: scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Path
+}
+
+func reasons(t *testing.T, r *Reader) (found []Reason) {
+	t.Helper()
+	page, err := r.Children(t.Context(), 1, ByName, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range page {
+		found = append(found, e.Missing)
+	}
+	return found
+}
+
+func TestReader_SaysWhatIsMissing(t *testing.T) {
+	for name, scope := range map[string]*Scope{
+		"scope unknown":     nil,
+		"nothing left out":  {Exclude: []string{}},
+		"with an exclusion": {Exclude: []string{"/r/x"}, OneFilesystem: true},
+		"one filesystem":    {Exclude: []string{}, OneFilesystem: true},
+	} {
+		r := openIndex(t, marked(t, scope))
+		s := r.Summary()
+		if !reflect.DeepEqual(s.Scope, scope) || len(s.Missing) != 1 || s.Missing[Unreadable] != 1 {
+			t.Errorf("%s: scope %+v, missing %v", name, s.Scope, s.Missing)
+		}
+		if got := reasons(t, r); !slices.Equal(got, []Reason{"", Unreadable, ""}) {
+			t.Errorf("%s: reasons %q", name, got)
+		}
+	}
+}
+
+func TestReader_OldIndexHasUnknownCoverage(t *testing.T) {
+	path := marked(t, &Scope{})
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`DROP TABLE skipped; ALTER TABLE scans DROP COLUMN exclude;
+		ALTER TABLE scans DROP COLUMN one_filesystem; PRAGMA user_version=1`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	r := openIndex(t, path)
+	if s := r.Summary(); s.Scope != nil || s.Missing != nil || s.Dirs != 3 || s.Files != 1 {
+		t.Errorf("summary = %+v", s)
+	}
+	if got := reasons(t, r); !slices.Equal(got, []Reason{"", "", ""}) {
+		t.Errorf("reasons %q", got)
 	}
 }

@@ -173,8 +173,12 @@ func (m *model) home() ([]string, string) {
 			date += " (" + humanize.RelTime(at, m.now(), "ago", "from now") + ")"
 		}
 		missing := "not recorded in this index"
-		if n, ok := m.unread[t.path]; ok {
-			missing = "contents of " + count(n, "folder") + " that gdu could not read"
+		if s.Missing != nil {
+			by := "the scan"
+			if s.Source == "gdu" {
+				by = "gdu"
+			}
+			missing = "contents of " + count(s.Missing[index.Unreadable], "folder") + " that " + by + " could not read"
 		}
 		lines = append(lines, bold.Render("Selected scan"+m.age(t.path)),
 			field("Date", date),
@@ -249,7 +253,7 @@ func (m *model) entry(r row) string {
 		if wide {
 			pad = 42
 		}
-		return strings.Repeat(" ", min(pad, m.width/4)) + indent + noteText(r.n)
+		return strings.Repeat(" ", min(pad, m.width/4)) + indent + noteText(r.n, m.open.summary)
 	}
 	e := r.n.Entry
 	line := fmt.Sprintf("%10s  ", size(e.Allocated))
@@ -261,29 +265,59 @@ func (m *model) entry(r row) string {
 		line += fmt.Sprintf("%16s  %-10s  ", files, date(e.Mtime))
 	}
 	name := clean(e.Name)
+	folder := strings.TrimSuffix(name, "/") + "/"
+	if e.Missing != "" {
+		folder += " (" + missingText(e.Missing) + ")"
+	}
 	switch {
 	case e.Dir == 0:
 		return line + indent + "  " + name
 	case r.n.open:
-		return line + indent + "- " + strings.TrimSuffix(name, "/") + "/"
+		return line + indent + "- " + folder
 	}
-	return line + indent + "+ " + strings.TrimSuffix(name, "/") + "/"
+	return line + indent + "+ " + folder
 }
 
-func noteText(n *node) string {
+func noteText(n *node, s index.Summary) string {
 	switch {
 	case n.cancel != nil:
 		return "Loading…"
 	case n.err != nil:
 		return "Can't read this folder. Enter tries again. " + errText(n.err)
+	case n.all && n.Missing != "":
+		return "Contents missing or incomplete: " + missingText(n.Missing)
 	case len(n.kids) > 0:
 		return humanize.Comma(int64(len(n.kids))) + " shown. Enter loads more."
 	case n.all && n.parent == nil:
 		return "This scan has no folders."
+	case n.all && s.Scope != nil:
+		return "This folder is empty."
+	case n.all && s.Missing != nil:
+		return "Nothing recorded here: empty, or left out by gdu"
 	case n.all:
 		return "Nothing recorded here: empty, or not readable during the scan"
 	}
 	return "Not loaded. Enter loads it."
+}
+
+func missingText(r index.Reason) string {
+	switch r {
+	case index.Unreadable:
+		return "could not be read"
+	case index.Vanished:
+		return "disappeared during the scan"
+	case index.Excluded:
+		return "excluded from the scan"
+	case index.OtherFilesystem:
+		return "on another filesystem"
+	case index.Virtual:
+		return "virtual filesystem"
+	case index.Placeholder:
+		return "only in the cloud"
+	case index.Duplicate:
+		return "indexed under its other path"
+	}
+	return clean(string(r))
 }
 
 func (m *model) inspect(n *node) []string {
@@ -298,6 +332,9 @@ func (m *model) inspect(n *node) []string {
 	lines = append(lines, field("Kind", kind), field("Allocated", size(n.Allocated)), field("Size", size(n.Size)))
 	if n.Dir != 0 {
 		lines = append(lines, field("Contents", count(n.Files, "file")), field("Newest file", modified))
+		if n.Missing != "" {
+			lines = append(lines, field("Missing", missingText(n.Missing)))
+		}
 	} else {
 		lines = append(lines, field("Modified", modified))
 	}
