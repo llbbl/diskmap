@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/llbbl/diskmap/internal/classify"
+	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/walk"
 )
 
 const big = largeFile + 1
@@ -344,5 +346,61 @@ func TestSpotlight(t *testing.T) {
 	}
 	if dates, err := lastUsed(t.Context(), append(paths, filepath.Join(dir, "gone"))); err == nil {
 		t.Errorf("a missing file: %v", dates)
+	}
+}
+
+// The walker decides here what the index says about a file it left out.
+func TestOpen_AnExcludedFileIsNoProofOfDisuse(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now()
+	for name, days := range map[string]int{"docs/old.txt": 500, "docs/child/x": 500, "docs/working.txt": 0, "new": 0,
+		"app/package.json": 0, "app/main.js": 0, "app/assets/x": 500, "app/dist/x": 500} {
+		path, size, at := filepath.Join(home, name), int64(0), end.AddDate(0, 0, -days)
+		if name == "docs/old.txt" {
+			size = big
+		}
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("data"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if size > 0 {
+			err = os.Truncate(path, size)
+		}
+		if err := errors.Join(err, os.Chtimes(path, at, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules := config.Rules{StaleDays: 90, NASAfterDays: 365, MinUnusedSize: 1}
+	old := &answers{dates: map[string]time.Time{"old.txt": end.AddDate(0, 0, -499)}}
+	for name, tc := range map[string]struct {
+		exclude   []string
+		undecided int
+	}{
+		"all files included":        {nil, 0},
+		"the recent file excluded":  {[]string{home + "/docs/working.txt"}, 1},
+		"a project marker excluded": {[]string{home + "/app/package.json"}, 0},
+	} {
+		for source, lastUsed := range map[string]LastUsed{"with last uses": old.lastUsed, "without": nil} {
+			t.Run(name+", "+source, func(t *testing.T) {
+				built, err := walk.Scan(t.Context(), walk.Request{Roots: []string{home}, Exclude: tc.exclude, DataDir: t.TempDir()}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := classify.Run(t.Context(), classify.Request{Path: built.Path, Home: home, Rules: rules, Now: time.Now()}, nil); err != nil {
+					t.Fatal(err)
+				}
+				r, err := Open(t.Context(), Request{Path: built.Path, Home: home, Rules: rules, LastUsed: lastUsed})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = r.Close() }()
+				same(t, "unused", names(page(t, r, Unused)), "child")
+				if r.Undecided != tc.undecided {
+					t.Errorf("undecided = %d, want %d", r.Undecided, tc.undecided)
+				}
+			})
+		}
 	}
 }

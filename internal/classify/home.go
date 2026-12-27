@@ -18,3 +18,13 @@ func HomeOrAbove(home string) func(path string) bool {
 	known := places(home)
 	return func(path string) bool { return known[key(path)].flags&aboveHome != 0 }
 }
+
+// Decisive reports whether a file with this name can change what its folder is classified as.
+func Decisive(name string) bool {
+	for file := range evidenceFiles {
+		if key(file) == key(name) {
+			return true
+		}
+	}
+	return false
+}

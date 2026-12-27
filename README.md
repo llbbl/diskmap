@@ -158,7 +158,8 @@ User data that may be unused: 1 folder, 12 GiB
   of each, but only once in the total of a section.
 - Build output of a project with unknown activity, or without a known project, has its own total and is never called stale.
 - Unused user data means the outermost folders of at least `min_unused_size` in which no file was modified for
-  `nas_after_days`. A folder with missing contents or file times isn't listed, only counted as undecided.
+  `nas_after_days`. A folder with missing contents or file times, or with a file in `scan.exclude`, isn't listed, only
+  counted as undecided.
 - A git repo, or a folder whose name has an extension such as `.photoslibrary`, is listed as a whole or not at all, because
   its contents only work together. It isn't listed if it also holds a project or build output.
 - On macOS, Spotlight is asked when each file over 100 MB in the folders shown was last used, for at most 50 files per

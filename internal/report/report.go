@@ -372,11 +372,13 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row) error {
 	}); err != nil {
 		return err
 	}
-	if err := r.reader.EachMissing(ctx, func(dir int64, _ []string) error {
+	if err := r.reader.EachMissing(ctx, func(dir int64, names []string) error {
 		if dir < 1 || dir >= int64(len(nodes)) {
 			return fmt.Errorf("folder %d has missing contents, but isn't in the index", dir)
 		}
-		nodes[dir].unclear, nodes[dir].unit = true, true // a .git could be missing
+		// Without those files, a repository or project looks like user data.
+		hidden := names == nil || slices.ContainsFunc(names, classify.Decisive)
+		nodes[dir].unclear, nodes[dir].unit = true, nodes[dir].unit || hidden
 		return nil
 	}); err != nil {
 		return err
