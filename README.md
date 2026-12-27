@@ -192,15 +192,18 @@ Largest increases: 1 folder
 ```
 
 - A folder that is in only one index is one row, with everything below it. A folder in both is a row for the files
-  directly in it, so a single new or deleted file shows up in the row of its folder.
-- Only sizes and names are compared, not contents. A renamed folder is one removed and one added row.
+  directly in it, so a single new or deleted file shows up in the row of its folder, if it changes the size.
+- Only sizes and names are compared, not contents. A renamed folder is one removed and one added row. Files of the same
+  total size that replace others in a folder aren't noticed.
 - A folder is unknown, not added or removed, if one of the scans may not have looked: it could not be read, was
   excluded, is on another drive, or the index doesn't say what was left out. A gdu export and an index from an early
-  version don't, so what is missing from those is always unknown.
+  version don't, so a folder is only compared with one of those if its files have the same names in both.
+- What both scans left out for the same reason, such as an excluded folder, isn't listed.
 - The overall change comes from the totals of the scanned folders. A file with several hard links is in the size of each
-  row that has one, so rows can add up to more. diskmap warns if they do.
+  row that has one, so rows can add up to more, and so can the totals of what was added or removed. diskmap warns if all
+  rows together don't add up to the overall change.
 - Only folders that were the start of both scans are compared. The indexes don't record which drive was mounted, so there is
-  a warning if it could have been another one.
+  a warning if a scan reached a folder where drives are usually mounted, such as `/Volumes`, `/mnt` or `/media`.
 - A decrease says how much less is allocated in that folder, not how much free space the drive gained.
 
 ## Config

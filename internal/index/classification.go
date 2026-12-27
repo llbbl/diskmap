@@ -261,20 +261,32 @@ func (r *Reader) EachTotal(ctx context.Context, fn func(id, parent int64, name s
 	}, "SELECT id, IFNULL(parent_id, 0), name, allocated, IFNULL(newest_mtime, 0) FROM dirs JOIN dir_totals ON dir_id = id ORDER BY id")
 }
 
-// EachOwn calls fn with the number of files directly in a folder and what they allocate. Folders
-// without files are left out. fn can be called again for a folder with a correction to add, which
-// makes several hard links in it count once, as they do in its total.
-func (r *Reader) EachOwn(ctx context.Context, fn func(dir, files, allocated int64) error) error {
-	var dir, files, allocated int64
+// EachOwn calls fn with what the files directly in a folder allocate. Folders without files are
+// left out. fn can be called again for a folder with a correction to add, which makes several
+// hard links in it count once, as they do in its total.
+func (r *Reader) EachOwn(ctx context.Context, fn func(dir, allocated int64) error) error {
+	var dir, allocated int64
 	return r.each(ctx, func(rows *sql.Rows) error {
-		if err := rows.Scan(&dir, &files, &allocated); err != nil {
+		if err := rows.Scan(&dir, &allocated); err != nil {
 			return err
 		}
-		return fn(dir, files, allocated)
-	}, `SELECT dir_id, count(*), sum(allocated) FROM files GROUP BY dir_id
+		return fn(dir, allocated)
+	}, `SELECT dir_id, sum(allocated) FROM files GROUP BY dir_id
 		UNION ALL
-		SELECT dir_id, 0, max(allocated) - sum(allocated) FROM files
+		SELECT dir_id, max(allocated) - sum(allocated) FROM files
 		WHERE ino IS NOT NULL AND nlink IS NOT 1 GROUP BY dir_id, dev, ino HAVING count(*) > 1`)
+}
+
+// EachName calls fn with the name of every file. fn must not keep the name.
+func (r *Reader) EachName(ctx context.Context, fn func(dir int64, name []byte) error) error {
+	var dir int64
+	var name sql.RawBytes
+	return r.each(ctx, func(rows *sql.Rows) error {
+		if err := rows.Scan(&dir, &name); err != nil {
+			return err
+		}
+		return fn(dir, name)
+	}, "SELECT dir_id, name FROM files")
 }
 
 // EachUnusual calls fn for every file without a time, with several hard links, larger than

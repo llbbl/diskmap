@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"math"
 	"os"
 
@@ -116,13 +117,30 @@ func Open(ctx context.Context, oldPath, newPath string) (*Comparison, error) {
 	if os.SameFile(a, b) {
 		return nil, ErrSame
 	}
-	before, err := load(ctx, oldPath)
+	oldReader, err := index.Open(oldPath)
 	if err != nil {
 		return nil, err
 	}
-	after, err := load(ctx, newPath)
+	defer func() { _ = oldReader.Close() }() // both are only read
+	newReader, err := index.Open(newPath)
 	if err != nil {
 		return nil, err
+	}
+	defer func() { _ = newReader.Close() }()
+	before, err := load(ctx, oldReader)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", oldPath, err)
+	}
+	after, err := load(ctx, newReader)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", newPath, err)
+	}
+	// The names take time to read and only matter without a record of what was left out.
+	if !before.recorded() || !after.recorded() {
+		seed := maphash.MakeSeed()
+		if err := errors.Join(before.readNames(ctx, oldReader, seed), after.readNames(ctx, newReader, seed)); err != nil {
+			return nil, fmt.Errorf("read file names: %w", err)
+		}
 	}
 	return compare(ctx, before, after)
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"hash/maphash"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +16,7 @@ type node struct {
 	name       string
 	parent     int64
 	total, own int64        // allocated in the whole folder, and by the files directly in it
-	files      int64        // directly in it
+	names      uint64       // the same for the same names of files directly in it, if loaded
 	reason     index.Reason // why anything in it can be missing
 	omitted    []string     // if only files with these names were left out
 	incomplete bool         // contents are missing here or below
@@ -29,15 +30,10 @@ type side struct {
 	excluded map[string][]string // names by the path of their folder
 }
 
-func load(ctx context.Context, path string) (*side, error) {
-	r, err := index.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = r.Close() }() // it was only read
+func load(ctx context.Context, r *index.Reader) (*side, error) {
 	s := &side{Summary: r.Summary(), nodes: make([]node, 1), excluded: map[string][]string{}}
 	if err := s.read(ctx, r); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	if s.Scope != nil {
 		// A scan can record an excluded path in one form and find the folder by the other.
@@ -83,11 +79,10 @@ func (s *side) read(ctx context.Context, r *index.Reader) error {
 	}); err != nil {
 		return err
 	}
-	if err := r.EachOwn(ctx, func(dir, files, allocated int64) error {
+	if err := r.EachOwn(ctx, func(dir, allocated int64) error {
 		if dir < 1 || dir >= int64(len(s.nodes)) {
 			return fmt.Errorf("a file is in folder %d, which isn't in the index", dir)
 		}
-		s.nodes[dir].files += files
 		s.nodes[dir].own += allocated
 		return nil
 	}); err != nil {
@@ -98,6 +93,14 @@ func (s *side) read(ctx context.Context, r *index.Reader) error {
 		p.incomplete = p.incomplete || s.nodes[id].incomplete
 	}
 	return ctx.Err()
+}
+
+func (s *side) readNames(ctx context.Context, r *index.Reader, seed maphash.Seed) error {
+	return r.EachName(ctx, func(dir int64, name []byte) error {
+		// A sum doesn't depend on the order. Every folder was checked by EachOwn.
+		s.nodes[dir].names += maphash.Bytes(seed, name)
+		return nil
+	})
 }
 
 // recorded reports whether the index says what the scan left out. A gdu export lists the folders
@@ -124,10 +127,14 @@ func (s *side) sorted(id int64) []int64 {
 	return children
 }
 
-// has reports whether a folder has one with this name, in any case: an excluded path is stored as
-// it was typed.
-func (s *side) has(id int64, name string) bool {
-	return slices.ContainsFunc(s.nodes[id].children, func(child int64) bool { return strings.EqualFold(s.nodes[child].name, name) })
+// leftFolder reports whether an excluded name is that of a folder in folder id, not of a file. The
+// name of a folder is stored as it was typed, so it can be in another case.
+func (s *side) leftFolder(id int64, name string) bool {
+	return slices.ContainsFunc(s.nodes[id].children, func(child int64) bool {
+		c := &s.nodes[child]
+		return c.reason == index.Excluded &&
+			(c.name == name || strings.EqualFold(c.name, name) && !slices.Contains(s.nodes[id].omitted, c.name))
+	})
 }
 
 // lacksFolder says why a folder that s doesn't have could have been there, or "".
@@ -198,6 +205,10 @@ func (k *comparer) both(path string, a, b int64) {
 	row := &Row{Path: path, State: Unknown, Old: o.total, New: n.total, OldMissing: o.reason, NewMissing: n.reason}
 	// Nothing below it can be compared, so one row says it all.
 	if o.reason != "" && len(o.children) == 0 || n.reason != "" && len(n.children) == 0 {
+		// Both scans left it out on purpose, which says nothing about a change.
+		if o.reason == n.reason && o.reason != index.Unreadable && o.reason != index.Vanished && row.Old == 0 && row.New == 0 {
+			return
+		}
 		k.rows = append(k.rows, row)
 		return
 	}
@@ -247,28 +258,25 @@ func (s *side) named(ids []int64, name string) (n int) {
 }
 
 // lackFiles says for each side why files directly in a folder can be missing from it, or "".
-// A file that the other scan excluded too makes no difference.
+// A file that the other scan excluded too makes no difference. Without a record of what was left
+// out, only the same names on both sides prove that nothing was.
 func (k *comparer) lackFiles(path string, a, b int64) (before, after index.Reason) {
-	excluded := func(s, other *side, id int64) bool {
-		names := s.nodes[id].omitted
-		if s.Missing == nil { // then any excluded path can have been a file
-			names = s.excluded[path]
-		}
-		return slices.ContainsFunc(names, func(name string) bool {
-			return !slices.Contains(other.excluded[path], name) && !k.old.has(a, name) && !k.new.has(b, name)
+	excluded := func(s, other *side, id, otherID int64) bool {
+		return slices.ContainsFunc(s.nodes[id].omitted, func(name string) bool {
+			return !s.leftFolder(id, name) && !slices.Contains(other.excluded[path], name) && !slices.Contains(other.nodes[otherID].omitted, name)
 		})
 	}
-	files := k.new.nodes[b].files - k.old.nodes[a].files
+	differ := k.old.nodes[a].names != k.new.nodes[b].names
 	switch {
-	case excluded(k.old, k.new, a):
+	case excluded(k.old, k.new, a, b):
 		before = index.ExcludedFiles
-	case !k.old.recorded() && files > 0:
+	case !k.old.recorded() && differ:
 		before = NotRecorded
 	}
 	switch {
-	case excluded(k.new, k.old, b):
+	case excluded(k.new, k.old, b, a):
 		after = index.ExcludedFiles
-	case !k.new.recorded() && files < 0:
+	case !k.new.recorded() && differ:
 		after = NotRecorded
 	}
 	return before, after

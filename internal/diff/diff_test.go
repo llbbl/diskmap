@@ -268,6 +268,39 @@ func TestOpen_OnlyLooksAreCompared(t *testing.T) {
 			before: []item{file("/r/a/x", 1), skipped("/r/a", index.ExcludedFiles)}, after: []item{file("/r/a/x", 4), skipped("/r/a", index.ExcludedFiles)},
 			want: []string{"changed /r/a/* 1>4"}, warning: ExcludesChanged, withoutWarning: true,
 		},
+		"excluded file next to a folder that differs in case": {
+			new:    scan{scope: excluding("/r/a/big")},
+			before: []item{file("/r/a/big", 50), file("/r/a/x", 1), file("/r/a/Big/y", 1)},
+			after:  []item{file("/r/a/x", 1), file("/r/a/Big/y", 1), skipped("/r/a", index.ExcludedFiles)},
+			want:   []string{"unknown /r/a/* 51>1 [|excluded-files]"}, warning: ExcludesChanged,
+		},
+		"a folder became an excluded file": {
+			new:    scan{scope: excluding("/r/a/data")},
+			before: []item{file("/r/a/data/y", 3), file("/r/a/x", 1)}, after: []item{file("/r/a/x", 2), skipped("/r/a", index.ExcludedFiles)},
+			want: []string{"unknown /r/a/data 3>0 [|excluded]", "unknown /r/a/* 1>2 [|excluded-files]"}, warning: ExcludesChanged,
+		},
+		"excluded folder next to a file that both excluded": {
+			old: scan{scope: excluding("/r/a/big")}, new: scan{scope: excluding("/r/a/big", "/r/a/SUB")},
+			before: []item{file("/r/a/x", 1), dir("/r/a/sub"), skipped("/r/a", index.ExcludedFiles)},
+			after:  []item{file("/r/a/x", 2), skipped("/r/a/sub", index.Excluded), skipped("/r/a", index.ExcludedFiles)},
+			want:   []string{"changed /r/a/* 1>2", "unknown /r/a/sub 0>0 [|excluded]"}, warning: ExcludesChanged,
+		},
+		"same file excluded twice by a second path of its folder": {
+			old: scan{scope: excluding("/other/big")}, new: scan{scope: excluding("/other/big")},
+			before: []item{file("/r/a/x", 1), skipped("/r/a", index.ExcludedFiles)}, after: []item{file("/r/a/x", 4), skipped("/r/a", index.ExcludedFiles)},
+			want: []string{"changed /r/a/* 1>4"},
+		},
+		"left out by both on purpose": {
+			old: scan{scope: excluding("/r/a")}, new: scan{scope: excluding("/r/a")},
+			before: []item{skipped("/r/a", index.Excluded), skipped("/r/m", index.OtherFilesystem), skipped("/r/b", index.Excluded)},
+			after:  []item{skipped("/r/a", index.Excluded), skipped("/r/m", index.OtherFilesystem), skipped("/r/b", index.Placeholder)},
+			want:   []string{"unknown /r/b 0>0 [excluded|placeholder]"},
+		},
+		"another file in an index that doesn't say what it lacks": {
+			old:    scan{source: "gdu", unknown: true},
+			before: []item{file("/r/d/a", 1), file("/r/e/a", 1)}, after: []item{file("/r/d/b", 100), file("/r/e/a", 7)},
+			want: []string{"unknown /r/d/* 1>100 [not-recorded|]", "changed /r/e/* 1>7"}, warning: OldNotRecorded,
+		},
 		"a removed folder without all its files": {
 			old:    scan{scope: excluding("/r/a/big")},
 			before: []item{file("/r/a/x", 1), skipped("/r/a", index.ExcludedFiles)},
