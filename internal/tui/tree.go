@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -296,7 +297,8 @@ func (m *model) seek() tea.Cmd {
 		}
 		n = n.kids[i]
 	}
-	if n.path() != t.goal.path {
+	// The root has the name that the export gave it, such as one with a slash at the end.
+	if filepath.Clean(n.path()) != filepath.Clean(t.goal.path) {
 		t.goal = nil
 		m.notice = "Another program has changed this scan, so the folder can't be shown."
 		return nil

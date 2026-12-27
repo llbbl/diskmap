@@ -266,6 +266,8 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 		from := map[page]string{reportsPage: "reports", historyPage: "comparison"}[m.back]
 		if m.back == reportsPage && m.preview != nil {
 			from = "plan"
+		} else if m.back == reportsPage && m.files != nil {
+			from = "large files"
 		}
 		hints = "esc " + from + "  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  ? help"
 	}
@@ -660,14 +662,21 @@ Browse
 Reports
   ↑ ↓ j k              move, and show the evidence of a row
   enter                show the folder in Browse, or load more. esc leads back
+  f                    show single large old files that the report doesn't list
   p                    show the plan: what could be moved to archive storage
   r                    make the report again
+Large files
+  ↑ ↓ j k              move, and show the evidence of a row
+  enter                show the folder of the file in Browse, or load more. esc leads back
+  d                    go to the next age: another number of days since the last change
+  p, r                 show the plan, or make the list again
+  esc, f               stop the check, or back to the report
 Plan
   ↑ ↓ j k              move, and show the target and evidence of a row
   enter                show the folder in Browse, or show more rows. esc leads back
   s                    save the plan to a file in data_dir
   r                    check the folders again
-  esc                  stop the check, or back to the report
+  esc                  stop the check, or go back
 History
   enter                open the selected scan
   c                    mark a scan, then c on another one compares both. c on the marked one unmarks it

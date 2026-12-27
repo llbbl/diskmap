@@ -519,6 +519,7 @@ func TestReports_FitsAndIsSafe(t *testing.T) {
 	a.press("3")
 	for range 12 {
 		check(`\x1b[3J`, `~/bad\x1b[2J\r\n\u202egpj`)
+		a.send(tea.WindowSizeMsg{Width: 300, Height: 60}) // where down leads to the next row
 		a.press("down")
 	}
 	a.send(tea.WindowSizeMsg{Width: 300, Height: 60})
