@@ -108,7 +108,9 @@ func (s *side) readNames(ctx context.Context, r *index.Reader, seed maphash.Seed
 
 // recorded reports whether the index says what the scan left out. A gdu export lists the folders
 // it couldn't read, but not those it was told to ignore.
-func (s *side) recorded() bool { return s.Missing != nil && s.Scope != nil }
+func recorded(s index.Summary) bool { return s.Missing != nil && s.Scope != nil }
+
+func (s *side) recorded() bool { return recorded(s.Summary) }
 
 // crossed reports whether the scan could enter other filesystems below a root.
 func (s *side) crossed() bool { return s.Scope == nil || !s.Scope.OneFilesystem }
@@ -194,7 +196,7 @@ func compare(ctx context.Context, before, after *side) (*Comparison, error) {
 	if len(c.Roots) == 0 {
 		return nil, ErrNoCommonRoot
 	}
-	c.warn(before, after, mounted, linked)
+	c.warn(mounted, linked)
 	c.arrange(k.rows)
 	return c, ctx.Err()
 }
@@ -324,10 +326,30 @@ func removed(from, to *side, id, parent int64, dir, path string, repeated bool) 
 func (r *Row) swapped() *Row {
 	r.Old, r.New, r.OldMissing, r.NewMissing = r.New, r.Old, r.NewMissing, r.OldMissing
 	r.OldDir, r.NewDir = r.NewDir, r.OldDir
-	if r.State == Removed {
+	switch r.State {
+	case Removed:
 		r.State = Added
+	case Added:
+		r.State = Removed
 	}
 	return r
+}
+
+// Swapped is the same comparison the other way round. It doesn't read the indexes again.
+func (c *Comparison) Swapped() *Comparison {
+	s := &Comparison{Old: c.New, New: c.Old, OldFile: c.NewFile, NewFile: c.OldFile,
+		OnlyOld: c.OnlyNew, OnlyNew: c.OnlyOld, states: map[State]Total{}}
+	for _, r := range c.Roots {
+		s.Roots = append(s.Roots, Root{Path: r.Path, Old: r.New, New: r.Old})
+	}
+	var rows []*Row
+	for _, row := range c.rows[All] {
+		other := *row
+		rows = append(rows, other.swapped())
+	}
+	s.warn(slices.Contains(c.Warnings, OtherDrive), slices.Contains(c.Warnings, HardLinks))
+	s.arrange(rows)
+	return s
 }
 
 // mounts reports whether another drive could have been mounted at a root or above it, or below it
@@ -339,17 +361,18 @@ func mounts(root string, crossed bool) bool {
 	})
 }
 
-func (c *Comparison) warn(before, after *side, mounted, linked bool) {
+func (c *Comparison) warn(mounted, linked bool) {
+	before, after := c.Old, c.New
 	add := func(w Warning, applies bool) {
 		if applies {
 			c.Warnings = append(c.Warnings, w)
 		}
 	}
 	add(Reversed, !before.FinishedAt.IsZero() && !after.FinishedAt.IsZero() && before.FinishedAt.After(after.FinishedAt))
-	add(OldNotRecorded, !before.recorded())
-	add(NewNotRecorded, !after.recorded())
+	add(OldNotRecorded, !recorded(before))
+	add(NewNotRecorded, !recorded(after))
 	if before.Scope != nil && after.Scope != nil {
-		list := func(s *side) []string { return slices.Compact(slices.Sorted(slices.Values(s.Scope.Exclude))) }
+		list := func(s index.Summary) []string { return slices.Compact(slices.Sorted(slices.Values(s.Scope.Exclude))) }
 		add(ExcludesChanged, !slices.Equal(list(before), list(after)))
 		add(FilesystemsChanged, before.Scope.OneFilesystem != after.Scope.OneFilesystem)
 	}

@@ -584,7 +584,7 @@ func TestFind_AsksAgainAfterASwap(t *testing.T) {
 	a.press("3")
 	a.seekRow("old-shop")
 	row := a.report.sections[a.report.at.section].rows[a.report.at.row]
-	find := a.open.find(row.Dir, false)
+	find := a.open.find(row.Dir, row.Path, false)
 	classified(t, path)
 	a.settle(a.openScan(path)) // closes the reader that find is about to ask
 	a.settle(find)

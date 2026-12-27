@@ -53,7 +53,8 @@ type comparedMsg struct {
 // target is a folder to show once the scan it is in is open.
 type target struct {
 	dir     int64
-	open    bool // show what is in it, too
+	path    string // of dir
+	open    bool   // show what is in it, too
 	summary index.Summary
 }
 
@@ -67,7 +68,7 @@ func (s scan) ended() time.Time {
 
 // marked reports whether s is the scan that was marked, and not another one at its path.
 func (m *model) marked(s scan) bool {
-	return m.mark != nil && s.err == nil && s.Path == m.mark.Path && os.SameFile(s.file, m.mark.file)
+	return m.mark != nil && s.err == nil && s.Path == m.mark.Path && index.SameFile(s.file, m.mark.file)
 }
 
 // pick marks the scan at the cursor, or compares it with the marked one.
@@ -105,7 +106,7 @@ func (m *model) compare(before, after diff.Input) tea.Cmd {
 		home = "/" // which leaves paths as they are
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	v := &comparison{cancel: cancel, old: before, new: after, home: home, rows: map[diff.Selection][]diff.Row{}, at: header}
+	v := &comparison{cancel: cancel, old: before, new: after, home: home}
 	m.comparison = v
 	return func() tea.Msg {
 		v.reading.Lock()
@@ -146,11 +147,14 @@ func (m *model) compared(msg comparedMsg) {
 	if v != m.comparison {
 		return
 	}
-	v.result, v.err = msg.result, msg.err
-	if v.err != nil {
-		return
+	if v.err = msg.err; v.err == nil {
+		v.show(msg.result)
 	}
-	v.old.File, v.new.File = v.result.OldFile, v.result.NewFile
+}
+
+func (v *comparison) show(c *diff.Comparison) {
+	v.result, v.rows, v.at, v.skip = c, map[diff.Selection][]diff.Row{}, header, 0
+	v.old.File, v.new.File = c.OldFile, c.NewFile
 	for _, s := range diff.Sections {
 		v.err = cmp.Or(v.err, v.load(s, firstRows))
 	}
@@ -191,7 +195,13 @@ func (m *model) compareKey(key string) tea.Cmd {
 		m.scroll = 0
 		return nil
 	case "x":
-		return m.compare(v.new, v.old)
+		if v.result == nil || v.err != nil {
+			return m.compare(v.new, v.old)
+		}
+		m.forgetTarget()
+		v.old, v.new = v.new, v.old
+		v.show(v.result.Swapped())
+		return nil
 	}
 	if v.result == nil || v.err != nil {
 		m.scrollBy(key)
@@ -228,14 +238,14 @@ func (m *model) compareKey(key string) tea.Cmd {
 // showRow shows the folder of a row in Browse, in the new scan if it is there.
 func (m *model) showRow(row diff.Row) tea.Cmd {
 	v := m.comparison
-	in, to := v.new, &target{row.NewDir, row.FilesOnly, v.result.New}
+	in, to := v.new, &target{row.NewDir, row.Path, row.FilesOnly, v.result.New}
 	if row.NewDir == 0 {
-		in, to = v.old, &target{row.OldDir, row.FilesOnly, v.result.Old}
+		in, to = v.old, &target{row.OldDir, row.Path, row.FilesOnly, v.result.Old}
 	}
-	if m.open == nil || m.open.path != in.Path || !os.SameFile(m.open.reader.File(), in.File) || !to.in(m.open.reader) {
+	if m.open == nil || m.open.path != in.Path || !index.SameFile(m.open.reader.File(), in.File) || !to.in(m.open.reader) {
 		return m.openFile(in, to)
 	}
-	return m.reveal(to.dir, to.open, historyPage)
+	return m.reveal(to.dir, to.path, to.open, historyPage)
 }
 
 // in reports whether r has the scan of the target. The file alone doesn't tell, because a new one

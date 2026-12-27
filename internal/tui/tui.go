@@ -235,7 +235,7 @@ func (m *model) follow() {
 }
 
 // reveal shows a folder of the open scan in Browse. Esc leads from there to the page back.
-func (m *model) reveal(dir int64, inside bool, back page) tea.Cmd {
+func (m *model) reveal(dir int64, path string, inside bool, back page) tea.Cmd {
 	// Another scan that is still being opened must not take the place of this one.
 	if m.target != nil || m.pending != m.open.path {
 		m.opening++
@@ -243,7 +243,7 @@ func (m *model) reveal(dir int64, inside bool, back page) tea.Cmd {
 	}
 	cmd := m.show(browsePage)
 	m.back = back
-	return tea.Batch(cmd, m.open.find(dir, inside))
+	return tea.Batch(cmd, m.open.find(dir, path, inside))
 }
 
 func closeReader(r *index.Reader) tea.Cmd {
@@ -401,7 +401,7 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		if m.page == browsePage {
 			m.back = historyPage
 		}
-		cmds = append(cmds, m.open.find(to.dir, to.open))
+		cmds = append(cmds, m.open.find(to.dir, to.path, to.open))
 	}
 	return tea.Batch(cmds...)
 }

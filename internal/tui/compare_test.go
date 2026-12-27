@@ -418,13 +418,16 @@ func TestRun_WaitsUntilTheComparisonEnds(t *testing.T) {
 
 func TestCompare_ReplacedBeforeDrillDown(t *testing.T) {
 	ways := maps.Clone(replaceBy)
-	ways["another scan in the same file"] = func(t *testing.T, path, other string) {
-		data, err := os.ReadFile(other)
-		if err := errors.Join(err, os.WriteFile(path, data, 0o600)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	ways["another scan in the same file"] = rewrite
 	for name, replace := range ways {
+		t.Run(name+", swapped at once", func(t *testing.T) {
+			a, _, before, _ := setupCompared(t)
+			a.shows("+13 GiB  39 GiB before, 52 GiB now")
+			replace(t, before, walked(t, t.TempDir(), scanEnd+500, map[string]int64{"/r/different/file": 99}))
+			a.press("x")
+			a.shows("-13 GiB  52 GiB before, 39 GiB now", "added    /r/gone")
+			a.hides("/r/different")
+		})
 		t.Run(name, func(t *testing.T) {
 			a, _, before, after := setupCompared(t)
 			other := walked(t, t.TempDir(), scanEnd+5, map[string]int64{"/r/a/x": 1, "/r/b/x": 1, "/r/c/x": 1, "/r/d/x": 1})
@@ -436,11 +439,11 @@ func TestCompare_ReplacedBeforeDrillDown(t *testing.T) {
 				t.Errorf("page %d, open %s", a.page, a.open.path)
 			}
 			a.press("x")
-			if name != "another scan in the same file" {
-				a.shows("Problem: ")
-				a.press("x")
-			}
-			a.press("r")
+			a.shows("-13 GiB  52 GiB before, 39 GiB now", "added    /r/gone")
+			a.seekRow("/r/gone")
+			a.press("enter")
+			a.shows("The scan that was compared is no longer at its path")
+			a.press("x", "r")
 			if strings.HasPrefix(name, "another ") {
 				a.shows("/r/d", "Overall change")
 				a.hides("/r/gone")
@@ -601,4 +604,50 @@ func TestHistory_MarkFitsASmallScreen(t *testing.T) {
 	a.shows(">*")
 	a.press("down")
 	a.shows(" *20")
+}
+
+func TestCompare_MarkedScanOverwritten(t *testing.T) {
+	a, _, before, _ := setupCompare(t)
+	a.press("down", "c", "up")
+	rewrite(t, before, walked(t, t.TempDir(), scanEnd, map[string]int64{"/r/different/file": 99}))
+	a.press("c")
+	a.shows("Problem: ", "deleted or replaced", "Press r to compare what is there now")
+}
+
+// Neither the summary nor the time of the file tells these two apart, but the folder's path does.
+func TestCompare_LookalikeScanLeadsToNoOtherFolder(t *testing.T) {
+	for _, sameTime := range []bool{false, true} {
+		a, dataDir := setup(t)
+		old := walked(t, dataDir, scanEnd, map[string]int64{"/r/original/file": 9})
+		walked(t, dataDir, scanEnd+60, map[string]int64{"/r/new/file": 1})
+		a.settle(a.Init())
+		a.press("4", "g", "c", "down", "c")
+		a.seekRow("/r/original")
+		st, err := os.Stat(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rewrite(t, old, walked(t, t.TempDir(), scanEnd, map[string]int64{"/r/different/file": 9}))
+		want := "The scan that was compared is no longer at its path"
+		if sameTime {
+			want = "Another program has changed this scan"
+			if err := os.Chtimes(old, time.Time{}, st.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.press("enter")
+		a.shows(want)
+		if a.open.sel != nil && a.open.sel.path() == "/r/different" {
+			t.Error("selected another folder")
+		}
+	}
+}
+
+// rewrite puts another index into the same file.
+func rewrite(t *testing.T, path, other string) {
+	t.Helper()
+	data, err := os.ReadFile(other)
+	if err := errors.Join(err, os.WriteFile(path, data, 0o600)); err != nil {
+		t.Fatal(err)
+	}
 }

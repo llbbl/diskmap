@@ -407,3 +407,28 @@ func TestOpenFile_OnlyTheSameFile(t *testing.T) {
 		t.Errorf("deleted: %v", err)
 	}
 }
+
+// The file keeps its number if something writes to it, but it isn't the same index any more.
+func TestOpenFile_OverwrittenInPlace(t *testing.T) {
+	path := buildPath(t, t.TempDir(), []Dir{{ID: 1, Name: "/r"}}, nil)
+	other, err := os.ReadFile(buildPath(t, t.TempDir(), []Dir{{ID: 1, Name: "/other"}}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := openIndex(t, path)
+	if err := os.WriteFile(path, other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, time.Time{}, r.File().ModTime().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFile(path, r.File()); !errors.Is(err, ErrReplaced) || !r.Replaced() {
+		t.Errorf("err = %v, replaced = %v", err, r.Replaced())
+	}
+	if err := r.Classify(t.Context(), Classification{}, nil, nil); !errors.Is(err, ErrReplaced) {
+		t.Errorf("classified it: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !slices.Equal(got, other) {
+		t.Errorf("the other index changed, err = %v", err)
+	}
+}

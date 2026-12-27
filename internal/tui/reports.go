@@ -222,7 +222,7 @@ func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 	s := v.sections[v.at.section]
 	if v.at.row < len(s.rows) {
 		row := s.rows[v.at.row]
-		return true, m.reveal(row.Dir, row.FilesOnly, reportsPage)
+		return true, m.reveal(row.Dir, row.Path, row.FilesOnly, reportsPage)
 	}
 	if s.loading {
 		return true, nil
