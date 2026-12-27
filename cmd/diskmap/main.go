@@ -10,16 +10,20 @@ import (
 	"os"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/rusttargets"
+	"github.com/llbbl/diskmap/internal/tui"
 )
 
 const (
 	usageDoctor      = "diskmap doctor"
 	usageImport      = "diskmap import <gdu.json>"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
+	usageTUI         = "diskmap tui"
 )
 
 func main() {
@@ -27,13 +31,14 @@ func main() {
 		"doctor":       checkSetup,
 		"import":       func(args []string) error { return importGDU(args, os.Stdout) },
 		"rust-targets": rustTargets,
+		"tui":          openViewer,
 	}
 	var run func([]string) error
 	if len(os.Args) > 1 {
 		run = commands[os.Args[1]]
 	}
 	if run == nil {
-		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n", usageDoctor, usageImport, usageRustTargets)
+		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n", usageDoctor, usageImport, usageRustTargets, usageTUI)
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {
@@ -104,4 +109,18 @@ func rustTargets(args []string) error {
 		return err
 	}
 	return rusttargets.Run(cfg, flags.Args(), *apply, os.Stdout)
+}
+
+func openViewer(args []string) error {
+	flags := newFlags("tui", usageTUI)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: " + usageTUI)
+	}
+	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) || os.Getenv("TERM") == "" || os.Getenv("TERM") == "dumb" {
+		return errors.New("the viewer needs an interactive terminal. Without one, use \"" + usageDoctor + "\" or \"" + usageImport + "\"")
+	}
+	return tui.Run(os.Stdout)
 }
