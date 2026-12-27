@@ -1,11 +1,17 @@
 package classify
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/walk"
 )
 
 func TestRun_RepositoryInABuildFolder(t *testing.T) {
@@ -160,5 +166,97 @@ func TestTags_UserFilesCoverOnlyTheirFolder(t *testing.T) {
 		if got := (own{page[0].Path, page[0].Allocated, page[0].Mtime}); got != want {
 			t.Errorf("page %d = %v, want %v", i, got, want)
 		}
+	}
+}
+
+func TestRun_AMissingListingCouldHideTheRepository(t *testing.T) {
+	entries := func(more ...string) []string {
+		return append(more, "/r/pkg/go.mod@200", "/r/pkg/node_modules/x@1", "/s/go.mod@200")
+	}
+	tags := []string{"/r/pkg/node_modules: build node_modules of /r/pkg"}
+	check(t, map[string]testCase{
+		"complete": {entries: entries(), projects: []string{"/r/pkg: go, 200 days", "/s: go, 200 days"}, tags: tags},
+		"right above": {entries: entries("/r/!unreadable"),
+			projects: []string{"/r/pkg: go, unknown incomplete", "/s: go, 200 days"}, tags: tags},
+		"further above": {entries: []string{"/r/!unreadable", "/r/x/y/go.mod@200"}, projects: []string{"/r/x/y: go, unknown incomplete"}},
+		"next to it":    {entries: entries("/r/other/!unreadable"), projects: []string{"/r/pkg: go, 200 days", "/s: go, 200 days"}, tags: tags},
+		"a repository of its own": {entries: entries("/r/!unreadable", "/r/pkg/.git/"),
+			projects: []string{"/r/pkg: git, 200 days", "/s: go, 200 days"}, tags: tags},
+		"a submodule": {entries: entries("/r/!unreadable", "/r/pkg/.git@200"),
+			projects: []string{"/r/pkg: git, unknown incomplete", "/s: go, 200 days"}, tags: tags},
+		"home is no repository": {entries: []string{home + "/!unreadable", home + "/a/go.mod@200"},
+			projects: []string{home + "/a: go, 200 days"}},
+		"only named files are missing": {entries: entries("/r/!excluded-files"),
+			projects: []string{"/r/pkg: go, 200 days", "/s: go, 200 days"}, tags: tags},
+	})
+}
+
+// The walker, unlike the entries of check, decides here what the index says about a file it left out.
+func TestRun_ExcludedFile(t *testing.T) {
+	stale, unknown := []string{"/proj: node, 200 days", "/sib: go, 200 days"}, []string{"/proj: node, unknown incomplete", "/sib: go, 200 days"}
+	for name, tc := range map[string]struct {
+		files    []string
+		exclude  string
+		projects []string
+		tag      string // another one than that of node_modules
+	}{
+		"none":                  {projects: []string{"/proj: node, 1 days", "/sib: go, 200 days"}},
+		"the only recent file":  {exclude: "/proj/working.txt", projects: unknown},
+		"further down":          {files: []string{"/proj/a/b/x@1"}, exclude: "/proj/a/b/x", projects: []string{"/proj: node, unknown incomplete", "/sib: go, 200 days"}},
+		"in build output":       {exclude: "/proj/node_modules/pkg/x", projects: []string{"/proj: node, 1 days", "/sib: go, 200 days"}},
+		"in common build names": {files: []string{"/proj/working.txt@200", "/proj/dist/x@1", "/proj/dist/y@1"}, exclude: "/proj/dist/y", projects: stale, tag: "/proj/dist: build dist of /proj (incomplete)"},
+		"outside of projects":   {files: []string{"/proj/working.txt@200", "/note@1"}, exclude: "/note", projects: stale},
+		"a .git file":           {files: []string{"/w/.git@1", "/w/p/go.mod@200"}, exclude: "/w/.git", projects: []string{"/proj: node, 1 days", "/sib: go, 200 days", "/w/p: go, unknown incomplete"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range append([]string{"/proj/package.json@200", "/proj/node_modules/pkg/x@1", "/proj/working.txt@1", "/sib/go.mod@200"}, tc.files...) {
+				path, age, _ := strings.Cut(f, "@")
+				days, err := strconv.Atoi(age)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path = filepath.Join(root, path)
+				at := time.Now().AddDate(0, 0, -days).Add(-time.Hour)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, nil, 0o600), os.Chtimes(path, at, at)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := walk.Request{Roots: []string{root}, DataDir: t.TempDir()}
+			if tc.exclude != "" {
+				req.Exclude = []string{root + tc.exclude}
+			}
+			built, err := walk.Scan(t.Context(), req, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Run(t.Context(), Request{Path: built.Path, Home: root, Rules: rules, Now: time.Now()}, nil); err != nil {
+				t.Fatal(err)
+			}
+			r := open(t, built.Path)
+			found, err := r.Projects(t.Context(), 0, index.MaxPage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var projects []string
+			for _, p := range found {
+				activity := "unknown " + string(p.Unknown)
+				if p.Unknown == "" {
+					activity = strconv.Itoa(int(time.Since(p.LastActivity)/(day*time.Second))) + " days"
+				}
+				projects = append(projects, strings.TrimPrefix(p.Path, root)+": "+p.Kind+", "+activity)
+			}
+			slices.Sort(projects)
+			if !slices.Equal(projects, tc.projects) {
+				t.Errorf("projects = %q\nwant %q", projects, tc.projects)
+			}
+			_, tags := stored(t, built.Path)
+			if tc.tag != "" && !slices.Contains(tags, root+strings.ReplaceAll(tc.tag, " of /", " of "+root+"/")) {
+				t.Errorf("tags = %q, want %q", tags, tc.tag)
+			}
+		})
 	}
 }

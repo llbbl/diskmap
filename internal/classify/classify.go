@@ -123,7 +123,8 @@ const (
 	hasCacheTag
 	hasVenvConfig
 	hasFiles
-	missing // some or all of its contents
+	missing  // some or all of its contents
+	unlisted // the same, and a .git could be one of them
 
 	// Derived.
 	tagged // matched a rule
@@ -131,8 +132,10 @@ const (
 	whole  // the scan started at the home folder or above it
 	project
 	gitBelow
+	gitGap  // a .git here or below could be missing
 	gap     // contents are missing here or below
 	unseen  // the same, but only where a file could show activity
+	veiled  // a repository here or above could be missing
 	mixed   // something below isn't user data
 	covered // by a user data tag here or above
 )
@@ -187,11 +190,14 @@ func (c *classifier) read(ctx context.Context, r *index.Reader, total int64, pro
 	}); err != nil {
 		return err
 	}
-	if err := r.EachMissing(ctx, func(dir int64) error {
+	if err := r.EachMissing(ctx, func(dir int64, hidesGit bool) error {
 		if !c.known(dir) {
 			return fmt.Errorf("folder %d has missing contents, but isn't in the index", dir)
 		}
 		c.nodes[dir].flags |= missing
+		if hidesGit {
+			c.nodes[dir].flags |= unlisted
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -342,10 +348,13 @@ func (c *classifier) classify() ([]index.Project, []index.Tag) {
 		if n.has(missing) {
 			n.flags |= gap
 		}
+		if n.has(unlisted) {
+			n.flags |= gitGap
+		}
 		if n.has(hasGit) {
 			n.flags |= gitBelow
 		}
-		c.nodes[n.parent].flags |= n.flags & (gap | gitBelow)
+		c.nodes[n.parent].flags |= n.flags & (gap | gitGap | gitBelow)
 	}
 	for id := 1; id < len(c.nodes); id++ {
 		c.match(int64(id))
@@ -376,7 +385,7 @@ func (c *classifier) match(id int64) {
 		ok := r.evidence == 0 || n.has(r.evidence)
 		if r.beside {
 			// These names are common, so a repository below, or contents that could hide one, rule it out.
-			ok = p.has(r.evidence) && !p.has(aboveHome) && !n.has(gitBelow|gap)
+			ok = p.has(r.evidence) && !p.has(aboveHome) && !n.has(gitBelow|gitGap)
 		}
 		if ok {
 			n.flags |= tagged
@@ -384,7 +393,7 @@ func (c *classifier) match(id int64) {
 		}
 	}
 	n.repo = p.repo
-	n.flags |= p.flags & whole
+	n.flags |= p.flags & (whole | veiled)
 	if n.parent == 0 && n.has(aboveHome) {
 		n.flags |= whole
 	}
@@ -392,6 +401,9 @@ func (c *classifier) match(id int64) {
 	// it. In ~/Library and folders with programs is code that isn't the user's.
 	if n.has(aboveHome | library | programs | inGit) {
 		return
+	}
+	if n.has(unlisted) {
+		n.flags |= veiled
 	}
 	if n.has(hasGit) && (!n.has(gitFile) || p.repo == 0) {
 		n.repo = id
@@ -461,12 +473,13 @@ func (c *classifier) project(id int64) index.Project {
 			break
 		}
 	}
+	owned := n.repo != 0 && !n.has(gitFile) // no repository above can claim it
 	switch {
 	case !c.recorded || !c.ended:
 		p.Unknown = index.NotRecorded
-	case n.has(unseen):
+	case n.has(unseen), n.has(veiled) && !owned:
 		p.Unknown = index.Incomplete
-	case !n.has(whole) && (n.repo == 0 || n.has(gitFile)):
+	case !n.has(whole) && !owned:
 		p.Unknown = index.Enclosed
 	case n.newest == 0:
 		p.Unknown = index.Undated

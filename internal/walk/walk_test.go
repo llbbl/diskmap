@@ -271,7 +271,7 @@ func TestScan_Exclusions(t *testing.T) {
 		"root through a link":    {link, root + "/a/b", b},
 		"untidy path":            {root, root + "/real/../a//b/", b},
 		"a link to a folder":     {root, root + "/alias", without([]string{"real/", "real/f"}, "real/ excluded")},
-		"a file":                 {root, root + "/a/file", without([]string{"a/file"})},
+		"a file":                 {root, root + "/a/file", without([]string{"a/", "a/file"}, "a/ excluded-files")},
 		"missing":                {root, root + "/a/none/deeper", all},
 		"a name below a file":    {root, root + "/a/file/x", all},
 		"other folder, same end": {root, "/a/b", all},
@@ -728,7 +728,7 @@ func TestScan_ExcludesAFileByAnyNameTheFilesystemAccepts(t *testing.T) {
 		t.Run(spelled, func(t *testing.T) {
 			root := tree(t, "Private/KeepOut.txt", "Private/other")
 			must(t, os.Link(root+"/Private/KeepOut.txt", root+"/Private/linked"))
-			want := []string{"Private/", "Private/linked", "Private/other"}
+			want := []string{"Private/ excluded-files", "Private/linked", "Private/other"}
 			var st unix.Stat_t
 			if lstat(filepath.Join(root, spelled), &st) != nil { // case-sensitive: this is another file
 				want = []string{"Private/", "Private/KeepOut.txt", "Private/linked", "Private/other"}
@@ -749,7 +749,7 @@ func TestScan_ExcludeKeepsAFileThatDiffersOnlyInCase(t *testing.T) {
 		t.Skip("this filesystem is case-insensitive")
 	}
 	res := scan(t, Request{Roots: []string{root}, Exclude: []string{root + "/a/file"}})
-	if got := paths(t, res, root); !slices.Equal(got, []string{"a/", "a/FILE"}) {
+	if got := paths(t, res, root); !slices.Equal(got, []string{"a/ excluded-files", "a/FILE"}) {
 		t.Errorf("index has %q", got)
 	}
 }
@@ -786,9 +786,9 @@ func TestScan_ExcludesAFileByAnotherUnicodeSpelling(t *testing.T) {
 			return s, err
 		})
 		must(t, err)
-		want := []string{listed + "/", listed + "/" + listed, listed + "/other"}
+		want := []string{listed + "/ excluded-files", listed + "/" + listed, listed + "/other"}
 		if name == typed {
-			want = []string{listed + "/", listed + "/other"}
+			want = []string{listed + "/ excluded-files", listed + "/other"}
 		}
 		if got := paths(t, res, root); !slices.Equal(got, want) {
 			t.Errorf("without %q, index has %+q, want %+q", name, got, want)

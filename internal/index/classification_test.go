@@ -137,3 +137,54 @@ func TestClassify_KeepsTheGroup(t *testing.T) {
 		t.Errorf("group = %d, want %d", got, groups[i])
 	}
 }
+
+// onCheck calls do the first time someone asks whether the context is done.
+type onCheck struct {
+	context.Context
+	do func()
+}
+
+func (c *onCheck) Err() error {
+	if do := c.do; do != nil {
+		c.do = nil
+		do()
+	}
+	return c.Context.Err()
+}
+
+func TestClassify_NeverCopiesAnotherIndex(t *testing.T) {
+	for name, temporary := range map[string]bool{"for a moment": true, "for good": false} {
+		t.Run(name, func(t *testing.T) {
+			dir, otherDir := t.TempDir(), t.TempDir()
+			path := buildPath(t, dir, []Dir{{1, 0, "/original", 1}, {2, 1, "a", 1}}, nil)
+			other := buildPath(t, otherDir, []Dir{{1, 0, "/substitute", 1}, {2, 1, "b", 1}}, nil)
+			data, otherData, link := content(t, path), content(t, other), content(t, filepath.Join(dir, current))
+			r, aside := openIndex(t, path), path+".aside"
+			rename := func(from, to string) {
+				if err := os.Rename(from, to); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rename(path, aside)
+			rename(other, path)
+			restore := func() { rename(path, other); rename(aside, path) }
+			ctx := &onCheck{Context: t.Context()}
+			if temporary {
+				ctx.do = restore // the source of the copy is open by then
+			}
+			err := r.Classify(ctx, Classification{}, []Project{{Dir: 2, Kind: "go"}}, nil)
+			if !errors.Is(err, errReplaced) {
+				t.Errorf("err = %v", err)
+			}
+			if _, err := os.Lstat(aside); err == nil {
+				restore()
+			}
+			if content(t, path) != data || content(t, other) != otherData || content(t, filepath.Join(dir, current)) != link {
+				t.Error("an index or the link to it changed")
+			}
+			if got := names(t, dir); len(got) != 2 {
+				t.Errorf("data_dir has %q", got)
+			}
+		})
+	}
+}

@@ -115,8 +115,9 @@ after them, and again after you change `[rules]` in the config. For now it only 
   Commits and checkouts in the repo count too. A commit made in a linked worktree elsewhere isn't seen, although changed
   files are. The age is measured at the end of the scan.
 - Activity is unknown, not old, if part of the project is missing from the index, no file has a usable time, or the
-  index doesn't say what is missing or when the scan ended. It is also unknown for a project without a git repo, if the
-  scan started below your home folder or on another drive: a repo above the scanned folder could own it.
+  index doesn't say what is missing or when the scan ended. One file in `scan.exclude` is enough. It is also unknown for a
+  project without a git repo, if a repo above it could own it that the index can't show: because the scan started below
+  your home folder or on another drive, or because a folder above the project could only be read in part.
 - `dist`, `build` and `.next` count as build output only beside a `package.json` outside the home folder itself. They
   don't if a git repo is below them, or if some of their contents are missing and could be one.
 - Nothing in `~/Library`, in a dot-folder such as `~/.vscode`, in an `.app` or in `/Applications`, `~/Applications`,

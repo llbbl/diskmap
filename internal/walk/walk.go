@@ -196,7 +196,7 @@ func (k *walker) read(d folder) (subs []folder) {
 		k.lost(d, err, false)
 		return nil
 	}
-	found := false
+	found, omitted := false, false
 	var firstErr error
 	for more := true; more; {
 		names, err := dir.Readdirnames(batch)
@@ -235,7 +235,11 @@ func (k *walker) read(d folder) (subs []folder) {
 				}
 				continue
 			}
-			if excluded || d.id == k.dataDir && k.w.Owns(name) {
+			if excluded {
+				omitted = true
+				continue
+			}
+			if d.id == k.dataDir && k.w.Owns(name) {
 				continue
 			}
 			size := st.Blocks * 512
@@ -250,6 +254,8 @@ func (k *walker) read(d folder) (subs []folder) {
 	}
 	if firstErr != nil {
 		k.lost(d, firstErr, found)
+	} else if omitted {
+		k.send(k.w.AddSkip(d.num, index.ExcludedFiles))
 	}
 	return subs
 }

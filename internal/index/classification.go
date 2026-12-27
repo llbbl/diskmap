@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -231,19 +232,24 @@ func (r *Reader) EachFile(ctx context.Context, names []string, anyCase bool, fn 
 		collate, strings.Repeat(", ?", len(names)-1)), args...)
 }
 
-// EachMissing calls fn for every folder whose contents are missing or incomplete. Without
-// Summary.Missing there are none, which says nothing.
-func (r *Reader) EachMissing(ctx context.Context, fn func(dir int64) error) error {
+// EachMissing calls fn for every folder whose contents are missing or incomplete. hidesGit
+// means that one of them could be a .git. Without Summary.Missing there are none, which says
+// nothing.
+func (r *Reader) EachMissing(ctx context.Context, fn func(dir int64, hidesGit bool) error) error {
 	if r.summary.Missing == nil {
 		return nil
 	}
+	gitExcluded := r.summary.Scope != nil && slices.ContainsFunc(r.summary.Scope.Exclude, func(path string) bool {
+		return strings.EqualFold(filepath.Base(path), ".git")
+	})
 	var dir int64
+	var reason Reason
 	return r.each(ctx, func(rows *sql.Rows) error {
-		if err := rows.Scan(&dir); err != nil {
+		if err := rows.Scan(&dir, &reason); err != nil {
 			return err
 		}
-		return fn(dir)
-	}, "SELECT dir_id FROM skipped")
+		return fn(dir, reason != ExcludedFiles || gitExcluded)
+	}, "SELECT dir_id, reason FROM skipped")
 }
 
 // Classify stores a classification in the index and replaces an earlier one. It changes a copy
@@ -277,6 +283,12 @@ func (r *Reader) copyTo(ctx context.Context, path string) (err error) {
 		return err
 	}
 	defer func() { _ = from.Close() }()
+	// Another file can be at the path for a moment, and replace only sees what is there later.
+	if st, err := from.Stat(); err != nil {
+		return err
+	} else if !os.SameFile(st, r.file) {
+		return errReplaced
+	}
 	to, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
