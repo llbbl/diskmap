@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -196,5 +197,30 @@ func TestImport_HardLinksOnAnotherDevice(t *testing.T) {
 	var got int64
 	if err := db.QueryRow("SELECT allocated FROM dir_totals WHERE dir_id = 1").Scan(&got); err != nil || got != 1536 {
 		t.Errorf("allocated = %d, %v, want 1536", got, err)
+	}
+}
+
+func TestImport_PrintsTheSameText(t *testing.T) {
+	const clean = `[1,2,{"timestamp":1},[{"name":"/r"},{"name":"f","asize":1,"dsize":1610612736}]]`
+	for name, tc := range map[string]struct{ body, want string }{
+		"all readable":      {clean, "Indexed 1 files in 1 folders, 1.5 GiB allocated, in TIME\nINDEX\n"},
+		"unreadable folder": {export, "Indexed 8 files in 4 folders, 0.0 GiB allocated, in TIME\nINDEX\ngdu could not read 1 folders, so their contents are missing.\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := t.TempDir()
+			var out strings.Builder
+			if err := importGDU([]string{setup(t, data, tc.body)}, &out); err != nil {
+				t.Fatal(err)
+			}
+			to, err := os.Readlink(filepath.Join(data, "current.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Replace(out.String(), filepath.Join(data, to), "INDEX", 1)
+			got = regexp.MustCompile(`in [0-9.]+m?s\n`).ReplaceAllString(got, "in TIME\n")
+			if got != tc.want {
+				t.Errorf("output = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
