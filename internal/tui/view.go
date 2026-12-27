@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -73,8 +75,8 @@ func (m *model) layout() layout {
 		l.body, l.focus, hints = m.history()
 	case m.page == doctorPage:
 		l.body, hints = m.doctor(), "? help  r check again  ↑↓ scroll  tab next page  q quit"
-	case m.page == importPage:
-		l.body, hints = m.importBody()
+	case m.page == newPage:
+		l.body, hints = m.newBody()
 	default:
 		l.body, hints = m.home()
 	}
@@ -96,7 +98,7 @@ func (m *model) layout() layout {
 	return l
 }
 
-var pageNames = [pages]string{"Home", "Browse", "History", "Doctor", "Import"}
+var pageNames = [pages]string{"Home", "Browse", "History", "Doctor", "New scan"}
 
 func (m *model) tabs() string {
 	names := make([]string, pages)
@@ -131,19 +133,19 @@ func (m *model) age(path string) string {
 	return " (older scan)"
 }
 
-// status reports the import on every page.
+// status reports the job on every page.
 func (m *model) status() string {
 	j := m.job
 	switch {
-	case j == nil || m.page == importPage && !m.help && !m.asking && !m.leaving:
+	case j == nil || m.page == newPage && !m.help && !m.asking && !m.leaving:
 		return ""
 	case j.finished && j.err == nil:
-		return "Import finished. 5 shows the result."
+		return j.title() + " finished. 5 shows the result."
 	case j.finished:
-		return "Import ended without a new scan. 5 shows why."
+		return j.title() + " ended without a new index. 5 shows why."
 	}
 	p := j.progress
-	return fmt.Sprintf("Import %s: %s, %s. 5 shows details.", j.phase(), count(p.Files, "file"), p.Elapsed.Round(time.Second))
+	return fmt.Sprintf("%s %s: %s, %s. 5 shows details.", j.title(), j.phase(), count(p.Files, "file"), p.Elapsed.Round(time.Second))
 }
 
 func (j *job) phase() string {
@@ -172,22 +174,13 @@ func (m *model) home() ([]string, string) {
 		if at := scanTime(s); !at.IsZero() {
 			date += " (" + humanize.RelTime(at, m.now(), "ago", "from now") + ")"
 		}
-		missing := "not recorded in this index"
-		if s.Missing != nil {
-			by := "the scan"
-			if s.Source == "gdu" {
-				by = "gdu"
-			}
-			missing = "contents of " + count(s.Missing[index.Unreadable], "folder") + " that " + by + " could not read"
-		}
 		lines = append(lines, bold.Render("Selected scan"+m.age(t.path)),
 			field("Date", date),
 			field("Source", clean(s.Source)),
 			field("Roots", clean(strings.Join(s.Roots, ", "))),
 			field("Allocated", size(s.Allocated)),
-			field("Contents", count(s.Files, "file")+" in "+count(s.Dirs, "folder")),
-			field("Missing", missing),
-			field("Index", clean(t.path)))
+			field("Contents", count(s.Files, "file")+" in "+count(s.Dirs, "folder")))
+		lines = append(append(lines, coverage(s)...), field("Index", clean(t.path)))
 		if latest != nil && latest.Path != t.path && latest.err == nil {
 			lines = append(lines, "", "The latest scan is from "+when(latest.summary)+". Press o to open it.")
 			hints = "? help  o open latest  r refresh  tab next page  q quit"
@@ -200,7 +193,7 @@ func (m *model) home() ([]string, string) {
 	case m.listErr != nil:
 	case len(m.scans) == 0:
 		lines = append(lines, "No scans yet.", "",
-			"Press 5 to import a gdu export.", "Press 4 to check the setup first.")
+			"Press 5 to scan the disk or import a gdu export.", "Press 4 to check the setup first.")
 	case latest == nil:
 		lines = append(lines, "current.db is missing or doesn't lead to a finished scan.", "Press 3 to choose one of the others.")
 	case latest.err != nil:
@@ -212,10 +205,51 @@ func (m *model) home() ([]string, string) {
 	return m.wrap(lines...), hints
 }
 
+// coverage says what a scan left out. What an index doesn't record is unknown, not nothing.
+func coverage(s index.Summary) []string {
+	const unknown = "not recorded in this index"
+	lines := []string{field("Filesystems", unknown), field("Excluded", unknown)}
+	if s.Scope != nil {
+		lines = scope(s.Scope.Exclude, s.Scope.OneFilesystem)
+	}
+	switch {
+	case s.Missing == nil:
+		return append(lines, field("Missing", unknown))
+	case s.Source == "gdu":
+		return append(lines, field("Missing", "contents of "+count(s.Missing[index.Unreadable], "folder")+" that gdu could not read"))
+	}
+	var missing []string
+	for _, r := range slices.Sorted(maps.Keys(s.Missing)) {
+		missing = append(missing, "contents of "+count(s.Missing[r], "folder")+" "+missingText(r))
+	}
+	return append(lines, list("Missing", missing, "nothing, every folder was read")...)
+}
+
+// scope describes the limits of a scan.
+func scope(exclude []string, oneFilesystem bool) []string {
+	mounts := "stays on the filesystem of each root"
+	if !oneFilesystem {
+		mounts = "also enters other filesystems mounted below a root"
+	}
+	return append([]string{field("Filesystems", mounts)}, list("Excluded", exclude, "nothing")...)
+}
+
+// list is a field with one value per line.
+func list(name string, values []string, none string) (lines []string) {
+	for _, v := range values {
+		lines = append(lines, field(name, clean(v)))
+		name = ""
+	}
+	if lines == nil {
+		return []string{field(name, none)}
+	}
+	return lines
+}
+
 func (m *model) browse() (lines []string, focus int, hints string) {
 	t := m.open
 	if t == nil {
-		return m.wrap("No scan is open.", "Press 3 to choose one, or 5 to import one."), -1, "? help  tab next page  q quit"
+		return m.wrap("No scan is open.", "Press 3 to choose one, or 5 to make one."), -1, "? help  tab next page  q quit"
 	}
 	if t.inspect {
 		return m.inspect(t.sel), -1, "? help  esc back  ↑↓ scroll  q quit"
@@ -290,8 +324,10 @@ func noteText(n *node, s index.Summary) string {
 		return humanize.Comma(int64(len(n.kids))) + " shown. Enter loads more."
 	case n.all && n.parent == nil:
 		return "This scan has no folders."
-	case n.all && s.Scope != nil:
+	case n.all && s.Scope != nil && len(s.Scope.Exclude) == 0:
 		return "This folder is empty."
+	case n.all && s.Scope != nil:
+		return "Nothing recorded here: empty, or holds only excluded files"
 	case n.all && s.Missing != nil:
 		return "Nothing recorded here: empty, or left out by gdu"
 	case n.all:
@@ -300,6 +336,7 @@ func noteText(n *node, s index.Summary) string {
 	return "Not loaded. Enter loads it."
 }
 
+// missingText completes both "contents of 2 folders ..." and "name/ (...)".
 func missingText(r index.Reason) string {
 	switch r {
 	case index.Unreadable:
@@ -311,11 +348,11 @@ func missingText(r index.Reason) string {
 	case index.OtherFilesystem:
 		return "on another filesystem"
 	case index.Virtual:
-		return "virtual filesystem"
+		return "on a virtual filesystem"
 	case index.Placeholder:
 		return "only in the cloud"
 	case index.Duplicate:
-		return "indexed under its other path"
+		return "indexed under another path"
 	}
 	return clean(string(r))
 }
@@ -349,7 +386,7 @@ func (m *model) history() (lines []string, focus int, hints string) {
 	case m.loading && len(m.scans) == 0:
 		return []string{"Loading…"}, -1, hints
 	case len(m.scans) == 0:
-		return m.wrap("No scans yet.", "Press 5 to import a gdu export."), -1, hints
+		return m.wrap("No scans yet.", "Press 5 to scan the disk or import a gdu export."), -1, hints
 	}
 	for i, s := range m.scans {
 		var tags string
@@ -403,12 +440,13 @@ func (m *model) doctor() []string {
 	return m.wrap(lines...)
 }
 
-func (m *model) importBody() (lines []string, hints string) {
-	switch j, f := m.job, m.form; {
+func (m *model) newBody() (lines []string, hints string) {
+	j, f := m.job, m.form
+	switch {
 	case j != nil && j.finished:
-		hints = "? help  n another import  tab next page  q quit"
+		hints = "? help  n new scan or import  tab next page  q quit"
 		if j.err == nil {
-			hints = "? help  o open it  n another import  tab next page  q quit"
+			hints = "? help  o open it  n new scan or import  tab next page  q quit"
 		}
 		return m.wrap(j.outcome()...), hints
 	case j != nil:
@@ -418,72 +456,106 @@ func (m *model) importBody() (lines []string, hints string) {
 		}
 		return m.wrap(j.details()...), hints
 	case f.plan != nil:
-		return m.wrap(bold.Render("Import this export?"), "",
-			field("Export", clean(f.plan.Path)),
-			field("Size", size(f.plan.size)),
-			field("Modified", f.plan.modified.Format("2006-01-02 15:04")),
-			field("Into", clean(f.plan.DataDir)), "",
-			"This adds a new index there and makes it the latest. Earlier ones are kept."), "y start  esc change the path  ? help"
-	default:
+		title, back := "Import this export?", "change the path"
+		if f.plan.scan != nil {
+			title, back = "Scan these folders?", "back"
+		}
+		lines = append([]string{bold.Render(title), ""}, f.plan.about()...)
+		return m.wrap(append(lines, "",
+			"This adds a new index there and makes it the latest. Earlier ones are kept.")...), "y start  esc " + back + "  ↑↓ scroll  ? help"
+	case f.importing:
 		lines = []string{"Path of a gdu export, made with: gdu -n -x -o scan.json <folder>", "", accent.Render("> " + clean(f.path) + "_")}
-		if f.checking {
-			lines = append(lines, "", "Checking…")
+		hints = "enter check  ctrl+u clear  esc back  tab next page  ctrl+c quit"
+	default:
+		lines = []string{"s    scan the folders set in the config", "i    import a gdu export", "",
+			"Both show what will happen and ask before they start."}
+		hints = "? help  s scan  i import  tab next page  q quit"
+	}
+	if f.checking {
+		lines = append(lines, "", "Checking…")
+	}
+	if f.err != nil {
+		lines = append(lines, "", bad.Render("Problem: ")+errText(f.err))
+		if !f.importing {
+			lines = append(lines, "Nothing was scanned. Press s to check again, or 4 for Doctor.")
 		}
-		if f.err != nil {
-			lines = append(lines, "", bad.Render("Problem: ")+errText(f.err))
-		}
-		return m.wrap(lines...), "enter check  ctrl+u clear  esc home  tab next page  ctrl+c quit"
+	}
+	return m.wrap(lines...), hints
+}
+
+// about lists what a job works on, before and while it runs.
+func (p *plan) about() []string {
+	if p.scan != nil {
+		lines := append(list("Folders", p.scan.Roots, ""), scope(p.scan.Exclude, p.scan.OneFilesystem)...)
+		return append(lines, field("Into", clean(p.scan.DataDir)))
+	}
+	return []string{
+		field("Export", clean(p.export.Path)),
+		field("Size", size(p.size)),
+		field("Modified", p.modified.Format("2006-01-02 15:04")),
+		field("Into", clean(p.export.DataDir)),
 	}
 }
 
 func (j *job) details() []string {
 	p := j.progress
 	state := "Reading the export."
+	if j.scan != nil {
+		state = "Scanning. How much is left is unknown."
+	}
 	switch {
 	case j.finalizing() && j.stopping:
-		state = "The request to stop came too late. The import is finishing and will complete."
+		state = "The request to stop came too late. The " + j.noun() + " is finishing and will complete."
 	case j.finalizing():
 		state = "Finishing: folder totals, SQLite indexes, then publishing. This part can't be stopped."
+	case j.stopping && j.scan != nil:
+		state = "Stopping safely… A drive that doesn't respond or a question from the system can delay this."
 	case j.stopping:
 		state = "Stopping safely…"
 	case p.Phase == "":
 		state = "Starting…"
 	}
-	read := size(p.InputBytes)
-	if p.InputSize > 0 {
-		read += fmt.Sprintf(" of %s (%d%%)", size(p.InputSize), p.InputBytes*100/p.InputSize)
+	lines := []string{bold.Render(state), "", field("Elapsed", p.Elapsed.Round(time.Second).String())}
+	if j.scan == nil {
+		read := size(p.InputBytes)
+		if p.InputSize > 0 {
+			read += fmt.Sprintf(" of %s (%d%%)", size(p.InputSize), p.InputBytes*100/p.InputSize)
+		}
+		lines = append(lines, field("Export read", read))
 	}
-	return []string{bold.Render(state), "",
-		field("Export", clean(j.Path)),
-		field("Into", clean(j.DataDir)),
-		field("Elapsed", p.Elapsed.Round(time.Second).String()),
-		field("Export read", read),
+	missing := "contents of " + count(p.Warnings, "folder") + " that gdu could not read"
+	if j.scan != nil {
+		missing = "contents of " + count(p.Warnings, "folder") + " " + missingText(index.Unreadable)
+	}
+	lines = append(lines,
 		field("Found", count(p.Files, "file")+" in "+count(p.Dirs, "folder")),
 		field("Allocated", size(p.Allocated)+", counting every hard link"),
-		field("Missing", "contents of "+count(p.Warnings, "folder")+" that gdu could not read"),
-	}
+		field("Missing", missing), "")
+	return append(lines, j.about()...)
 }
 
 func (m *model) askingBody() ([]string, string) {
+	noun := m.job.noun()
 	if m.job.finalizing() {
-		return m.wrap(bold.Render("The import is finishing and can't be stopped now."), "",
+		return m.wrap(bold.Render("The "+noun+" is finishing and can't be stopped now."), "",
 			"x    quit as soon as it is done", "esc  stay in diskmap"), "x quit when done  esc stay"
 	}
-	return m.wrap(bold.Render("An import is running."), "",
+	return m.wrap(bold.Render("The "+noun+" is still running."), "",
 		"x    stop it safely and quit. The earlier scans stay as they are", "esc  stay and let it run"), "x stop and quit  esc stay"
 }
 
 func (m *model) leavingBody() []string {
-	state := "Stopping the import safely."
+	noun := m.job.noun()
+	state := "Stopping the " + noun + " safely."
 	if m.job.finalizing() {
-		state = "The import is finishing and can't be stopped now."
+		state = "The " + noun + " is finishing and can't be stopped now."
 	}
 	return m.wrap(bold.Render(state), "", "diskmap quits as soon as it has ended.")
 }
 
 const helpText = `Everywhere
   1-5, tab, shift+tab  change page
-  r                    refresh the list of scans, such as after a CLI import
+  r                    refresh the list of scans, such as after a scan in the CLI
   esc                  back, then Home
   q, ctrl+c            quit
 Home
@@ -499,10 +571,11 @@ History
   enter                open the selected scan
 Doctor
   r                    check again
-Import
-  enter, then y        check the path, then start
-  x                    stop a running import
-  o, n                 open the result, or import another
+New scan
+  s, then y            check the folders in the config, then scan them
+  i, enter, then y     enter the path of a gdu export, check it, then import it
+  x                    stop a running scan or import
+  o, n                 open the result, or start over
 
 Sizes are the space allocated on disk. A file with several hard links counts once in each folder's total.
 While you type a path, letters and digits go into it. Use tab, esc or ctrl+c.`
@@ -549,10 +622,6 @@ func count(n int64, noun string) string {
 		noun += "s"
 	}
 	return humanize.Comma(n) + " " + noun
-}
-
-func unreadable(n int64) string {
-	return "Missing: the contents of " + count(n, "folder") + " that gdu could not read."
 }
 
 func date(t time.Time) string {

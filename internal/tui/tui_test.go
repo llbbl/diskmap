@@ -172,7 +172,7 @@ func (a *app) choose(name string) {
 // plan enters an export and stops at the confirmation.
 func (a *app) plan(export string) {
 	a.t.Helper()
-	a.press("5")
+	a.press("5", "i")
 	a.form.edit("")
 	a.send(tea.PasteMsg{Content: write(a.t, export) + "\n"})
 	a.press("enter")
@@ -309,7 +309,7 @@ func TestImport_BrowseMeanwhileThenStop(t *testing.T) {
 	p.report(index.Progress{Phase: index.Reading, Files: 5678, InputBytes: 50, InputSize: 200}) // must not block
 	next = a.send(next())
 	a.shows("a.txt", "Import reading: 5,678 files")
-	a.press("5")
+	a.press("5", "i")
 	a.shows("50 B of 200 B (25%)")
 	a.press("x")
 	a.shows("Stopping safely")
@@ -365,7 +365,7 @@ func TestImport_FailThenSucceedKeepsHistoryOpen(t *testing.T) {
 func TestImport_StartsOnce(t *testing.T) {
 	a, _ := setup(t)
 	calls := a.pause()
-	a.press("5")
+	a.press("5", "i")
 	a.send(tea.PasteMsg{Content: write(t, first)})
 	check := a.send(key("enter"))
 	again := a.send(key("enter"))
@@ -393,7 +393,7 @@ func TestImport_StartsOnce(t *testing.T) {
 
 func TestImport_EditingAfterCheckNeedsNewCheck(t *testing.T) {
 	a, _ := setup(t)
-	a.press("5")
+	a.press("5", "i")
 	a.send(tea.PasteMsg{Content: write(t, first)})
 	check := a.send(key("enter"))
 	a.press("2")
@@ -407,7 +407,7 @@ func TestImport_EditingAfterCheckNeedsNewCheck(t *testing.T) {
 
 func TestImport_RefusesWhatCannotBeStopped(t *testing.T) {
 	a, _ := setup(t)
-	a.press("5")
+	a.press("5", "i")
 	a.send(tea.PasteMsg{Content: os.DevNull})
 	a.press("enter")
 	a.shows("is not a regular file")
@@ -573,13 +573,13 @@ func TestLateReplies_AreDropped(t *testing.T) {
 	close(old.done)
 	a.job = &job{finished: true, res: gduimport.Result{Path: "new"}}
 	a.asking = true
-	if a.send(progressMsg{old, index.Progress{Files: 9}}) != nil || a.send(importedMsg{old}) != nil || !a.asking {
+	if a.send(progressMsg{old, index.Progress{Files: 9}}) != nil || a.send(endedMsg{old}) != nil || !a.asking {
 		t.Error("an old import changed the state")
 	}
 	if a.send(progressMsg{a.job, index.Progress{Files: 9}}) != nil || a.job.progress.Files != 0 {
 		t.Error("progress was accepted after the result")
 	}
-	if a.send(importedMsg{a.job}) != nil {
+	if a.send(endedMsg{a.job}) != nil {
 		t.Error("the result was handled twice")
 	}
 }
@@ -685,9 +685,25 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 		"details": func() { a.press("2"); a.choose("exe"); a.press("i") },
 		"history": func() { a.press("3") },
 		"doctor":  func() { a.press("4") },
-		"form":    func() { a.press("5"); a.form.edit(hostile); a.form.err = errors.New(hostile) },
-		"plan":    func() { a.press("5"); a.form.plan = &plan{Request: gduimport.Request{Path: hostile, DataDir: hostile}} },
-		"running": func() { a.press("5"); a.job = &job{Request: gduimport.Request{Path: hostile, DataDir: hostile}} },
+		"form":    func() { a.press("5", "i"); a.form.edit(hostile); a.form.err = errors.New(hostile) },
+		"plan":    func() { a.press("5"); a.form.plan = &plan{export: gduimport.Request{Path: hostile, DataDir: hostile}} },
+		"running": func() {
+			a.press("5")
+			a.job = &job{plan: plan{export: gduimport.Request{Path: hostile, DataDir: hostile}}}
+		},
+		"choice":    func() { a.press("5"); a.form.err = errors.New(hostile) },
+		"scan plan": func() { a.press("5"); a.form.plan = hostilePlan() },
+		"scanning":  func() { a.press("5"); a.job = &job{plan: *hostilePlan()} },
+		"scanned": func() {
+			a.press("5")
+			a.job = &job{plan: *hostilePlan(), finished: true, missing: map[index.Reason]int64{hostile: 1},
+				res: index.Built{Warnings: 2, Unreadable: []string{hostile}, Result: index.Result{Path: hostile}}}
+		},
+		"coverage": func() {
+			a.press("1")
+			a.open.summary.Scope = &index.Scope{Exclude: []string{hostile}}
+			a.open.summary.Missing[hostile], a.open.summary.Source = 1, "walk"
+		},
 		"asking":  func() { a.job = &job{}; a.asking = true },
 		"leaving": func() { a.job = &job{}; a.leaving = true },
 		"failed":  func() { a.press("5"); a.job = &job{finished: true, err: errors.New(hostile)} },
@@ -796,10 +812,10 @@ func TestImport_LateOpenKeepsTheNextJob(t *testing.T) {
 	running := a.job
 	a.press("q")
 	a.settle(opening)
-	if a.job != running || a.page != importPage {
+	if a.job != running || a.page != newPage {
 		t.Error("the running import was dropped")
 	}
-	a.shows("An import is running.")
+	a.shows("The import is still running.")
 	close(p.resume)
 	<-running.done
 }
@@ -907,6 +923,7 @@ func TestNoteText_SaysWhatIsMissing(t *testing.T) {
 		want string
 	}{
 		{node{parent: top, all: true}, recorded, "This folder is empty."},
+		{node{parent: top, all: true}, index.Summary{Scope: &index.Scope{Exclude: []string{"/x"}}}, "empty, or holds only excluded files"},
 		{node{parent: top, all: true}, index.Summary{Missing: map[index.Reason]int64{}}, "empty, or left out by gdu"},
 		{node{parent: top, all: true, kids: []*node{{}}, Entry: index.Entry{Missing: index.Unreadable}}, recorded, "could not be read"},
 		{node{parent: top, all: true, Entry: index.Entry{Missing: index.Excluded}}, recorded, "excluded from the scan"},
