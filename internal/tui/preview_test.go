@@ -606,6 +606,65 @@ func TestPreview_DoesNotSaveForAReplacedIndex(t *testing.T) {
 	}
 }
 
+// The lookup of a share can take long enough for another scan to replace the index.
+func TestPreview_DoesNotSaveForAnIndexReplacedMeanwhile(t *testing.T) {
+	a, dataDir, path := setupPlan(t, "Documents/old")
+	other := scanned(t, os.Getenv("HOME"))
+	started, release := make(chan struct{}, 9), make(chan struct{})
+	blocked := false
+	a.volume = func(root string) (mount.Volume, error) {
+		if blocked {
+			started <- struct{}{}
+			<-release
+		}
+		return connected(root)
+	}
+	a.press("p")
+	blocked = true
+	reply := inBackground(a.send(key("s")))
+	receive(t, started)
+	overwrite(t, path, other)
+	close(release)
+	a.settle(a.send(receive(t, reply)))
+	a.shows("the plan was not saved: ", "deleted or replaced", "Press r")
+	if got := plans(t, dataDir); len(got) != 0 {
+		t.Errorf("files %q", got)
+	}
+}
+
+func TestPreview_SaysHowASaveEndedAfterScrollingAway(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		for _, away := range []string{"g", "up", "pgup"} {
+			t.Run(fmt.Sprintf("%s, fails %v", away, fails), func(t *testing.T) {
+				a, dataDir, _ := setupPlan(t, "Documents/old", "Music/a", "Music/b", "Music/c")
+				volume := connected
+				a.volume = func(root string) (mount.Volume, error) { return volume(root) }
+				a.send(tea.WindowSizeMsg{Width: 80, Height: 12})
+				a.press("p")
+				want := moves.Saved
+				if fails {
+					volume, want = disconnected, "Problem: the plan was not saved: "
+				}
+				save := a.send(key("s"))
+				a.press(away)
+				a.settle(save)
+				a.shows(want)
+				a.press("esc")
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				var out bytes.Buffer
+				_ = run(ctx, cancel, a.model, &out, tea.WithInput(nil), tea.WithOutput(&bytes.Buffer{}))
+				if !strings.HasPrefix(out.String(), want) {
+					t.Errorf("wrote %q", out.String())
+				}
+				if got := plans(t, dataDir); (len(got) == 0) != fails {
+					t.Errorf("files %q", got)
+				}
+			})
+		}
+	}
+}
+
 func TestPreview_TopOfATallBlock(t *testing.T) {
 	a, _, _ := setupPlan(t, "Documents/old")
 	a.press("p")

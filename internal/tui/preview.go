@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -132,7 +131,7 @@ func (m *model) savePlan() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancel, v.saving, v.saveErr, m.saving = cancel, true, nil, v
 	// Save updates the destinations while the page still shows them, so it gets its own.
-	p, dataDir, file := *v.plan, v.dataDir, m.open.reader.File()
+	p, dataDir := *v.plan, v.dataDir
 	p.Destinations = slices.Clone(p.Destinations)
 	for i, d := range p.Destinations {
 		own := *d
@@ -142,7 +141,7 @@ func (m *model) savePlan() tea.Cmd {
 		v.running.Lock()
 		defer v.running.Unlock()
 		msg := savedMsg{preview: v, plan: &p}
-		if msg.err = cmp.Or(ctx.Err(), index.CheckFile(p.Index, file)); msg.err == nil {
+		if msg.err = ctx.Err(); msg.err == nil {
 			msg.path, msg.err = p.Save(ctx, dataDir)
 		}
 		v.ended = &msg
@@ -152,23 +151,25 @@ func (m *model) savePlan() tea.Cmd {
 
 func (m *model) savedPlan(msg savedMsg) {
 	v := m.preview
-	seen := msg.preview == v && m.page == reportsPage && !m.help && !m.asking && !m.leaving
-	if m.saving == msg.preview && (seen || errors.Is(msg.err, context.Canceled)) {
+	stopped := errors.Is(msg.err, context.Canceled)
+	// Every key that scrolls away from the end, where the result will be, changes skip.
+	seen := msg.preview == v && v.skip == math.MaxInt && m.page == reportsPage && !m.help && !m.asking && !m.leaving
+	if m.saving == msg.preview && (seen || stopped) {
 		m.saving = nil
 	}
-	if !seen && msg.path != "" {
-		m.notice = moves.Saved + clean(msg.path)
+	if !seen && !stopped {
+		m.notice = msg.preview.saveOutcome()
 	}
 	if msg.preview != v {
 		return
 	}
 	v.saving, v.saved, v.saveErr = false, msg.path, msg.err
-	if !errors.Is(msg.err, context.Canceled) {
+	if !stopped {
 		v.plan = msg.plan
 	}
 }
 
-// saveOutcome says how a save ended that the viewer didn't wait for on the screen.
+// saveOutcome says how a save ended, for when the end of the page doesn't show it.
 func (v *preview) saveOutcome() string {
 	v.running.Lock()
 	defer v.running.Unlock()

@@ -58,6 +58,7 @@ type Plan struct {
 	RulesChanged bool        `json:"-"` // the config has other rules than the index, which apply
 
 	lookup func(root string) (mount.Volume, error)
+	file   fs.FileInfo // of the index that the plan was made from
 }
 
 // Destination is a drive or share that entries would go to.
@@ -202,7 +203,7 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 	p := &planner{Request: req, report: r, protected: map[fileID]string{}, routes: map[fileID][]route{}, known: map[string]*Destination{},
 		Plan: &Plan{Format: format, ID: rand.Text(), Created: time.Now(), Index: path, ScanEnded: r.Summary.FinishedAt,
 			Destinations: []*Destination{}, Entries: []Entry{}, About: r.About(), RulesChanged: r.RulesChanged,
-			Unjudged: r.Undecided, lookup: req.Volume}}
+			Unjudged: r.Undecided, lookup: req.Volume, file: r.File()}}
 	if err := p.loadConfig(); err != nil {
 		return nil, err
 	}

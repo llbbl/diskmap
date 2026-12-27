@@ -298,6 +298,33 @@ func TestSave_FailsCleanly(t *testing.T) {
 }
 
 // A rename that fails is the last step, after the folder and the file were made.
+func TestSave_NoticesAReplacedIndex(t *testing.T) {
+	for _, when := range []string{"before", "during the lookup"} {
+		t.Run(when, func(t *testing.T) {
+			w := newWorld(t)
+			p := w.make()
+			replace := func() {
+				w.check(os.Rename(p.Index, p.Index+".old"))
+				w.check(os.WriteFile(p.Index, []byte("another"), 0o600))
+			}
+			if lookup := p.lookup; when == "before" {
+				replace()
+			} else {
+				p.lookup = func(root string) (mount.Volume, error) {
+					replace()
+					return lookup(root)
+				}
+			}
+			if path, err := p.Save(t.Context(), w.cfg.DataDir); path != "" || !errors.Is(err, index.ErrReplaced) {
+				t.Errorf("saved %q, %v", path, err)
+			}
+			if _, err := os.Lstat(filepath.Join(w.cfg.DataDir, "plans")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("left the plans folder: %v", err)
+			}
+		})
+	}
+}
+
 func TestSave_RemovesWhatItMade(t *testing.T) {
 	w := newWorld(t)
 	p := w.make()
@@ -533,7 +560,8 @@ func TestMake_ReasonHasTheLiveTime(t *testing.T) {
 	w := newWorld(t)
 	w.during = func() { w.file(w.old+"/sub/later", 1, 400) }
 	e := w.make().Entries[0]
-	if e.IdleDays != 400 || !strings.Contains(e.Reason, "Newest file "+e.Newest.Format("2006-01-02")+".") {
+	// The file is dated after the scan, so its age can be just below 400 days.
+	if e.IdleDays < 399 || e.IdleDays > 400 || !strings.Contains(e.Reason, "Newest file "+e.Newest.Format("2006-01-02")+".") {
 		t.Errorf("%d days, newest %s: %s", e.IdleDays, e.Newest, e.Reason)
 	}
 }
