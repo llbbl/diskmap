@@ -611,3 +611,102 @@ func TestReports_EveryLineCanBeReached(t *testing.T) {
 		}
 	}
 }
+
+// overwrite puts a copy of another index at path, as a file of its own.
+func overwrite(t *testing.T, path, other string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(t.TempDir(), "copy")
+	if err := os.WriteFile(copied, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(copied, path); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestJob_LeavesAnotherIndexAtItsPathAlone(t *testing.T) {
+	a, dataDir := setup(t)
+	other := add(t, dataDir, sample()).Path
+	classified(t, other)
+	body := fmt.Sprintf("data_dir = %q\n[rules]\nstale_days = 1000\n", dataDir)
+	if err := os.WriteFile(os.Getenv("DISKMAP_CONFIG"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	var data []byte
+	a.classifier = func(ctx context.Context, req classify.Request, progress func(classify.Progress)) (classify.Result, error) {
+		path = req.Path
+		data = overwrite(t, path, other)
+		return classify.Run(ctx, req, progress)
+	}
+	a.plan(homeExport(gduFile("x", 1, 1)))
+	a.settle(a.send(key("y")))
+	if got, err := os.ReadFile(path); err != nil || !slices.Equal(got, data) {
+		t.Errorf("the other index changed, err = %v", err)
+	}
+	a.shows("Import finished: 1 file", "Not classified: the index was deleted or replaced", "4 lists the scans")
+	a.hides("diskmap classify")
+	a.hides("o open it")
+	opening := a.opening
+	a.press("o")
+	if a.opening != opening {
+		t.Error("o opened the other index as the new one")
+	}
+}
+
+func TestReports_AnotherScanAtTheSamePath(t *testing.T) {
+	for name, tc := range map[string]struct {
+		page string // where the user is when the file is replaced
+		keys []string
+	}{
+		"opening the report": {"2", []string{"3"}},
+		"refreshing it":      {"3", []string{"r"}},
+		"refreshing Browse":  {"2", []string{"r", "3"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, dataDir, path := setupReport(t, func() string { return homeExport(project("old-shop", 30, 412)) })
+			later := strings.Replace(homeExport(project("other-scan", 20, 500)), fmt.Sprint(scanEnd), fmt.Sprint(scanEnd+86400), 1)
+			other := add(t, dataDir, later).Path
+			classified(t, other)
+			a.press(tc.page)
+			if tc.page == "2" {
+				a.choose("old-shop/")
+			}
+			overwrite(t, path, other)
+			a.press(tc.keys...)
+			a.shows("~/other-scan", "Scan: "+time.Unix(scanEnd+86400, 0).Format("2006-01-02 15:04"))
+			a.hides("old-shop")
+			a.seekRow("~/other-scan")
+			a.press("enter")
+			if got := a.open.sel.path(); got != os.Getenv("HOME")+"/other-scan" || a.open.summary.FinishedAt.Unix() != scanEnd+86400 {
+				t.Errorf("selected %s of the scan from %s", got, a.open.summary.FinishedAt)
+			}
+			a.hides("old-shop")
+		})
+	}
+}
+
+// Reports follow a classification from another terminal, and Browse keeps its place.
+func TestReports_SameScanClassifiedAgain(t *testing.T) {
+	a, _, path := setupReport(t, sample)
+	a.press("2")
+	a.choose("Projects/")
+	a.press("right")
+	a.choose("old-shop/")
+	reader := a.open.reader
+	classified(t, path)
+	a.press("3")
+	a.shows("~/Projects/old-shop")
+	if a.open.reader == reader || a.report.file != a.open.reader.File() || a.notice != "" {
+		t.Errorf("Browse and Reports have different files, notice %q", a.notice)
+	}
+	a.press("2")
+	if row := a.selectedRow(); !strings.HasSuffix(row, "old-shop/") {
+		t.Errorf("selected %q", row)
+	}
+}

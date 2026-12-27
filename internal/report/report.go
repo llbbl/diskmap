@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io/fs"
 	"math"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ import (
 // Request says what to report on.
 type Request struct {
 	Path     string       // the index itself, not a link to it
+	File     fs.FileInfo  // the only file to accept at Path, or nil for any
 	Home     string       // the user's home folder
 	Rules    config.Rules // only compared with the stored ones, which apply
 	LastUsed LastUsed     // nil if the system has no such dates
@@ -119,7 +121,7 @@ type link struct {
 
 // Open decides on every row except for the last use of user data, which Page checks.
 func Open(ctx context.Context, req Request) (*Report, error) {
-	reader, err := index.Open(req.Path)
+	reader, err := index.OpenFile(req.Path, req.File)
 	if err != nil {
 		return nil, err
 	}

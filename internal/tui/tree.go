@@ -67,8 +67,8 @@ func newTree(path string, r *index.Reader) *tree {
 	return &tree{path: path, summary: r.Summary(), reader: r, tagged: err == nil, root: root, sel: root, note: true}
 }
 
-// swap goes on with a file that replaced the open one. Folders keep their IDs when an index
-// is classified, so everything stays as it is on the screen.
+// swap goes on with a file that replaced the open one and has the same scan. Folders keep their
+// IDs when an index is classified, so everything stays as it is on the screen.
 func (t *tree) swap(r *index.Reader) []tea.Cmd {
 	old := t.reader
 	_, err := r.Classification()

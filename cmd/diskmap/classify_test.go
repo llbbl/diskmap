@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
 )
 
@@ -170,5 +172,36 @@ func TestClassify_StoppedSaysSoWhateverTheError(t *testing.T) {
 	}
 	if _, err := classification(t, data); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestClassifyNew_LeavesAnotherIndexAtItsPathAlone(t *testing.T) {
+	data := t.TempDir()
+	setup(t, data, "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := index.Create(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddDir(index.Dir{ID: 1, Name: "/r"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.Finish(index.Scan{Source: "walk", Roots: []string{"/r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(indexed(t, t.TempDir(), scanEnd, nil), res.Path); err != nil {
+		t.Fatal(err)
+	}
+	before := contents(t, data)
+	err = classifyNew(t.Context(), "scan", cfg, res, io.Discard)
+	if !errors.Is(err, index.ErrReplaced) || strings.Contains(err.Error(), "run: ") {
+		t.Errorf("err = %v", err)
+	}
+	if !maps.Equal(contents(t, data), before) {
+		t.Error("the other index changed")
 	}
 }

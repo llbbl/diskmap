@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -31,7 +32,8 @@ var (
 type reports struct {
 	ctx      context.Context // ends when the report is dropped
 	cancel   context.CancelFunc
-	path     string // of the index
+	path     string      // of the index
+	file     fs.FileInfo // that Browse has open, because rows lead there by folder ID
 	home     string
 	lastUsed report.LastUsed
 
@@ -79,7 +81,8 @@ func (m *model) loadReport() tea.Cmd {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	v := &reports{ctx: ctx, cancel: cancel, path: m.open.path, lastUsed: m.lastUsed, sections: map[report.Section]*section{}, at: top}
+	v := &reports{ctx: ctx, cancel: cancel, path: m.open.path, file: m.open.reader.File(), lastUsed: m.lastUsed,
+		sections: map[report.Section]*section{}, at: top}
 	m.report = v
 	if v.home, v.err = os.UserHomeDir(); v.err != nil {
 		return nil
@@ -139,7 +142,7 @@ func (v *reports) read(msg *reportMsg, offset, limit int) error {
 		if err != nil {
 			return err
 		}
-		if v.report, err = report.Open(v.ctx, report.Request{Path: v.path, Home: v.home, Rules: cfg.Rules, LastUsed: v.lastUsed}); err != nil {
+		if v.report, err = report.Open(v.ctx, report.Request{Path: v.path, File: v.file, Home: v.home, Rules: cfg.Rules, LastUsed: v.lastUsed}); err != nil {
 			return err
 		}
 	}
@@ -164,6 +167,9 @@ func (m *model) reported(msg reportMsg) tea.Cmd {
 	}
 	if msg.about == nil {
 		v.err = msg.err
+		if errors.Is(msg.err, index.ErrReplaced) {
+			return m.refresh() // opens the file that is there now, in Browse too
+		}
 		return nil
 	}
 	v.about = msg.about

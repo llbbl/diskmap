@@ -187,7 +187,7 @@ func (m *model) newKey(key string) (done bool, cmd tea.Cmd) {
 		j.stop()
 	case j != nil && j.finished && key == "n":
 		m.job = nil
-	case j != nil && j.finished && j.err == nil && key == "o":
+	case j != nil && j.finished && j.err == nil && !j.replaced() && key == "o":
 		return true, m.openScan(j.res.Path)
 	default:
 		return false, nil
@@ -267,7 +267,7 @@ func (j *job) build(ctx context.Context, scanner func(context.Context, walk.Requ
 	if j.res, err = scanner(ctx, *j.scan, j.report); err != nil {
 		return err
 	}
-	if r, err := index.Open(j.res.Path); err == nil {
+	if r, err := index.OpenFile(j.res.Path, j.res.File); err == nil {
 		j.missing = r.Summary().Missing
 		_ = r.Close() // it was only read
 	}
@@ -290,7 +290,7 @@ func (j *job) classify(ctx context.Context, run func(context.Context, classify.R
 	if err != nil {
 		return err
 	}
-	j.result, err = run(ctx, classify.Request{Path: j.res.Path, Home: home, Rules: j.rules, Now: start}, report)
+	j.result, err = run(ctx, classify.Request{Path: j.res.Path, File: j.res.File, Home: home, Rules: j.rules, Now: start}, report)
 	return err
 }
 
@@ -324,6 +324,9 @@ func (j *job) stop() {
 
 func (j *job) finalizing() bool { return j.progress.Phase == index.Finalizing }
 
+// replaced reports whether a finished job's index was gone before it was classified.
+func (j *job) replaced() bool { return errors.Is(j.pending, index.ErrReplaced) }
+
 // title is the noun at the start of a sentence.
 func (j *job) title() string {
 	if j.scan != nil {
@@ -344,6 +347,10 @@ func (j *job) outcome() []string {
 		lines = append(lines, j.gaps()...)
 		if j.late {
 			lines = append(lines, "The request to stop came too late, so the "+j.noun()+" completed.")
+		}
+		if j.replaced() {
+			return append(lines, "Not classified: "+errText(j.pending)+".",
+				"If another file is there now, this "+j.noun()+" didn't change it. 4 lists the scans that are there.")
 		}
 		if j.pending != nil {
 			return append(lines, "The new index is available, but not classified: "+errText(j.pending),

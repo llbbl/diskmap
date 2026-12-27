@@ -505,7 +505,7 @@ func (m *model) newBody() (lines []string, hints string) {
 	switch {
 	case j != nil && j.finished:
 		hints = "? help  n new scan or import  tab next page  q quit"
-		if j.err == nil {
+		if j.err == nil && !j.replaced() {
 			hints = "? help  o open it  n new scan or import  tab next page  q quit"
 		}
 		return m.wrap(j.outcome()...), hints

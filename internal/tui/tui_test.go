@@ -267,7 +267,7 @@ func TestFirstUse_FromBrokenConfigToFileDetails(t *testing.T) {
 	a.shows("Import finished: 3 files in 3 folders", "contents of 1 folder that gdu could not read")
 	want := add(t, t.TempDir(), first) // the operation the CLI runs
 	got := a.job.res
-	got.Path, got.Elapsed, want.Path, want.Elapsed = "", 0, "", 0
+	got.Path, got.File, got.Elapsed, want.Path, want.File, want.Elapsed = "", nil, 0, "", nil, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("imported %+v, the CLI imports %+v", got, want)
 	}

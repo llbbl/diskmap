@@ -138,6 +138,7 @@ type (
 		request int
 		path    string
 		reader  *index.Reader // nil without an err if the open scan is still the file at path
+		same    bool          // reader has the scan that is open already
 		err     error
 	}
 	findingsMsg []doctor.Finding
@@ -199,7 +200,7 @@ func (m *model) openScan(path string) tea.Cmd {
 			return openedMsg{request: request, path: path}
 		}
 		r, err := index.Open(path)
-		return openedMsg{request, path, r, err}
+		return openedMsg{request, path, r, err == nil && same != nil && same.SameScan(context.Background(), r), err}
 	}
 }
 
@@ -337,10 +338,13 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		return nil
 	}
 	var cmds []tea.Cmd
-	if m.open != nil && m.open.path == msg.path {
+	if msg.same {
 		cmds = m.open.swap(msg.reader)
 	} else {
 		if m.open != nil {
+			if m.open.path == msg.path {
+				m.notice = "Another scan has replaced the open one, and is shown instead."
+			}
 			m.open.root.stop()
 			cmds = append(cmds, closeReader(m.open.reader))
 		}

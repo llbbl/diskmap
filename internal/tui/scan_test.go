@@ -122,7 +122,7 @@ func TestScan_PreviewThenResultMatchesTheOperation(t *testing.T) {
 	if got.Path != current(t, dataDir) {
 		t.Errorf("reported %s", got.Path)
 	}
-	got.Path, got.Elapsed, want.Path, want.Elapsed = "", 0, "", 0
+	got.Path, got.File, got.Elapsed, want.Path, want.File, want.Elapsed = "", nil, 0, "", nil, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("scanned %+v, walk.Scan gives %+v", got, want)
 	}

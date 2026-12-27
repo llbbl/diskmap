@@ -367,3 +367,43 @@ func TestOpen_RelativePath(t *testing.T) {
 	t.Chdir(filepath.Dir(path))
 	openIndex(t, filepath.Base(path))
 }
+
+func TestOpenFile_OnlyTheSameFile(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Create(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddDir(Dir{ID: 1, Name: "/r"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.Finish(Scan{Source: "walk", Roots: []string{"/r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenFile(res.Path, res.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if err := r.Classify(t.Context(), Classification{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFile(res.Path, res.File); !errors.Is(err, ErrReplaced) {
+		t.Errorf("another file: %v", err)
+	}
+	again := openIndex(t, res.Path)
+	if !r.SameScan(t.Context(), again) {
+		t.Error("the classified copy has another scan")
+	}
+	other := openIndex(t, buildPath(t, t.TempDir(), []Dir{{ID: 1, Name: "/other"}}, nil))
+	if r.SameScan(t.Context(), other) {
+		t.Error("another index has the same scan")
+	}
+	if err := os.Remove(res.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFile(res.Path, res.File); !errors.Is(err, ErrReplaced) {
+		t.Errorf("deleted: %v", err)
+	}
+}

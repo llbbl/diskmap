@@ -93,6 +93,24 @@ type Reader struct {
 	classification *Classification // nil if there is none
 }
 
+// OpenFile is like Open, but returns ErrReplaced unless file is at path. Any will do if it is nil.
+func OpenFile(path string, file fs.FileInfo) (*Reader, error) {
+	r, err := Open(path)
+	switch {
+	case file == nil:
+		return r, err
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, ErrReplaced
+	case err != nil:
+		return nil, err
+	}
+	// SQLite opens the path after r.file was read, so look at it again.
+	if !os.SameFile(file, r.file) || r.Replaced() {
+		return nil, errors.Join(ErrReplaced, r.Close())
+	}
+	return r, nil
+}
+
 // Open opens the index at path, which must be the index itself: a link such as current.db
 // could lead to another index later.
 func Open(path string) (*Reader, error) {
@@ -307,6 +325,17 @@ const childrenQuery = `
 func (r *Reader) Replaced() bool {
 	st, err := os.Lstat(r.path)
 	return err == nil && !os.SameFile(st, r.file)
+}
+
+// File identifies the open file for OpenFile.
+func (r *Reader) File() fs.FileInfo { return r.file }
+
+// SameScan reports whether both have the same scan, as an index and its classified copy do.
+// Then folders have the same IDs. It goes by all recorded details of the scan.
+func (r *Reader) SameScan(ctx context.Context, other *Reader) bool {
+	a, err := scanRow(ctx, r.db)
+	b, errB := scanRow(ctx, other.db)
+	return err == nil && errB == nil && a == b
 }
 
 // Chain returns the IDs of the folders that lead to dir, from a root to dir itself.

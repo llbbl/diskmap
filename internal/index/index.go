@@ -59,6 +59,7 @@ type Scan struct {
 // Result describes a finished index.
 type Result struct {
 	Path        string
+	File        fs.FileInfo // identifies the file at Path for OpenFile
 	Dirs, Files int64
 	Allocated   int64 // an inode counts once, even if several roots have links to it
 }
@@ -84,6 +85,7 @@ type Writer struct {
 	path    string        // final path; ".partial" is added until Finish renames it
 	linked  bool          // the ".link" file is ours
 	renamed bool          // the file at path is ours
+	file    fs.FileInfo   // the published file
 	db      *sql.DB
 	conn    *sql.Conn
 	totals  totals
@@ -172,7 +174,7 @@ func (w *Writer) Finish(s Scan) (Result, error) {
 	if err != nil {
 		return Result{}, errors.Join(fmt.Errorf("write index: %w", err), w.remove())
 	}
-	return Result{Path: w.path, Dirs: w.totals.nDirs, Files: w.totals.nFil, Allocated: w.totals.grand().allocated}, nil
+	return Result{Path: w.path, File: w.file, Dirs: w.totals.nDirs, Files: w.totals.nFil, Allocated: w.totals.grand().allocated}, nil
 }
 
 // Abort drops the unfinished index. All senders must have returned.
@@ -328,7 +330,8 @@ func (w *Writer) publish() error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+	defer func() { _ = f.Close() }() // everything is on disk after Sync
+	if err := f.Sync(); err != nil {
 		return err
 	}
 	unlock, err := lockDir(filepath.Dir(w.path))
@@ -346,6 +349,11 @@ func (w *Writer) publish() error {
 		return err
 	}
 	w.renamed = true
+	// Asking the open file, not the path, is what tells it from a later one at the same path. It
+	// comes after the rename because that can change a file's number on some filesystems.
+	if w.file, err = f.Stat(); err != nil {
+		return err
+	}
 	return w.switchCurrent(link)
 }
 
