@@ -175,10 +175,10 @@ func (p *printer) change(row diff.Row) {
 	case diff.Unknown:
 		p.line(14, "%s.", sizes(row.Old, row.New))
 		if row.OldMissing != "" {
-			p.line(14, "Old index: %s.", diff.Reason(row.OldMissing))
+			p.line(14, "Old index: %s.", text.Clean(diff.Reason(row.OldMissing)))
 		}
 		if row.NewMissing != "" {
-			p.line(14, "New index: %s.", diff.Reason(row.NewMissing))
+			p.line(14, "New index: %s.", text.Clean(diff.Reason(row.NewMissing)))
 		}
 	}
 	if row.Incomplete {

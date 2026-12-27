@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -163,5 +164,25 @@ func TestDiff_StoppedPrintsNothing(t *testing.T) {
 	var out strings.Builder
 	if err := printDiff(ctx, nil, &out); !errors.Is(err, context.Canceled) || out.Len() != 0 {
 		t.Errorf("err = %v, printed %q", err, out.String())
+	}
+}
+
+func TestDiff_EscapesUnknownReasons(t *testing.T) {
+	data := t.TempDir()
+	setup(t, data, "")
+	first := indexed(t, data, scanEnd, map[string]int64{"locked": 1})
+	second := indexed(t, data, scanEnd+60, map[string]int64{"locked": -1})
+	db, err := sql.Open("sqlite", second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("UPDATE skipped SET reason = char(27) || '[2J'")
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{first, second}, {second, first}} {
+		if out := compared(t, args...); strings.Contains(out, "\x1b") || !strings.Contains(out, `index: \x1b[2J.`) {
+			t.Errorf("printed %q", out)
+		}
 	}
 }
