@@ -181,6 +181,17 @@ func (k *walker) read(d folder) (subs []folder) {
 	}
 	defer func() { _ = dir.Close() }()
 	fd, excluded := int(dir.Fd()), k.excludePaths[d.path]
+	// A folder above this one can have been replaced or unmounted while it was queued, and then
+	// the path leads somewhere else.
+	var opened unix.Stat_t
+	err = retry(func() error { return unix.Fstat(fd, &opened) })
+	if err == nil && idOf(&opened) != d.id {
+		err = unix.ENOENT
+	}
+	if err != nil {
+		k.lost(d, err, false)
+		return nil
+	}
 	found := false
 	var firstErr error
 	for more := true; more; {
@@ -199,7 +210,8 @@ func (k *walker) read(d folder) (subs []folder) {
 			var st unix.Stat_t
 			// Relative to the open folder, this works for a path of any length.
 			err := retry(func() error { return unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) })
-			if gone(err) {
+			// ENOTDIR would mean that the open folder itself is gone, not just this name.
+			if errors.Is(err, unix.ENOENT) {
 				continue
 			}
 			if err != nil {

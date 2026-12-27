@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -51,6 +52,10 @@ func check(req Request) (plan, error) {
 	p.Roots, p.Exclude = nil, nil
 	if len(req.Roots) == 0 {
 		return p, errors.New("no folder to scan")
+	}
+	// An empty path would mean the current folder.
+	if slices.Contains(req.Roots, "") || slices.Contains(req.Exclude, "") {
+		return p, errors.New("a folder to scan or an excluded path is empty")
 	}
 	for _, exclude := range req.Exclude {
 		path, err := resolve(exclude)
@@ -100,6 +105,10 @@ func (p *plan) addRoot(root string) error {
 	if !isDir(&st) {
 		return fmt.Errorf("%s is not a folder", path)
 	}
+	if placeholder(&st) {
+		return fmt.Errorf("%s is in the cloud, and scanning it would download it", path)
+	}
+	path = stored(path)
 	if virtual(path, true) {
 		return fmt.Errorf("%s is on a virtual filesystem, which holds no stored data", path)
 	}

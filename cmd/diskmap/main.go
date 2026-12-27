@@ -111,7 +111,13 @@ func printBuilt(out io.Writer, res index.Built) {
 // scan stops safely on the first Ctrl-C. After that the default handling is back, so a second
 // one ends the program at once.
 func scan(args []string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signals := []os.Signal{syscall.SIGTERM}
+	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGHUP} {
+		if !signal.Ignored(s) { // nohup ignores SIGHUP so that the scan outlives the terminal
+			signals = append(signals, s)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
 	defer context.AfterFunc(ctx, func() {
 		signal.Ignore(syscall.SIGHUP) // closing a terminal window sends this more than once

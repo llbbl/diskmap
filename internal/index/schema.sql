@@ -7,7 +7,8 @@ CREATE TABLE scans (
 	dirs INTEGER NOT NULL,
 	files INTEGER NOT NULL,
 	exclude TEXT, -- JSON array of paths the scan left out; NULL when the source doesn't say
-	one_filesystem INTEGER -- 1 if the scan stayed on the filesystem of each root; NULL like exclude
+	one_filesystem INTEGER, -- 1 if the scan stayed on the filesystem of each root; NULL like exclude
+	allocated INTEGER NOT NULL -- can be less than the sum over the roots, if they share hard links
 );
 CREATE TABLE dirs (
 	id INTEGER PRIMARY KEY,

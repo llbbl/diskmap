@@ -20,7 +20,7 @@ type link struct {
 
 // totals keeps every folder in memory, but of the files only the hard links.
 type totals struct {
-	dirs        []dirTotal // indexed by folder id; 0 is unused
+	dirs        []dirTotal // indexed by folder id; 0 holds the sum over all roots
 	links       []link
 	nDirs, nFil int64
 	// Every link counts here, so no folder's total can be larger.
@@ -76,14 +76,19 @@ func (t *totals) has(id int64) bool {
 	return id > 0 && id < int64(len(t.dirs)) && t.dirs[id].known
 }
 
+// grand returns the sum over all roots, once rollUp has run.
+func (t *totals) grand() dirTotal {
+	if len(t.dirs) == 0 {
+		return dirTotal{}
+	}
+	return t.dirs[0]
+}
+
 // rollUp turns each folder's own numbers into subtree totals.
 func (t *totals) rollUp() {
 	// Ids are greater than their parent's, so this visits children first.
 	for id := len(t.dirs) - 1; id > 0; id-- {
 		d := t.dirs[id]
-		if d.parent == 0 {
-			continue
-		}
 		p := &t.dirs[d.parent]
 		p.bytes += d.bytes
 		p.allocated += d.allocated
@@ -102,7 +107,8 @@ func (t *totals) rollUp() {
 		if i == 0 || l.dev != t.links[i-1].dev || l.ino != t.links[i-1].ino {
 			n++
 		}
-		for id := l.dir; id != 0 && counted[id] != n; id = t.dirs[id].parent {
+		// 0 is its own parent, so this ends there at the latest.
+		for id := l.dir; counted[id] != n; id = t.dirs[id].parent {
 			counted[id] = n
 			t.dirs[id].bytes += l.size
 			t.dirs[id].allocated += l.allocated

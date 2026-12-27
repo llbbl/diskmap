@@ -4,6 +4,8 @@ import "golang.org/x/sys/unix"
 
 func alias(string) string { return "" }
 
+func stored(path string) string { return path }
+
 func duplicate(_, _ string) bool { return false }
 
 // virtual reports whether path is on a filesystem that holds no stored data. Files in memory

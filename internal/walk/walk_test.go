@@ -617,3 +617,53 @@ func TestScan_RootThatDisappearsIsAnError(t *testing.T) {
 		t.Errorf("left behind: %v", slices.Collect(maps.Keys(left)))
 	}
 }
+
+// A queued folder is opened by its path, which can lead somewhere else by then.
+func TestScan_FolderReplacedWhileQueued(t *testing.T) {
+	elsewhere := tree(t, "b/secret")
+	for name, tc := range map[string]struct {
+		at      string // replaced when this folder is sent
+		replace func(root string) error
+		want    []string
+	}{
+		"a folder above it becomes a link": {"b", func(root string) error {
+			return errors.Join(os.Rename(root+"/a", root+"/../moved"), os.Symlink(elsewhere, root+"/a"))
+		}, []string{"a/", "a/b/ vanished"}},
+		"its drive is unmounted": {"a", func(root string) error {
+			return errors.Join(os.Rename(root+"/a", root+"/../moved"), os.Mkdir(root+"/a", 0o755))
+		}, []string{"a/ vanished"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(tree(t, "root/a/b/f"), "root")
+			res, err := scanHooked(t, t.Context(), Request{Roots: []string{root}, DataDir: t.TempDir()}, hooked{dir: func(d index.Dir) error {
+				if d.Name == tc.at {
+					return tc.replace(root)
+				}
+				return nil
+			}}, nil)
+			must(t, err)
+			if got := paths(t, res, root); !slices.Equal(got, tc.want) {
+				t.Errorf("index has %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScan_HardLinkInTwoRootsCountsOnce(t *testing.T) {
+	root := tree(t, "x/", "y/")
+	must(t, os.WriteFile(root+"/x/f", make([]byte, 1<<20), 0o600))
+	must(t, os.Link(root+"/x/f", root+"/y/f"))
+	whole := scan(t, Request{Roots: []string{root}})
+	split := scan(t, Request{Roots: []string{root + "/x", root + "/y"}})
+	if split.Allocated != whole.Allocated || open(t, split.Path).Summary().Allocated != whole.Allocated {
+		t.Errorf("two roots have %d allocated, want %d", split.Allocated, whole.Allocated)
+	}
+}
+
+func TestCheck_RefusesEmptyPaths(t *testing.T) {
+	for _, req := range []Request{{Roots: []string{""}}, {Roots: []string{t.TempDir()}, Exclude: []string{""}}} {
+		if _, err := Check(req); err == nil {
+			t.Errorf("%+v was accepted", req)
+		}
+	}
+}

@@ -61,7 +61,7 @@ type Summary struct {
 	Roots                 []string
 	StartedAt, FinishedAt time.Time
 	Dirs, Files           int64
-	Allocated             int64  // sum over the roots
+	Allocated             int64  // an inode counts once, even if several roots have links to it
 	Scope                 *Scope // nil if the index doesn't say
 	// Missing counts the folders whose contents are missing or incomplete, by reason. It is nil
 	// if the index doesn't record them, as in those made before version 2.
@@ -147,7 +147,7 @@ func (r *Reader) loadCoverage() error {
 	s := &r.summary
 	var exclude sql.NullString
 	var oneFilesystem sql.NullBool
-	if err := r.db.QueryRow("SELECT exclude, one_filesystem FROM scans").Scan(&exclude, &oneFilesystem); err != nil {
+	if err := r.db.QueryRow("SELECT exclude, one_filesystem, allocated FROM scans").Scan(&exclude, &oneFilesystem, &s.Allocated); err != nil {
 		return err
 	}
 	if exclude.Valid {

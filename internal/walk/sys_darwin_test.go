@@ -54,6 +54,7 @@ func TestDuplicate_SkipsOnlyWhatHasAnotherPath(t *testing.T) {
 		{"/", dataVolume, false},
 		{dataVolume, dataVolume + "/Users", false},
 		{"/System", dataVolume + "/Users", false},
+		{"/System", dataVolume + "/System/Library/Caches", alias("/System/Library/Caches") != ""},
 	} {
 		if got := duplicate(tc.root, tc.path); got != tc.want {
 			t.Errorf("scan of %s at %s: %v, want %v", tc.root, tc.path, got, tc.want)
@@ -71,5 +72,16 @@ func TestSkip_CloudFoldersAreNotListed(t *testing.T) {
 func TestCheck_RefusesAVirtualFilesystem(t *testing.T) {
 	if _, err := Check(Request{Roots: []string{"/dev"}}); err == nil || !strings.Contains(err.Error(), "virtual") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCheck_RootsKeepTheCaseOnDisk(t *testing.T) {
+	root := tree(t, "Cache/")
+	var st unix.Stat_t
+	if lstat(root+"/cache", &st) != nil {
+		t.Skip("this filesystem is case-sensitive")
+	}
+	if req, err := Check(Request{Roots: []string{root + "/cache"}}); err != nil || !slices.Equal(req.Roots, []string{root + "/Cache"}) {
+		t.Errorf("roots = %q, %v", req.Roots, err)
 	}
 }

@@ -60,7 +60,7 @@ type Scan struct {
 type Result struct {
 	Path        string
 	Dirs, Files int64
-	Allocated   int64 // sum over the roots
+	Allocated   int64 // an inode counts once, even if several roots have links to it
 }
 
 type record struct {
@@ -172,13 +172,7 @@ func (w *Writer) Finish(s Scan) (Result, error) {
 	if err != nil {
 		return Result{}, errors.Join(fmt.Errorf("write index: %w", err), w.remove())
 	}
-	res := Result{Path: w.path, Dirs: w.totals.nDirs, Files: w.totals.nFil}
-	for _, d := range w.totals.dirs {
-		if d.known && d.parent == 0 {
-			res.Allocated += d.allocated
-		}
-	}
-	return res, nil
+	return Result{Path: w.path, Dirs: w.totals.nDirs, Files: w.totals.nFil, Allocated: w.totals.grand().allocated}, nil
 }
 
 // Abort drops the unfinished index. All senders must have returned.
@@ -286,8 +280,8 @@ func (w *Writer) finish(s Scan) error {
 		}
 		exclude, oneFilesystem = string(list), s.Scope.OneFilesystem
 	}
-	if err := w.exec("INSERT INTO scans VALUES (1, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ?, ?)",
-		s.StartedAt, s.FinishedAt, string(roots), s.Source, w.totals.nDirs, w.totals.nFil, exclude, oneFilesystem); err != nil {
+	if err := w.exec("INSERT INTO scans VALUES (1, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?)",
+		s.StartedAt, s.FinishedAt, string(roots), s.Source, w.totals.nDirs, w.totals.nFil, exclude, oneFilesystem, w.totals.grand().allocated); err != nil {
 		return err
 	}
 	if err := w.exec(fmt.Sprintf("PRAGMA user_version=%d; COMMIT", schemaVersion)); err != nil {
