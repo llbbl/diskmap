@@ -203,8 +203,8 @@ func (r *Report) checkRow(ctx context.Context, row *Row) (index.Unknown, error) 
 // Tests replace this to imitate cloud storage.
 var placeholder = walk.Placeholder
 
-// direct returns what is at path, if that is a file with no link and no cloud placeholder on the
-// way. A lookup would leave the folder through a link, and download the contents of a placeholder.
+// direct returns what is at path, if that is a file that is not in the cloud, with no link and no cloud
+// placeholder on the way. A lookup would leave the folder through a link, and download the contents of a placeholder.
 func direct(path string) (st unix.Stat_t, ok bool) {
 	at := "/"
 	for part := range strings.SplitSeq(strings.Trim(filepath.Clean(path), "/"), "/") {
@@ -214,7 +214,7 @@ func direct(path string) (st unix.Stat_t, ok bool) {
 		at = filepath.Join(at, part)
 	}
 	err := lstat(at, &st)
-	return st, err == nil && st.Mode&unix.S_IFMT == unix.S_IFREG
+	return st, err == nil && st.Mode&unix.S_IFMT == unix.S_IFREG && !placeholder(&st)
 }
 
 func lstat(path string, st *unix.Stat_t) error {

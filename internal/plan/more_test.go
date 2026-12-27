@@ -714,3 +714,30 @@ func TestSave_OnlyOneWins(t *testing.T) {
 		t.Errorf("%s won, but the file is\n%s", won[0], saved)
 	}
 }
+
+// No folder in ~/.vm is ever a project, but a repository there still only works as a whole.
+func TestMake_RepositoryAboveInAHiddenFolder(t *testing.T) {
+	w := newWorld(t)
+	w.mirror(w.home+"/.vm", w.drive+"/Vm")
+	w.file(w.home+"/.vm/new", 1, 1)
+	w.file(w.home+"/.vm/images/disk", big, 800)
+	if p := w.make(); !strings.Contains(w.moves(p), ".vm/images") {
+		t.Fatalf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+	w.during = func() { w.mkdir(w.home + "/.vm/.git") }
+	if p := w.make(); strings.Contains(w.moves(p), ".vm") || !strings.Contains(w.why(p), ".vm/images: it now belongs to a project") {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+func TestKeysOf(t *testing.T) {
+	want := keysOf("/a/B/" + composed)
+	for _, path := range []string{"/A/b/" + decomposed, index.DataVolume + "/a/B/" + composed, strings.ToLower(index.DataVolume) + "/a/B/" + composed} {
+		if got := keysOf(path); len(got) != 3 || !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", path, got, want)
+		}
+	}
+	if got := keysOf(index.DataVolume + "s/a"); len(got) != 4 {
+		t.Errorf("%q", got)
+	}
+}

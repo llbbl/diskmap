@@ -260,7 +260,7 @@ func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
 		return tree{}, errors.New("it has no files any more")
 	}
 	if !i.live.UserData(top, from.files) {
-		return tree{}, errors.New("it now belongs to a project or holds one, or holds build output. Scan again to see it in the report")
+		return tree{}, errors.New("it now belongs to a project or holds one, or holds build output. Scan your whole home folder to update the report")
 	}
 	return i.found, nil
 }

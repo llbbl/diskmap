@@ -165,7 +165,8 @@ User data that may be unused: 1 folder, 12 GiB
 - A git repo, or a folder whose name has an extension such as `.photoslibrary`, is listed as a whole or not at all, because
   its contents only work together. It isn't listed if it also holds a project or build output.
 - On macOS, Spotlight is asked when each file over 100 MB in the folders shown was last used, for at most 50 files per
-  folder, 500 files and 10 seconds in all. A recent use takes the folder off the list, and so does a recent change to one
+  folder, 500 files and 10 seconds in all. It isn't asked about a file in the cloud or behind a link, which can happen with
+  an imported export of a linked folder. A recent use takes the folder off the list, and so does a recent change to one
   of these files since the scan. Without a date the last use is unknown, which doesn't mean unused. The dates are from
   now, not from the scan, and aren't stored.
 - Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the

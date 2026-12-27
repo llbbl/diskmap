@@ -424,13 +424,15 @@ func TestDirect(t *testing.T) {
 			t.Errorf("%s: %v", path, ok)
 		}
 	}
-	var cloud unix.Stat_t
-	if err := lstat(base+"/a", &cloud); err != nil {
-		t.Fatal(err)
-	}
-	placeholder = func(st *unix.Stat_t) bool { return st.Ino == cloud.Ino }
 	t.Cleanup(func() { placeholder = walk.Placeholder })
-	if _, ok := direct(base + "/a/b/file"); ok {
-		t.Error("looked into a cloud placeholder")
+	for _, path := range []string{"/a", "/a/b/file"} {
+		var cloud unix.Stat_t
+		if err := lstat(base+path, &cloud); err != nil {
+			t.Fatal(err)
+		}
+		placeholder = func(st *unix.Stat_t) bool { return st.Ino == cloud.Ino }
+		if _, ok := direct(base + "/a/b/file"); ok {
+			t.Errorf("%s is a cloud placeholder", path)
+		}
 	}
 }

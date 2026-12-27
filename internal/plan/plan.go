@@ -127,8 +127,8 @@ type reserved struct {
 
 // keysOf returns the comparable names on the way to path. Both macOS paths of a file have the same.
 func keysOf(path string) []string {
-	if rest, ok := strings.CutPrefix(path, index.DataVolume+"/"); ok {
-		path = rest
+	if n := len(index.DataVolume); len(path) > n && path[n] == '/' && strings.EqualFold(path[:n], index.DataVolume) {
+		path = path[n:]
 	}
 	var keys []string
 	for name := range strings.SplitSeq(path, "/") {
@@ -373,9 +373,6 @@ func (p *planner) warnings(found tree) []string {
 	}
 	if found.other > 0 {
 		warnings = append(warnings, "links and special files directly in this folder are not included")
-	}
-	if p.report.BelowHome {
-		warnings = append(warnings, "the scan started below your home folder, so a project above the scanned folder could own this")
 	}
 	return warnings
 }
