@@ -17,7 +17,7 @@ func TestScan_BothPathsOfTheDataVolumeAreTheSame(t *testing.T) {
 	if alias(root) != long || alias(long) != root || alias(long+"/none/x") != root+"/none/x" {
 		t.Skipf("%s has no second path", root)
 	}
-	want := []string{"a/", "a/b/ excluded", "a/bc/", "a/bc/f"}
+	want := []string{"a/ excluded-files", "a/b/ excluded", "a/bc/", "a/bc/f"}
 	for from, other := range map[string]string{root: long, long: root} {
 		res := scan(t, Request{Roots: []string{from}, Exclude: []string{other + "/a/b", other + "/a/file"}, OneFilesystem: true})
 		if got := paths(t, res, from); !slices.Equal(got, want) {

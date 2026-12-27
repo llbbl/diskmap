@@ -8,6 +8,7 @@ const (
 	Unreadable      Reason = "unreadable"       // an error hid some or all of the contents
 	Vanished        Reason = "vanished"         // it was gone when its turn came
 	Excluded        Reason = "excluded"         // the user asked to leave it out
+	ExcludedFiles   Reason = "excluded-files"   // only files directly in it, which Scope.Exclude names
 	OtherFilesystem Reason = "other-filesystem" // a mount below a root of a one-filesystem scan
 	Virtual         Reason = "virtual"          // such as /proc, which holds no stored data
 	Placeholder     Reason = "placeholder"      // listing it would download it from a cloud service

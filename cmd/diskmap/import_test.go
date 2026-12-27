@@ -40,6 +40,7 @@ func setup(t *testing.T, dataDir, body string) string {
 		t.Fatal(err)
 	}
 	t.Setenv("DISKMAP_CONFIG", config)
+	t.Setenv("HOME", dir)
 	return file
 }
 
@@ -55,7 +56,7 @@ func list(t *testing.T, dir string) []string {
 func TestImport_WritesRowsAndTotals(t *testing.T) {
 	data := t.TempDir()
 	var out strings.Builder
-	if err := importGDU([]string{setup(t, data, export)}, &out); err != nil {
+	if err := importGDU(t.Context(), []string{setup(t, data, export)}, &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Indexed 8 files in 4 folders", "could not read 1 folders"} {
@@ -142,7 +143,7 @@ func TestImport_BadExportLeavesNothing(t *testing.T) {
 	}
 
 	data := t.TempDir()
-	if err := importGDU([]string{setup(t, data, export)}, io.Discard); err != nil {
+	if err := importGDU(t.Context(), []string{setup(t, data, export)}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	before := list(t, data)
@@ -152,7 +153,7 @@ func TestImport_BadExportLeavesNothing(t *testing.T) {
 	}
 	for name, body := range bad {
 		t.Run(name, func(t *testing.T) {
-			err := importGDU([]string{setup(t, data, body)}, io.Discard)
+			err := importGDU(t.Context(), []string{setup(t, data, body)}, io.Discard)
 			if err == nil || !strings.Contains(err.Error(), "near byte") {
 				t.Errorf("error = %v, want one with a byte offset", err)
 			}
@@ -169,7 +170,7 @@ func TestImport_BadExportLeavesNothing(t *testing.T) {
 func TestImport_MissingDataDirCreatesNothing(t *testing.T) {
 	base := t.TempDir()
 	data := filepath.Join(base, "drive", "data")
-	err := importGDU([]string{setup(t, data, export)}, io.Discard)
+	err := importGDU(t.Context(), []string{setup(t, data, export)}, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "drive not mounted?") {
 		t.Errorf("error = %v", err)
 	}
@@ -186,7 +187,7 @@ func TestImport_HardLinksOnAnotherDevice(t *testing.T) {
 [{"name":"sub"},{"name":"b","asize":1,"dsize":1024,"ino":7,"hlnkc":true}]],
 {"name":"d","asize":1,"dsize":512,"ino":7,"hlnkc":true}]]`
 	data := t.TempDir()
-	if err := importGDU([]string{setup(t, data, body)}, io.Discard); err != nil {
+	if err := importGDU(t.Context(), []string{setup(t, data, body)}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("sqlite", filepath.Join(data, "current.db"))
@@ -203,13 +204,13 @@ func TestImport_HardLinksOnAnotherDevice(t *testing.T) {
 func TestImport_PrintsTheSameText(t *testing.T) {
 	const clean = `[1,2,{"timestamp":1},[{"name":"/r"},{"name":"f","asize":1,"dsize":1610612736}]]`
 	for name, tc := range map[string]struct{ body, want string }{
-		"all readable":      {clean, "Indexed 1 files in 1 folders, 1.5 GiB allocated, in TIME\nINDEX\n"},
-		"unreadable folder": {export, "Indexed 8 files in 4 folders, 0.0 GiB allocated, in TIME\nINDEX\ngdu could not read 1 folders, so their contents are missing.\n"},
+		"all readable":      {clean, "Indexed 1 files in 1 folders, 1.5 GiB allocated, in TIME\nINDEX\n" + nothing},
+		"unreadable folder": {export, "Indexed 8 files in 4 folders, 0.0 GiB allocated, in TIME\nINDEX\ngdu could not read 1 folders, so their contents are missing.\n" + nothing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := t.TempDir()
 			var out strings.Builder
-			if err := importGDU([]string{setup(t, data, tc.body)}, &out); err != nil {
+			if err := importGDU(t.Context(), []string{setup(t, data, tc.body)}, &out); err != nil {
 				t.Fatal(err)
 			}
 			to, err := os.Readlink(filepath.Join(data, "current.db"))
@@ -218,6 +219,7 @@ func TestImport_PrintsTheSameText(t *testing.T) {
 			}
 			got := strings.Replace(out.String(), filepath.Join(data, to), "INDEX", 1)
 			got = regexp.MustCompile(`in [0-9.]+m?s\n`).ReplaceAllString(got, "in TIME\n")
+			got = elapsed.ReplaceAllString(got, "Classified in TIME:")
 			if got != tc.want {
 				t.Errorf("output = %q, want %q", got, tc.want)
 			}

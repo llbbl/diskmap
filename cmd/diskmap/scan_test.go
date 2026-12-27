@@ -34,8 +34,15 @@ func setupScan(t *testing.T) (root, data string) {
 		t.Fatal(err)
 	}
 	t.Setenv("DISKMAP_CONFIG", config)
+	t.Setenv("HOME", t.TempDir())
 	return root, data
 }
+
+// nothing is the summary of an index without anything to tag.
+const nothing = "Classified in TIME: 0 projects (0 idle for more than 90 days, 0 with unknown activity), " +
+	"0 build folders (0 without a known project), 0 tool caches, 0 user data folders, 0 to review by hand\n"
+
+var elapsed = regexp.MustCompile(`Classified in [0-9.]+m?s:`)
 
 func TestScan_PrintsASummary(t *testing.T) {
 	root, _ := setupScan(t)
@@ -43,8 +50,8 @@ func TestScan_PrintsASummary(t *testing.T) {
 		args []string
 		want string
 	}{
-		"roots from the config": {nil, "Indexed 2 files in 4 folders, 0.0 GiB allocated, in TIME\nINDEX\n"},
-		"folder as argument":    {[]string{root + "/a"}, "Indexed 1 files in 1 folders, 0.0 GiB allocated, in TIME\nINDEX\n"},
+		"roots from the config": {nil, "Indexed 2 files in 4 folders, 0.0 GiB allocated, in TIME\nINDEX\n" + nothing},
+		"folder as argument":    {[]string{root + "/a"}, "Indexed 1 files in 1 folders, 0.0 GiB allocated, in TIME\nINDEX\n" + nothing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out strings.Builder
@@ -52,6 +59,7 @@ func TestScan_PrintsASummary(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := regexp.MustCompile(`in [0-9.]+m?s\n.*index-.*\.db\n`).ReplaceAllString(out.String(), "in TIME\nINDEX\n")
+			got = elapsed.ReplaceAllString(got, "Classified in TIME:")
 			if got != tc.want {
 				t.Errorf("output = %q, want %q", got, tc.want)
 			}
@@ -73,7 +81,7 @@ func TestScan_ListsAFewUnreadableFolders(t *testing.T) {
 	if err := scanFolders(t.Context(), nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); !strings.Contains(got, "Could not read 7 folders") || !strings.HasSuffix(got, "  and 2 more\n") ||
+	if got := out.String(); !strings.Contains(got, "Could not read 7 folders") || !strings.Contains(got, "  and 2 more\nClassified in ") ||
 		strings.Count(got, `closed\n`) != 5 || strings.Count(got, "permission denied") != 5 {
 		t.Errorf("output = %q", got)
 	}

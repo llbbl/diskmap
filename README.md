@@ -88,14 +88,46 @@ diskmap import scan.json
 This writes a new `index-<timestamp>.db` to `data_dir` and points `current.db` at it. Earlier indexes are kept.
 
 - `data_dir` must already exist. diskmap won't create it, in case it is on a drive that isn't mounted.
-- If the export is cut off or malformed, the import fails and `current.db` stays as it was. An import you
-  interrupt leaves `index-*.db.partial*` or `index-*.db.link` files, which you can delete.
+- If the export is cut off or malformed, the import fails and `current.db` stays as it was. Ctrl-C stops safely.
+  A crash or a second Ctrl-C can leave `index-*.db.partial*` or `index-*.db.link` files, which you can delete.
 - A file with several hard links counts once in each folder's size, so a folder can show more than gdu does.
 - Hard links are matched by disk and inode. If the scan covers several disks, use an export made straight from
   the scan: one that gdu made from its own database doesn't say which disk a file is on, so files can be merged.
 - `current.db` is only ever replaced if it is a link to an index. Anything else there makes the import fail.
   On exFAT, FAT32 and HFS+ drives this is checked just before the switch, so don't change `current.db` during an import.
 - For folders, `dirs.mtime` is the newest time anywhere below them, because that is what gdu exports.
+
+### Classify
+Find projects, build output, tool caches and your own data in an index, without another scan:
+
+```sh
+diskmap classify              # the current index
+diskmap classify <index.db>   # another one
+```
+
+`scan` and `import` do this for the index they just made. If only that part fails, the index is still there, and the
+message has the command to try again. Scans and imports started in the viewer aren't classified yet, so run `classify`
+after them, and again after you change `[rules]` in the config. For now it only prints a summary. A report comes next.
+
+- A project is a folder with a `go.mod`, `package.json`, `Cargo.toml` or `pyproject.toml`. Everything in a git repo is one
+  project, so one active package keeps the whole repo active. Your home folder itself is never a project.
+- A project's last activity is the newest file in it, apart from build output, `.git` and times in the future.
+  Commits and checkouts in the repo count too. A commit made in a linked worktree elsewhere isn't seen, although changed
+  files are. The age is measured at the end of the scan.
+- Activity is unknown, not old, if part of the project is missing from the index, no file has a usable time, or the
+  index doesn't say what is missing or when the scan ended. One file in `scan.exclude` is enough. It is also unknown for a
+  project without a git repo, if a repo above it could own it that the index can't show: because the scan started below
+  your home folder or on another drive, or because a folder above the project could only be read in part.
+- `dist`, `build` and `.next` count as build output only beside a `package.json` outside the home folder itself. They
+  don't if a git repo is below them, or if some of their contents are missing and could be one.
+- Nothing in `~/Library`, in a dot-folder such as `~/.vscode`, in an `.app` or in `/Applications`, `~/Applications`,
+  `/Library`, `/System`, `/opt`, `/usr` or `/nix` is a project. Build output there has no known owner, unless the `.app` is
+  in a project.
+- A gdu export doesn't say which folders gdu was told to ignore, so activity there goes unnoticed.
+- Caches are looked for in their default places in your home folder, not where a tool's settings may have moved them.
+- The result goes into a copy that then replaces the index, so an open viewer isn't disturbed. This needs free space
+  for a second copy for a moment. Ctrl-C keeps the earlier result. A crash can leave an `index-*.db.partial-*` folder,
+  which you can delete.
 
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.

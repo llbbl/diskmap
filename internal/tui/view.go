@@ -345,6 +345,8 @@ func missingText(r index.Reason) string {
 		return "disappeared during the scan"
 	case index.Excluded:
 		return "excluded from the scan"
+	case index.ExcludedFiles:
+		return "partly excluded"
 	case index.OtherFilesystem:
 		return "on another filesystem"
 	case index.Virtual:

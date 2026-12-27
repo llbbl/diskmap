@@ -927,6 +927,7 @@ func TestNoteText_SaysWhatIsMissing(t *testing.T) {
 		{node{parent: top, all: true}, index.Summary{Missing: map[index.Reason]int64{}}, "empty, or left out by gdu"},
 		{node{parent: top, all: true, kids: []*node{{}}, Entry: index.Entry{Missing: index.Unreadable}}, recorded, "could not be read"},
 		{node{parent: top, all: true, Entry: index.Entry{Missing: index.Excluded}}, recorded, "excluded from the scan"},
+		{node{parent: top, all: true, kids: []*node{{}}, Entry: index.Entry{Missing: index.ExcludedFiles}}, recorded, "partly excluded"},
 	} {
 		if got := noteText(&tc.n, tc.s); !strings.Contains(got, tc.want) {
 			t.Errorf("note %q, want %q", got, tc.want)

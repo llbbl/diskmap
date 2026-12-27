@@ -126,3 +126,45 @@ func TestLoad_OneFilesystemUnlessTurnedOff(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_Rules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	for body, want := range map[string]Rules{
+		"":                                     {90, 365, 1 << 30},
+		"[rules]":                              {90, 365, 1 << 30},
+		"[rules]\nstale_days = 30":             {30, 365, 1 << 30},
+		"[rules]\nstale_days = 0":              {0, 365, 1 << 30},
+		"[rules]\nnas_after_days = 0":          {90, 0, 1 << 30},
+		"[rules]\nmin_unused_size = 0":         {90, 365, 0},
+		"[rules]\nmin_unused_size = '0 B'":     {90, 365, 0},
+		"[rules]\nmin_unused_size = '500 MB'":  {90, 365, 500_000_000},
+		"[rules]\nmin_unused_size = '1.5GiB'":  {90, 365, 3 << 29},
+		"[rules]\nmin_unused_size = '20 tib'":  {90, 365, 20 << 40},
+		"[rules]\nmin_unused_size = '4096 B'":  {90, 365, 4096},
+		"[rules]\nmin_unused_size = '512 KiB'": {90, 365, 512 << 10},
+	} {
+		write(t, path, body)
+		if cfg, err := Load(); err != nil || cfg.Rules != want {
+			t.Errorf("%q: %+v, %v, want %+v", body, cfg, err, want)
+		}
+	}
+	for _, bad := range []string{
+		"stale_days = -1", "stale_days = 1.5", "stale_days = '90'", "nas_after_days = -1",
+		"min_unused_size = -1", "min_unused_size = '-1 GiB'", "min_unused_size = 1073741824", "min_unused_size = '1024'",
+		"min_unused_size = 1.5", "min_unused_size = ''", "min_unused_size = 'GiB'", "min_unused_size = '1 gigabyte'",
+		"min_unused_size = '1,5 GiB'", "min_unused_size = '9 EiB'", "min_unused_size = true",
+	} {
+		write(t, path, "[rules]\n"+bad)
+		if cfg, err := Load(); err == nil {
+			t.Errorf("%s was accepted as %+v", bad, cfg.Rules)
+		}
+	}
+}
+
+func TestLoad_ExampleShowsTheDefaultRules(t *testing.T) {
+	t.Setenv("DISKMAP_CONFIG", "../../config.example.toml")
+	if cfg, err := Load(); err != nil || cfg.Rules != defaultRules() {
+		t.Errorf("rules = %+v, %v", cfg, err)
+	}
+}

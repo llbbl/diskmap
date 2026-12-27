@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // Open returns one of these, or an error that matches fs.ErrNotExist if the file is gone.
@@ -64,15 +67,19 @@ type Summary struct {
 	Allocated             int64  // an inode counts once, even if several roots have links to it
 	Scope                 *Scope // nil if the index doesn't say
 	// Missing counts the folders whose contents are missing or incomplete, by reason. It is nil
-	// if the index doesn't record them, as in those made before version 2.
+	// if the index doesn't record them, as in those made before version 2, or not all of them, as
+	// in those of version 2 if a file could have been excluded.
 	Missing map[Reason]int64
 }
 
-// Reader reads one finished index and never changes it. It is safe for concurrent use.
+// Reader reads one finished index. It is safe for concurrent use.
 type Reader struct {
-	db      *sql.DB
-	summary Summary
-	reason  string // SQL for a folder's Entry.Missing
+	db             *sql.DB
+	summary        Summary
+	reason         string // SQL for a folder's Entry.Missing
+	path           string
+	file           fs.FileInfo     // identifies the file that was at path
+	classification *Classification // nil if there is none
 }
 
 // Open opens the index at path, which must be the index itself: a link such as current.db
@@ -100,18 +107,44 @@ func open(path string) (*Reader, error) {
 	}
 	_ = f.Close()
 
-	// A finished index never changes, so "immutable" is safe. It keeps SQLite from locking
-	// the file or creating others next to it, and memory-only sorting avoids temporary files.
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path,
+	// A finished file never changes, it only gets replaced, so "immutable" is safe. It keeps
+	// SQLite from locking the file or creating others next to it, and memory-only sorting
+	// avoids temporary files.
+	connector, err := sqlite.NewConnector((&url.URL{Scheme: "file", Path: path,
 		RawQuery: "mode=ro&immutable=1&_pragma=temp_store(memory)"}).String())
 	if err != nil {
 		return nil, err
 	}
-	r := &Reader{db: db}
-	if err := r.load(); err != nil {
+	// Another connection would open whatever file has replaced this one by then.
+	db := sql.OpenDB(lasting{connector})
+	db.SetMaxOpenConns(1)
+	r := &Reader{db: db, path: path, file: st}
+	if err = r.load(); err == nil {
+		err = r.loadClassification()
+	}
+	if err != nil {
 		return nil, errors.Join(fmt.Errorf("%s: %w", path, err), db.Close())
 	}
 	return r, nil
+}
+
+// lasting opens connections that stay in use after a cancelled query. The driver's own ones
+// report that they are no longer valid, and then database/sql opens the path again.
+type lasting struct{ driver.Connector }
+
+func (l lasting) Connect(ctx context.Context) (driver.Conn, error) {
+	c, err := l.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q, ok := c.(driver.QueryerContext)
+	if !ok {
+		return nil, errors.Join(errors.New("the SQLite driver can't cancel queries"), c.Close())
+	}
+	return struct {
+		driver.Conn
+		driver.QueryerContext
+	}{c, q}, nil
 }
 
 func (r *Reader) load() error {
@@ -140,10 +173,10 @@ func (r *Reader) load() error {
 		return nil
 	}
 	r.reason = "IFNULL((SELECT reason FROM skipped WHERE dir_id = id), '')"
-	return r.loadCoverage()
+	return r.loadCoverage(version)
 }
 
-func (r *Reader) loadCoverage() error {
+func (r *Reader) loadCoverage(version int) error {
 	s := &r.summary
 	var exclude sql.NullString
 	var oneFilesystem sql.NullBool
@@ -170,7 +203,14 @@ func (r *Reader) loadCoverage() error {
 		}
 		s.Missing[reason] = n
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Version 2 has a row for every excluded folder. Any other path can be a file or nothing.
+	if version == 2 && s.Scope != nil && int64(len(s.Scope.Exclude)) > s.Missing[Excluded] {
+		s.Missing = nil
+	}
+	return nil
 }
 
 func unixTime(sec sql.NullInt64) time.Time {
