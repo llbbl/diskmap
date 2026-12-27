@@ -78,7 +78,7 @@ func read(path string) (*File, error) {
 	case made.Format > format:
 		return nil, fmt.Errorf("it has format %d, from a newer diskmap. This one reads format %d", made.Format, format)
 	case made.Format != format:
-		return nil, fmt.Errorf("it has format %d instead of %d", made.Format, format)
+		return nil, fmt.Errorf("it has format %d, and this diskmap reads format %d. %s", made.Format, format, makeNew)
 	}
 	f := &File{Code: fmt.Sprintf("%x", sha256.Sum256(data))[:12]}
 	if err := json.Unmarshal(data, &f.plan, json.RejectUnknownMembers(true)); err != nil {
@@ -109,7 +109,8 @@ func read(path string) (*File, error) {
 }
 
 // Check makes the plan again, from the index that the file names, and returns the part of the new
-// plan that the file still has. The error is Refused if anything but left out entries differs.
+// plan that the file selects. Any selection is fine, whatever was in the file when it was saved,
+// but the error is Refused if an entry isn't exactly the one in the new plan.
 func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 	old := &f.plan
 	if path, err := filepath.Abs(old.Index); err != nil || path != old.Index {
@@ -124,8 +125,8 @@ func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 		return nil, Refused{fmt.Sprintf("Its index is gone or was replaced: %v. %s", err, makeNew)}
 	case err != nil:
 		return nil, err
-	case !made.ScanEnded.Equal(old.ScanEnded):
-		return nil, Refused{"Its index now has a scan that ended at another time: " + old.Index + ". " + makeNew}
+	case made.ScanID != old.ScanID, !made.ScanEnded.Equal(old.ScanEnded):
+		return nil, Refused{"Its index now has another scan: " + old.Index + ". " + makeNew}
 	}
 
 	var why Refused
@@ -209,6 +210,7 @@ func (e Entry) changes(now Entry) string {
 		e.Allocated != now.Allocated || !e.Newest.Equal(now.Newest), fmt.Sprintf("its files changed, and are now %s, %s and %s with %s, %s allocated, the newest from %s",
 		text.Count(now.Files, "file"), text.Count(now.Folders, "folder"), text.Count(now.Links, "link"),
 		text.Size(now.Logical), text.Size(now.Allocated), now.Newest.Format("2006-01-02 15:04:05")))
+	differs(len(all) == 0 && e.Contents != now.Contents, "its files changed: some have another name, size or time")
 	differs(!slices.Equal(e.Warnings, now.Warnings), "its warnings changed")
 	differs(len(all) == 0 && e.ID != now.ID, "its ID is now "+now.ID)
 	return strings.Join(all, "; ")

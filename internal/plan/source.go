@@ -1,7 +1,11 @@
 package plan
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -201,6 +205,31 @@ type tree struct {
 	hardLinked            bool                    // some files are hard links to each other
 	other                 int                     // left out, because only regular files are covered
 	names                 []string
+	items                 [][sha256.Size]byte // a hash of each name, kind, size and time
+}
+
+// add notes an item. The times of folders are left out, because looking into one in Finder can
+// change them.
+func (t *tree) add(rel string, kind uint32, st *unix.Stat_t) {
+	b := append([]byte(rel), 0)
+	b = binary.BigEndian.AppendUint32(b, kind)
+	if kind != unix.S_IFDIR {
+		sec, nsec := st.Mtim.Unix()
+		for _, n := range []int64{st.Size, sec, nsec} {
+			b = binary.BigEndian.AppendUint64(b, uint64(n))
+		}
+	}
+	t.items = append(t.items, sha256.Sum256(b))
+}
+
+// contents doesn't depend on the order in which the items were read.
+func (t *tree) contents() string {
+	slices.SortFunc(t.items, func(a, b [sha256.Size]byte) int { return bytes.Compare(a[:], b[:]) })
+	h := sha256.New()
+	for _, item := range t.items {
+		h.Write(item[:])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 type folder struct {
@@ -358,6 +387,7 @@ func (i *inspection) item(in folder, rel string, st *unix.Stat_t) error {
 	case id.dev != i.from.id.dev:
 		return fmt.Errorf("%s is on another filesystem", rel)
 	}
+	i.found.add(rel, kind, st)
 	switch kind {
 	case unix.S_IFDIR:
 		i.found.folders++

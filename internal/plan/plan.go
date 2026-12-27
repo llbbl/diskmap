@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	format = 1
+	format = 2
 	// Margin is the free space that must be left on a destination.
 	Margin = 1 << 30
 )
@@ -48,6 +48,7 @@ type Plan struct {
 	ID           string         `json:"id"`
 	Created      time.Time      `json:"created"`
 	Index        string         `json:"index"`
+	ScanID       string         `json:"scan_id"` // empty if the index is too old to have one
 	ScanEnded    time.Time      `json:"scan_ended"`
 	Destinations []*Destination `json:"destinations"` // only those of entries
 	Entries      []Entry        `json:"entries"`
@@ -97,6 +98,7 @@ type Entry struct {
 	Logical         int64     `json:"logical_bytes"`
 	Allocated       int64     `json:"allocated_bytes"`
 	Newest          time.Time `json:"newest"`
+	Contents        string    `json:"contents"` // a hash of the names, kinds, sizes and times of everything in it
 	Reason          string    `json:"reason"`
 	Warnings        []string  `json:"warnings"`
 
@@ -201,7 +203,7 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 		return nil, err
 	}
 	p := &planner{Request: req, report: r, protected: map[fileID]string{}, routes: map[fileID][]route{}, known: map[string]*Destination{},
-		Plan: &Plan{Format: format, ID: rand.Text(), Created: time.Now(), Index: path, ScanEnded: r.Summary.FinishedAt,
+		Plan: &Plan{Format: format, ID: rand.Text(), Created: time.Now(), Index: path, ScanID: r.Summary.ID, ScanEnded: r.Summary.FinishedAt,
 			Destinations: []*Destination{}, Entries: []Entry{}, About: r.About(), RulesChanged: r.RulesChanged,
 			Unjudged: r.Undecided, lookup: req.Volume, file: r.File()}}
 	if err := p.loadConfig(); err != nil {
@@ -342,7 +344,7 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	live.Newest = found.newest
 	e := Entry{Source: from.path, DestinationName: to.name, Destination: to.target, Kind: Folder,
 		Files: found.files, Folders: found.folders, Links: found.links, Logical: found.logical, Allocated: found.allocated,
-		Newest: found.newest, IdleDays: max(0, p.report.AsOf.Unix()-found.newest.Unix()) / (24 * 60 * 60),
+		Newest: found.newest, Contents: found.contents(), IdleDays: max(0, p.report.AsOf.Unix()-found.newest.Unix()) / (24 * 60 * 60),
 		Reason: live.ExplainUse(), Needs: found.needs, Warnings: p.warnings(found), Dir: row.Dir, Indexed: indexed, from: from, names: found.names}
 	if row.FilesOnly {
 		e.Kind = Files

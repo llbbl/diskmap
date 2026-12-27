@@ -102,6 +102,9 @@ func (p *Plan) complete(ctx context.Context) error {
 	if p.RulesChanged {
 		return fmt.Errorf("the [rules] in the config differ from those stored in the index. To apply the new ones, run: %s", classify.Command(p.Index))
 	}
+	if p.ScanID == "" {
+		return errors.New("its index is from an older diskmap and has no scan ID, so a saved plan could be used with another scan. Scan or import again first")
+	}
 	if !utf8.ValidString(p.Index) {
 		return fmt.Errorf("the path of the index is not valid UTF-8: %q", p.Index)
 	}

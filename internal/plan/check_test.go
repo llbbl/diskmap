@@ -3,11 +3,13 @@ package plan
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/llbbl/diskmap/internal/classify"
+	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
@@ -203,9 +206,12 @@ func TestCheck_RefusesEdits(t *testing.T) {
 		"destination twice":   {func(p, _ object) { p["destinations"] = append(p["destinations"].([]any), destination(p)) }, "two destinations with the name nas"},
 		"index":               {top("index", "/none/x.db"), "gone or was replaced"},
 		"relative index":      {top("index", "x.db"), "path of its index was changed"},
-		"scan end":            {top("scan_ended", "2001-01-01T00:00:00Z"), "ended at another time"},
-		"newer format":        {func(p, _ object) { p["format"] = 2; p["new"] = 1 }, "from a newer diskmap"},
-		"older format":        {top("format", 0), "format 0 instead of 1"},
+		"scan end":            {top("scan_ended", "2001-01-01T00:00:00Z"), "now has another scan"},
+		"scan ID":             {top("scan_id", "x"), "now has another scan"},
+		"no scan ID":          {func(p, _ object) { delete(p, "scan_id") }, "now has another scan"},
+		"contents":            {set("contents", "x"), "its files changed: some have another name"},
+		"newer format":        {func(p, _ object) { p["format"] = format + 1; p["new"] = 1 }, "from a newer diskmap"},
+		"older format":        {top("format", format-1), "it has format 1, and this diskmap reads format 2. Make a new plan"},
 		"format of the wrong": {top("format", "1"), "format"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -298,9 +304,13 @@ func TestCheck_AfterChanges(t *testing.T) {
 			w.check(os.Symlink(at+"2", at))
 		}, []string{"gone or was replaced", newPlan}},
 		"another scan": {func(w *world, path string) {
-			time.Sleep(1100 * time.Millisecond) // the end of a scan is stored in seconds
 			w.check(os.Rename(w.scan(w.home), index(w, path)))
-		}, []string{"ended at another time", newPlan}},
+		}, []string{"now has another scan", newPlan}},
+		"renamed file": {func(w *world, _ string) {
+			w.check(os.Rename(w.old+"/sub/small", w.old+"/sub/other"))
+		}, []string{"~/Documents/old: its files changed: some have another name, size or time"}},
+		"renamed folder":     {func(w *world, _ string) { w.check(os.Rename(w.old+"/sub", w.old+"/sub2")) }, []string{"some have another name, size or time"}},
+		"folder looked into": {func(w *world, _ string) { w.check(os.Chtimes(w.old+"/sub", time.Now(), time.Now())) }, nil},
 		"scan without a classification": {func(w *world, path string) {
 			res, err := walk.Scan(w.t.Context(), walk.Request{Roots: []string{w.home}, OneFilesystem: true, DataDir: w.data}, nil)
 			w.check(err)
@@ -327,6 +337,71 @@ func TestCheck_AfterChanges(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCheck_TellsScansOfTheSameSecondApart(t *testing.T) {
+	w := newWorld(t)
+	for range 5 {
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+		path := w.saved()
+		f, err := Read(t.Context(), path)
+		w.check(err)
+		w.file(w.home+"/new2", 1, 1)
+		other := w.scan(w.home)
+		r, err := index.Open(other)
+		w.check(err)
+		ended := r.Summary().FinishedAt
+		w.check(r.Close())
+		if !ended.Equal(f.plan.ScanEnded) {
+			continue
+		}
+		w.check(os.Rename(other, f.plan.Index))
+		if p, _, err := w.recheck(path); p != nil || err == nil || !strings.Contains(err.Error(), "now has another scan") {
+			t.Errorf("%+v, err = %v", p, err)
+		}
+		return
+	}
+	t.Skip("no two scans ended in the same second")
+}
+
+// The file is a selection from what a new plan has, not a record of what was in the first one.
+func TestCheck_AcceptsAnEntryOfANewerPlan(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Music/new", 1, 1)
+	w.file(w.home+"/Music/album/x", big, 800)
+	path := w.saved()
+	_, code, err := w.recheck(path)
+	w.check(err)
+	f, err := Read(t.Context(), path)
+	w.check(err)
+	w.mirror(w.home+"/Music", w.drive+"/Music")
+	newer, err := Make(t.Context(), w.request(f.plan.Index))
+	w.check(err)
+	i := slices.IndexFunc(newer.Entries, func(e Entry) bool { return e.Source == w.home+"/Music/album" })
+	if i < 0 {
+		t.Fatalf("entries %q", w.moves(newer))
+	}
+	w.edit(path, func(plan, _ object) { plan["entries"] = append(plan["entries"].([]any), newer.Entries[i]) })
+	p, other, err := w.recheck(path)
+	w.check(err)
+	if len(p.Entries) != 3 || other == code || p.Destinations[0].Need != newer.Destinations[0].Need {
+		t.Errorf("entries %q, codes %s and %s", w.moves(p), code, other)
+	}
+}
+
+func TestSave_NeedsAScanID(t *testing.T) {
+	w := newWorld(t)
+	p := w.make()
+	db, err := sql.Open("sqlite", p.Index)
+	w.check(err)
+	_, err = db.Exec("ALTER TABLE scans DROP COLUMN scan_id; PRAGMA user_version=3")
+	w.check(errors.Join(err, db.Close()))
+	if p, err = Make(t.Context(), w.request(p.Index)); err != nil || len(p.Entries) == 0 {
+		t.Fatalf("no preview for an older index: %v", err)
+	}
+	if path, err := p.Save(t.Context(), w.data); path != "" || err == nil || !strings.Contains(err.Error(), "has no scan ID") {
+		t.Errorf("saved %q, %v", path, err)
 	}
 }
 
