@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -193,10 +194,7 @@ func TestOpen_SwappedSidesReverse(t *testing.T) {
 		t.Fatalf("%d and %d rows, want 9", len(rows), len(reversed))
 	}
 	for i, r := range reversed {
-		if r.swapped(); r.State == Added && rows[i].State == Removed {
-			r.State = Removed // swapped only turns removed into added
-		}
-		if r != rows[i] {
+		if r.swapped(); r != rows[i] {
 			t.Errorf("row %d is %+v, want %+v", i, r, rows[i])
 		}
 	}
@@ -205,6 +203,9 @@ func TestOpen_SwappedSidesReverse(t *testing.T) {
 	}
 	if warned(c, Reversed) || !warned(back, Reversed) || !warned(c, ExcludesChanged) || !warned(back, ExcludesChanged) {
 		t.Errorf("warnings %v and %v", c.Warnings, back.Warnings)
+	}
+	if !equal(c.Swapped(), back) || !equal(back.Swapped(), c) {
+		t.Errorf("Swapped differs from comparing again:\n%+v\n%+v", c.Swapped(), back)
 	}
 }
 
@@ -444,6 +445,9 @@ func TestOpen_ConflictingSizesOfHardLinks(t *testing.T) {
 			if got := c.Roots[0].Delta(); got != tc.delta || back.Roots[0].Delta() != -tc.delta {
 				t.Errorf("overall change %d, and %d the other way round", got, back.Roots[0].Delta())
 			}
+			if !equal(c.Swapped(), back) {
+				t.Errorf("Swapped differs from comparing again:\n%+v\n%+v", c.Swapped(), back)
+			}
 			for _, c := range []*Comparison{c, back} {
 				if n := c.Total(Unresolved, 0).Rows; n != len(tc.want) || c.Total(Growth, 0).Rows+c.Total(Shrinkage, 0).Rows != 0 {
 					t.Errorf("%d unknown rows, increases %v, decreases %v", n, c.Total(Growth, 0), c.Total(Shrinkage, 0))
@@ -518,6 +522,46 @@ func TestOpen_ScansWithAnotherExclusion(t *testing.T) {
 	}
 }
 
+// The IDs lead to the folder of the row in the file that was read.
+func TestOpenFiles_IDsAndFiles(t *testing.T) {
+	before, after := sample()
+	before = append(before, skipped("/r/lost", index.Unreadable))
+	after = append(after, file("/r/lost/a", 9))
+	inputs := []Input{{Path: scan{shuffle: true}.build(t, before...)}, {Path: scan{shuffle: true}.build(t, after...)}}
+	for range 2 {
+		c, err := OpenFiles(t.Context(), inputs[0], inputs[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		inputs[0].File, inputs[1].File = c.OldFile, c.NewFile
+		for _, row := range page(t, c, All, 0, 100) {
+			if (row.OldDir == 0) != (row.State == Added) || (row.NewDir == 0) != (row.State == Removed) {
+				t.Errorf("%+v", row)
+			}
+			for i, dir := range []int64{row.OldDir, row.NewDir} {
+				if dir == 0 {
+					continue
+				}
+				r, err := index.OpenFile(inputs[i].Path, inputs[i].File)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if path, err := r.Path(t.Context(), dir); err != nil || path != row.Path {
+					t.Errorf("folder %d of side %d is %s, want %s, err = %v", dir, i, path, row.Path, err)
+				}
+				_ = r.Close()
+			}
+		}
+		inputs[0], inputs[1] = inputs[1], inputs[0]
+	}
+	if err := os.Rename(scan{}.build(t), inputs[1].Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFiles(t.Context(), inputs[0], inputs[1]); !errors.Is(err, index.ErrReplaced) || !strings.Contains(err.Error(), inputs[1].Path) {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestOpen_Refuses(t *testing.T) {
 	a, b := scan{}.build(t, file("/r/x", 1)), scan{}.build(t, file("/r/x", 2))
 	linked := filepath.Join(filepath.Dir(a), "linked.db")
@@ -537,4 +581,11 @@ func TestOpen_Refuses(t *testing.T) {
 	if _, err := Open(ctx, a, b); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
 	}
+}
+
+// equal leaves out when the files were last read, which reading them again changes.
+func equal(a, b *Comparison) bool {
+	x, y := *a, *b
+	x.OldFile, x.NewFile, y.OldFile, y.NewFile = nil, nil, nil, nil
+	return reflect.DeepEqual(x, y) && index.SameFile(a.OldFile, b.OldFile) && index.SameFile(a.NewFile, b.NewFile)
 }

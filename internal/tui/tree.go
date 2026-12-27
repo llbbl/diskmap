@@ -230,6 +230,7 @@ func (t *tree) rows() (rows []row, at int) {
 // goal is a folder to select, however far down in the tree it is.
 type goal struct {
 	dir   int64
+	path  string  // of dir, which shows that it is the right one
 	chain []int64 // the folders that lead there, nil until they are known
 	open  bool    // show what is in it, too
 }
@@ -242,8 +243,8 @@ type chainMsg struct {
 }
 
 // find selects a folder once the ones above it are loaded.
-func (t *tree) find(dir int64, open bool) tea.Cmd {
-	g, reader := &goal{dir: dir, open: open}, t.reader
+func (t *tree) find(dir int64, path string, open bool) tea.Cmd {
+	g, reader := &goal{dir: dir, path: path, open: open}, t.reader
 	t.goal, t.inspect = g, false
 	return func() tea.Msg {
 		chain, err := reader.Chain(context.Background(), dir)
@@ -256,7 +257,7 @@ func (m *model) found(msg chainMsg) tea.Cmd {
 		return nil
 	}
 	if msg.err != nil && msg.reader != m.open.reader {
-		return m.open.find(msg.goal.dir, msg.goal.open) // swap closed the reader meanwhile
+		return m.open.find(msg.goal.dir, msg.goal.path, msg.goal.open) // swap closed the reader meanwhile
 	}
 	if msg.err != nil {
 		m.open.goal = nil
@@ -294,6 +295,11 @@ func (m *model) seek() tea.Cmd {
 			return nil
 		}
 		n = n.kids[i]
+	}
+	if n.path() != t.goal.path {
+		t.goal = nil
+		m.notice = "Another program has changed this scan, so the folder can't be shown."
+		return nil
 	}
 	open := t.goal.open
 	t.goal, t.sel, t.note = nil, n, false

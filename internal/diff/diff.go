@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"io/fs"
 	"math"
 	"os"
 
@@ -37,8 +38,9 @@ const (
 // Row is a folder that differs. Rows never overlap: one that is on a single side stands for all
 // that is below it, and one on both sides only for the files directly in it.
 type Row struct {
-	Path  string
-	State State
+	Path           string
+	OldDir, NewDir int64 // the folder's ID in each index, 0 if it isn't there
+	State          State
 	// FilesOnly means that the row covers just the files directly in the folder. Without it, a
 	// folder on both sides is one whose folders are all missing from one of them.
 	FilesOnly bool
@@ -97,53 +99,82 @@ const (
 // Comparison is the result. It is in memory, so what happens to the files later doesn't matter.
 type Comparison struct {
 	Old, New         index.Summary
-	Roots            []Root   // sorted by path; the overall change is only here, never a sum of rows
-	OnlyOld, OnlyNew []string // roots of one side, which are not compared
+	OldFile, NewFile fs.FileInfo // identify the files that were read, for index.OpenFile
+	Roots            []Root      // sorted by path; the overall change is only here, never a sum of rows
+	OnlyOld, OnlyNew []string    // roots of one side, which are not compared
 	Warnings         []Warning
 
 	rows   [selections][]*Row
+	totals [selections]Total
 	states map[State]Total
+}
+
+// Input is an index to compare.
+type Input struct {
+	Path string      // not a link
+	File fs.FileInfo // that must be at Path, or nil for whatever is there
+}
+
+func (i Input) open(there fs.FileInfo) (*index.Reader, error) {
+	if i.File != nil {
+		there = i.File
+	}
+	r, err := index.OpenFile(i.Path, there)
+	if errors.Is(err, index.ErrReplaced) {
+		err = fmt.Errorf("%s: %w", i.Path, err)
+	}
+	return r, err
 }
 
 // Open compares two indexes by the names of their folders. Neither path may be a link.
 func Open(ctx context.Context, oldPath, newPath string) (*Comparison, error) {
-	a, err := os.Lstat(oldPath)
+	return OpenFiles(ctx, Input{Path: oldPath}, Input{Path: newPath})
+}
+
+// OpenFiles is like Open, but returns index.ErrReplaced if another file is at one of the paths.
+func OpenFiles(ctx context.Context, before, after Input) (*Comparison, error) {
+	a, err := os.Lstat(before.Path)
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.Lstat(newPath)
+	b, err := os.Lstat(after.Path)
 	if err != nil {
 		return nil, err
 	}
 	if os.SameFile(a, b) {
 		return nil, ErrSame
 	}
-	oldReader, err := index.Open(oldPath)
+	oldReader, err := before.open(a)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = oldReader.Close() }() // both are only read
-	newReader, err := index.Open(newPath)
+	newReader, err := after.open(b)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = newReader.Close() }()
-	before, err := load(ctx, oldReader)
+	left, err := load(ctx, oldReader)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", oldPath, err)
+		return nil, fmt.Errorf("%s: %w", before.Path, err)
 	}
-	after, err := load(ctx, newReader)
+	right, err := load(ctx, newReader)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", newPath, err)
+		return nil, fmt.Errorf("%s: %w", after.Path, err)
 	}
 	// The names take time to read and only matter without a record of what was left out.
-	if !before.recorded() || !after.recorded() {
+	if !left.recorded() || !right.recorded() {
 		seed := maphash.MakeSeed()
-		if err := errors.Join(before.readNames(ctx, oldReader, seed), after.readNames(ctx, newReader, seed)); err != nil {
+		if err := errors.Join(left.readNames(ctx, oldReader, seed), right.readNames(ctx, newReader, seed)); err != nil {
 			return nil, fmt.Errorf("read file names: %w", err)
 		}
 	}
-	return compare(ctx, before, after)
+	c, err := compare(ctx, left, right)
+	if err != nil {
+		return nil, err
+	}
+	c.OldFile, c.NewFile = oldReader.File(), newReader.File()
+	return c, nil
 }
 
 // Page returns up to limit rows, the largest change first and then by path, after skipping
@@ -162,9 +193,11 @@ func (c *Comparison) Page(s Selection, offset, limit int) ([]Row, error) {
 
 // Total adds up the selected rows from offset on.
 func (c *Comparison) Total(s Selection, offset int) Total {
-	var t Total
-	for _, row := range c.rows[s][min(max(0, offset), len(c.rows[s])):] {
-		t.add(row)
+	t := c.totals[s]
+	for _, row := range c.rows[s][:min(max(0, offset), len(c.rows[s]))] {
+		t.Rows--
+		t.Old -= row.Old
+		t.New -= row.New
 	}
 	return t
 }

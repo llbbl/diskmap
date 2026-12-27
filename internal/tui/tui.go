@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
@@ -47,6 +51,7 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 	interrupted := ctx.Err() != nil
 	stop() // from here on, another signal ends a wait that takes too long
 	m.dropReport()
+	m.dropComparison()
 
 	if j := m.job; j != nil && (m.leaving || !j.finished) {
 		if !j.finished {
@@ -81,6 +86,7 @@ const (
 type scan struct {
 	index.Snapshot
 	summary index.Summary
+	file    fs.FileInfo // that the summary is from
 	err     error
 }
 
@@ -104,14 +110,18 @@ type model struct {
 	loading bool
 	listErr error
 	scans   []scan
-	cursor  int // in scans
+	cursor  int   // in scans
+	mark    *scan // to compare with another one, nil if none
+
+	comparison *comparison // nil unless History shows one
 
 	opening  int            // the latest request
 	pending  string         // the index being opened, if any
 	openFrom page           // where the user asked for it
+	target   *target        // what to show in it, nil for all of it
 	open     *tree          // the selected scan, which only the user replaces
 	report   *reports       // on the open scan, nil until the user wants to see it
-	closing  sync.WaitGroup // reports
+	closing  sync.WaitGroup // reports and comparisons
 
 	checking  bool
 	findings  []doctor.Finding
@@ -170,7 +180,7 @@ func listScans() ([]scan, error) {
 		scans[i].Snapshot = s
 		r, err := index.Open(s.Path)
 		if err == nil {
-			scans[i].summary = r.Summary()
+			scans[i].summary, scans[i].file = r.Summary(), r.File()
 			err = r.Close()
 		}
 		scans[i].err = err
@@ -187,19 +197,25 @@ func (m *model) latest() *scan {
 	return nil
 }
 
-func (m *model) openScan(path string) tea.Cmd {
+func (m *model) openScan(path string) tea.Cmd { return m.openFile(diff.Input{Path: path}, nil) }
+
+// openFile opens a scan, and then shows a folder in it if to isn't nil.
+func (m *model) openFile(in diff.Input, to *target) tea.Cmd {
 	m.opening++
-	m.pending, m.openFrom = path, m.page
-	request := m.opening
+	m.pending, m.openFrom, m.target = in.Path, m.page, to
+	request, path := m.opening, in.Path
 	var same *index.Reader
 	if m.open != nil && m.open.path == path {
 		same = m.open.reader
 	}
 	return func() tea.Msg {
-		if same != nil && !same.Replaced() {
+		if to == nil && same != nil && !same.Replaced() {
 			return openedMsg{request: request, path: path}
 		}
-		r, err := index.Open(path)
+		r, err := index.OpenFile(path, in.File)
+		if err == nil && to != nil && !to.in(r) {
+			r, err = nil, errors.Join(index.ErrReplaced, r.Close())
+		}
 		return openedMsg{request, path, r, err == nil && same != nil && same.SameScan(context.Background(), r), err}
 	}
 }
@@ -216,6 +232,18 @@ func (m *model) follow() {
 		m.job = nil
 	}
 	m.page, m.scroll, m.back = browsePage, 0, homePage
+}
+
+// reveal shows a folder of the open scan in Browse. Esc leads from there to the page back.
+func (m *model) reveal(dir int64, path string, inside bool, back page) tea.Cmd {
+	// Another scan that is still being opened must not take the place of this one.
+	if m.target != nil || m.pending != m.open.path {
+		m.opening++
+		m.pending, m.target = "", nil
+	}
+	cmd := m.show(browsePage)
+	m.back = back
+	return tea.Batch(cmd, m.open.find(dir, path, inside))
 }
 
 func closeReader(r *index.Reader) tea.Cmd {
@@ -269,6 +297,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.found(msg)
 	case reportMsg:
 		return m, m.reported(msg)
+	case comparedMsg:
+		m.compared(msg)
 	case findingsMsg:
 		m.checking, m.findings, m.checkedAt = false, msg, m.now()
 	case planMsg:
@@ -304,6 +334,10 @@ func (m *model) listed(msg scansMsg) tea.Cmd {
 			m.cursor = i
 		}
 	}
+	if m.mark != nil && m.listErr == nil && !slices.ContainsFunc(m.scans, m.marked) {
+		m.mark = nil
+		m.notice = "The marked scan is gone or can't be read, so it is no longer marked."
+	}
 	path := ""
 	if m.open != nil {
 		path = m.open.path // it may be classified by now
@@ -311,7 +345,7 @@ func (m *model) listed(msg scansMsg) tea.Cmd {
 		path = s.Path
 	}
 	from := homePage // nobody asked, so stay on this page
-	if m.pending != "" && m.pending == path {
+	if m.pending != "" && m.pending == path && m.target == nil {
 		from = m.openFrom
 	} else if m.pending != "" || path == "" {
 		return nil
@@ -328,9 +362,13 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		}
 		return closeReader(msg.reader)
 	}
-	m.pending = ""
+	to := m.target
+	m.pending, m.target = "", nil
 	if msg.err != nil {
 		m.notice = "This scan can't be opened: " + errText(msg.err)
+		if to != nil && errors.Is(msg.err, index.ErrReplaced) {
+			m.notice = "The scan that was compared is no longer at its path. Press r to compare again."
+		}
 		return nil
 	}
 	if msg.reader == nil {
@@ -355,6 +393,15 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 	m.follow()
 	if m.page == reportsPage {
 		cmds = append(cmds, m.loadReport())
+	}
+	if to != nil {
+		if !msg.same {
+			m.notice = "Browse has another scan open now: " + when(m.open.summary) + m.age(msg.path) + ", " + clean(filepath.Base(msg.path))
+		}
+		if m.page == browsePage {
+			m.back = historyPage
+		}
+		cmds = append(cmds, m.open.find(to.dir, to.path, to.open))
 	}
 	return tea.Batch(cmds...)
 }
@@ -425,6 +472,10 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 			return tea.Batch(m.refresh(), m.check())
 		case reportsPage:
 			return tea.Batch(m.refresh(), m.loadReport())
+		case historyPage:
+			if v := m.comparison; v != nil {
+				return tea.Batch(m.refresh(), m.compare(diff.Input{Path: v.old.Path}, diff.Input{Path: v.new.Path}))
+			}
 		}
 		return m.refresh()
 	}
@@ -438,6 +489,12 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 			return cmd
 		}
 	case historyPage:
+		if m.comparison != nil {
+			return m.compareKey(key)
+		}
+		if key == "c" {
+			return m.pick()
+		}
 		m.cursor, _ = move(key, m.cursor, len(m.scans), m.pageStep())
 		if key == "enter" && m.cursor < len(m.scans) {
 			return m.openScan(m.scans[m.cursor].Path)

@@ -100,10 +100,16 @@ func OpenFile(path string, file fs.FileInfo) (*Reader, error) {
 	// replaced the file, such as a link.
 	if replaced := CheckFile(path, file); replaced != nil && err != nil {
 		return nil, replaced
-	} else if err == nil && (replaced != nil || file != nil && !os.SameFile(file, r.file)) {
+	} else if err == nil && (replaced != nil || file != nil && !SameFile(file, r.file)) {
 		return nil, errors.Join(ErrReplaced, r.Close())
 	}
 	return r, err
+}
+
+// SameFile reports whether both describe the same index. A finished one is never written to, so if its
+// size or time changed, something else has put other contents in the file.
+func SameFile(a, b fs.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 // CheckFile returns ErrReplaced unless file is at path, or is nil. It doesn't follow a link.
@@ -111,7 +117,7 @@ func CheckFile(path string, file fs.FileInfo) error {
 	if file == nil {
 		return nil
 	}
-	if st, err := os.Lstat(path); err != nil || !os.SameFile(st, file) {
+	if st, err := os.Lstat(path); err != nil || !SameFile(st, file) {
 		return ErrReplaced
 	}
 	return nil
@@ -330,7 +336,7 @@ const childrenQuery = `
 // false if that can't be told.
 func (r *Reader) Replaced() bool {
 	st, err := os.Lstat(r.path)
-	return err == nil && !os.SameFile(st, r.file)
+	return err == nil && !SameFile(st, r.file)
 }
 
 // File identifies the open file for OpenFile.

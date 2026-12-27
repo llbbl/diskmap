@@ -393,7 +393,7 @@ func (r *Reader) copyTo(ctx context.Context, path string) (err error) {
 	// Another file can be at the path for a moment, and replace only sees what is there later.
 	if st, err := from.Stat(); err != nil {
 		return err
-	} else if !os.SameFile(st, r.file) {
+	} else if !SameFile(st, r.file) {
 		return ErrReplaced
 	}
 	to, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -530,7 +530,7 @@ func (r *Reader) replace(ctx context.Context, path string) error {
 	defer unlock()
 	if st, err := os.Lstat(r.path); err != nil && !os.IsNotExist(err) {
 		return err
-	} else if err != nil || !os.SameFile(st, r.file) {
+	} else if err != nil || !SameFile(st, r.file) {
 		return ErrReplaced
 	}
 	if err := ctx.Err(); err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
@@ -145,7 +146,7 @@ func (a *app) hides(unwanted string) {
 // selectedRow returns the line with the cursor.
 func (a *app) selectedRow() string {
 	for line := range strings.Lines(a.text()) {
-		if strings.HasPrefix(line, "> ") {
+		if strings.HasPrefix(line, ">") {
 			return strings.TrimSpace(line)
 		}
 	}
@@ -708,16 +709,32 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 		"asking":  func() { a.job = &job{}; a.asking = true },
 		"leaving": func() { a.job = &job{}; a.leaving = true },
 		"failed":  func() { a.press("6"); a.job = &job{finished: true, err: errors.New(hostile)} },
-		"notice":  func() { a.press("1"); a.notice = clean(strings.Repeat(hostile, 20)) },
-		"help":    func() { a.press("1", "?") },
+		"marked": func() {
+			a.press("4")
+			a.mark = &a.scans[0]
+			a.scans = append(a.scans, scan{err: errors.New(hostile)})
+		},
+		"comparing":  func() { a.press("4"); a.compare(diff.Input{Path: hostile}, diff.Input{Path: hostile}) },
+		"no result":  func() { a.press("4"); a.settle(a.compare(diff.Input{Path: hostile}, diff.Input{Path: hostile})) },
+		"comparison": func() { compareHostile(a, t); a.press("g") },
+		"added row":  func() { compareHostile(a, t); a.press("g", "down", "down") },
+		"unknown row": func() {
+			compareHostile(a, t)
+			a.press("end")
+			a.shows(`index: bad\x1b`, `New scan, excluded: bad\x1b[2J`, `New scan, missing: contents of 2 folders bad\x1b[2J`)
+		},
+		"notice": func() { a.press("1"); a.notice = clean(strings.Repeat(hostile, 20)) },
+		"help":   func() { a.press("1", "?") },
 	}
 	for state, enter := range states {
 		t.Run(state, func(t *testing.T) {
 			a.job, a.asking, a.leaving, a.help, a.form = nil, false, false, false, form{}
+			a.dropComparison()
+			a.mark = nil
 			a.page, a.open.inspect = homePage, false
 			a.send(tea.WindowSizeMsg{Width: 200, Height: 60})
 			enter()
-			for _, size := range [][2]int{{200, 60}, {80, 24}, {40, 8}, {20, 5}, {10, 3}, {1, 1}} {
+			for _, size := range [][2]int{{200, 60}, {80, 24}, {40, 8}, {30, 8}, {20, 5}, {10, 3}, {1, 1}} {
 				a.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 				lines := strings.Split(a.text(), "\n")
 				if len(lines) > size[1] {
@@ -731,12 +748,36 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 						t.Errorf("%v: unsafe line %q", size, line)
 					}
 				}
-				if state == "browse" && size[1] >= 3 && !strings.Contains(a.text(), ">") {
+				if (state == "browse" || strings.HasSuffix(state, " row") || state == "comparison") && size[1] >= 3 && !strings.Contains(a.text(), ">") {
 					t.Errorf("%v: the selected row is not visible:\n%s", size, a.text())
 				}
 			}
 		})
 	}
+}
+
+// compareHostile shows a comparison that has unsafe names in every place.
+func compareHostile(a *app, t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	path := func(name string) string { return "/r/" + hostile + name }
+	before := walked(t, dir, scanEnd, map[string]int64{path("both/x"): 1, path("odd/"): 0})
+	after := walked(t, dir, scanEnd, map[string]int64{path("both/x"): 2, path("odd/x"): 1, path("new/x"): 9, path("odd2/"): 0, path("odd3/"): 0})
+	for _, path := range []string{before, after} {
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(`UPDATE skipped SET reason = ?; UPDATE scans SET source = ?`, hostile, hostile)
+		if err := errors.Join(err, db.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.press("4")
+	a.settle(a.compare(diff.Input{Path: before}, diff.Input{Path: after}))
+	c := a.comparison.result
+	c.Old.Roots, c.OnlyNew, c.Roots[0].Path = []string{hostile}, []string{hostile}, hostile
+	c.Warnings, c.New.Scope.Exclude = append(c.Warnings, hostile), []string{hostile}
 }
 
 func TestScreen_ScrollsOnASmallTerminal(t *testing.T) {

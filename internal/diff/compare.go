@@ -108,7 +108,9 @@ func (s *side) readNames(ctx context.Context, r *index.Reader, seed maphash.Seed
 
 // recorded reports whether the index says what the scan left out. A gdu export lists the folders
 // it couldn't read, but not those it was told to ignore.
-func (s *side) recorded() bool { return s.Missing != nil && s.Scope != nil }
+func recorded(s index.Summary) bool { return s.Missing != nil && s.Scope != nil }
+
+func (s *side) recorded() bool { return recorded(s.Summary) }
 
 // crossed reports whether the scan could enter other filesystems below a root.
 func (s *side) crossed() bool { return s.Scope == nil || !s.Scope.OneFilesystem }
@@ -194,7 +196,7 @@ func compare(ctx context.Context, before, after *side) (*Comparison, error) {
 	if len(c.Roots) == 0 {
 		return nil, ErrNoCommonRoot
 	}
-	c.warn(before, after, mounted, linked)
+	c.warn(mounted, linked)
 	c.arrange(k.rows)
 	return c, ctx.Err()
 }
@@ -205,7 +207,7 @@ func (k *comparer) both(path string, a, b int64) {
 		return
 	}
 	o, n := &k.old.nodes[a], &k.new.nodes[b]
-	row := &Row{Path: path, State: Unknown, Old: o.total, New: n.total, OldMissing: o.reason, NewMissing: n.reason}
+	row := &Row{Path: path, OldDir: a, NewDir: b, State: Unknown, Old: o.total, New: n.total, OldMissing: o.reason, NewMissing: n.reason}
 	same := bothLeftOut(o.reason, n.reason)
 	// Nothing below it can be compared, so one row says it all.
 	if o.reason != "" && len(o.children) == 0 || n.reason != "" && len(n.children) == 0 {
@@ -309,7 +311,7 @@ func (k *comparer) lackFiles(path string, a, b int64) (before, after index.Reaso
 // removed returns the row of folder id, which is in from but not in folder parent of to.
 func removed(from, to *side, id, parent int64, dir, path string, repeated bool) *Row {
 	n := &from.nodes[id]
-	row := &Row{Path: path, State: Removed, Old: n.total, OldMissing: n.reason,
+	row := &Row{Path: path, OldDir: id, State: Removed, Old: n.total, OldMissing: n.reason,
 		NewMissing: to.lacksFolder(parent, dir, n.name), Incomplete: n.incomplete}
 	// gdu writes U+FFFD for every byte that isn't valid UTF-8, so different names become equal.
 	if repeated || from.Source == "gdu" && strings.Contains(n.name, "\uFFFD") {
@@ -323,10 +325,31 @@ func removed(from, to *side, id, parent int64, dir, path string, repeated bool) 
 
 func (r *Row) swapped() *Row {
 	r.Old, r.New, r.OldMissing, r.NewMissing = r.New, r.Old, r.NewMissing, r.OldMissing
-	if r.State == Removed {
+	r.OldDir, r.NewDir = r.NewDir, r.OldDir
+	switch r.State {
+	case Removed:
 		r.State = Added
+	case Added:
+		r.State = Removed
 	}
 	return r
+}
+
+// Swapped is the same comparison the other way round. It doesn't read the indexes again.
+func (c *Comparison) Swapped() *Comparison {
+	s := &Comparison{Old: c.New, New: c.Old, OldFile: c.NewFile, NewFile: c.OldFile,
+		OnlyOld: c.OnlyNew, OnlyNew: c.OnlyOld, states: map[State]Total{}}
+	for _, r := range c.Roots {
+		s.Roots = append(s.Roots, Root{Path: r.Path, Old: r.New, New: r.Old})
+	}
+	var rows []*Row
+	for _, row := range c.rows[All] {
+		other := *row
+		rows = append(rows, other.swapped())
+	}
+	s.warn(slices.Contains(c.Warnings, OtherDrive), slices.Contains(c.Warnings, HardLinks))
+	s.arrange(rows)
+	return s
 }
 
 // mounts reports whether another drive could have been mounted at a root or above it, or below it
@@ -338,17 +361,18 @@ func mounts(root string, crossed bool) bool {
 	})
 }
 
-func (c *Comparison) warn(before, after *side, mounted, linked bool) {
+func (c *Comparison) warn(mounted, linked bool) {
+	before, after := c.Old, c.New
 	add := func(w Warning, applies bool) {
 		if applies {
 			c.Warnings = append(c.Warnings, w)
 		}
 	}
 	add(Reversed, !before.FinishedAt.IsZero() && !after.FinishedAt.IsZero() && before.FinishedAt.After(after.FinishedAt))
-	add(OldNotRecorded, !before.recorded())
-	add(NewNotRecorded, !after.recorded())
+	add(OldNotRecorded, !recorded(before))
+	add(NewNotRecorded, !recorded(after))
 	if before.Scope != nil && after.Scope != nil {
-		list := func(s *side) []string { return slices.Compact(slices.Sorted(slices.Values(s.Scope.Exclude))) }
+		list := func(s index.Summary) []string { return slices.Compact(slices.Sorted(slices.Values(s.Scope.Exclude))) }
 		add(ExcludesChanged, !slices.Equal(list(before), list(after)))
 		add(FilesystemsChanged, before.Scope.OneFilesystem != after.Scope.OneFilesystem)
 	}
@@ -377,6 +401,8 @@ func (c *Comparison) arrange(rows []*Row) {
 			s = Shrinkage
 		}
 		c.rows[s] = append(c.rows[s], row)
+		c.totals[s].add(row)
+		c.totals[All].add(row)
 		t := c.states[row.State]
 		t.add(row)
 		c.states[row.State] = t
