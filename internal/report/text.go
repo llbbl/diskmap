@@ -87,6 +87,8 @@ func (r *Report) filesText() (above, below []string) {
 	size := "over 100 MB"
 	if int64(r.Rules.MinUnusedSize) > LargeFile {
 		size = "of at least " + limit
+	} else if r.Rules.MinUnusedSize > 0 {
+		size += ", with at least " + limit + " allocated,"
 	}
 	above = append(above, fmt.Sprintf("Single files %s in your user data, not modified for more than %s. Check them before you act.",
 		size, text.Count(r.days, "day")))

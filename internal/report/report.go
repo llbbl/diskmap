@@ -126,6 +126,7 @@ type link struct {
 	dev, ino  uint64
 	dir       int64
 	allocated int64
+	mtime     int64
 	row       *Row
 }
 
@@ -410,7 +411,7 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search 
 			nodes[f.Dir].unclear, nodes[f.Dir].untimed = true, true
 		}
 		if f.Ino != 0 {
-			r.links = append(r.links, link{dev: f.Dev, ino: f.Ino, dir: f.Dir, allocated: f.Allocated})
+			r.links = append(r.links, link{dev: f.Dev, ino: f.Ino, dir: f.Dir, allocated: f.Allocated, mtime: f.Mtime})
 		}
 		if strings.EqualFold(f.Name, ".git") {
 			nodes[f.Dir].unit = true
@@ -457,6 +458,9 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search 
 	}
 	for _, files := range r.large {
 		slices.SortStableFunc(files, func(a, b index.File) int { return cmp.Compare(b.Size, a.Size) })
+	}
+	if search != nil {
+		r.dateLinks(large) // needs the links of all folders
 	}
 	r.countLinksOnce(nodes)
 	if search != nil {

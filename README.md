@@ -195,12 +195,16 @@ Large old files: 1 file, 10 GiB
               it. Archive route: nas.
 ```
 
-- Only files of at least `min_unused_size` are listed. Files in projects, git repos, packages such as `.photoslibrary`, build
-  output and caches are not, and neither are those in a folder that could be a repo because some of its contents are missing.
-  Any folder whose name has an extension counts as a package. Old files left out like this are added up below the list.
+- Only files over 100 MB are looked at, whatever the config says. Those with at least `min_unused_size` allocated are listed.
+- Files in projects, git repos, packages such as `.photoslibrary`, build output and caches aren't listed, and neither are those
+  in a folder that could be a repo because some of its contents are missing. Any folder whose name has an extension counts as a
+  package. Old files left out like this are added up below the list, except for projects, build output and caches.
+- The home folder itself is never taken for a repo. Old files directly in it are listed even if some of its contents are missing.
 - A folder that is old as a whole belongs to the report, so its files aren't repeated here. If the report leaves the folder
-  out because one file was used recently, the other old files in it are in neither list. A file with several hard links is
-  listed once, or not at all if one of its names is in a folder that the report or a cache section already covers.
+  out because one file was used recently, the other old files in it are in neither list.
+- A file with several hard links is listed once, or not at all if one of its names is in a folder that the report or a cache
+  section already covers. It is as new as the newest time that the scan has for any of its names, and a recent use of any name
+  that could be listed takes it off.
 - The counts for 90, 180 and 365 days go by modification time only. The list also asks Spotlight, with the limits of the
   report, and leaves out files used or changed within the days you chose. Without a date the last use is unknown, which doesn't
   mean unused.

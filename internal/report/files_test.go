@@ -1,6 +1,7 @@
 package report
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
 )
@@ -254,5 +256,142 @@ func TestLargeFiles_FoldersOfTheReportStayMentioned(t *testing.T) {
 	_, _, after := r.Text(LargeFiles)
 	if !slices.Equal(before, after) || !strings.Contains(strings.Join(after, "\n"), "1 folder") || !strings.Contains(strings.Join(after, "\n"), "in neither list") {
 		t.Errorf("before %q, after %q", before, after)
+	}
+}
+
+// A file can change between reading two of its names, so either one can have the newer time.
+func TestLargeFiles_NewestNameDecides(t *testing.T) {
+	items := []item{file(home+"/a/new", 1, 1), file(home+"/b/new", 1, 1), file(home+"/p/go.mod", 1, 1)}
+	var want []string
+	var windows [3]Total
+	var undated Total
+	var ino uint64
+	name := func(path string, days int64) item {
+		return item{path: path, size: gib, age: time.Duration(days) * day, ino: ino, undated: days == 0}
+	}
+	for _, tc := range []struct {
+		first, second int64 // days, 0 if unknown and negative in the future
+		windows       int   // that count it
+		undated       int
+	}{
+		{500, 400, 3, 0}, {500, 200, 2, 0}, {500, 100, 1, 0}, {500, 1, 0, 0}, {500, 0, 0, 1}, {500, -2, 0, 1},
+	} {
+		for _, days := range [][2]int64{{tc.first, tc.second}, {tc.second, tc.first}} {
+			for _, folder := range []string{"/a", "/b", "/p"} { // the same one, another one and a project
+				ino++
+				path := fmt.Sprintf("%s/a/%02d: %d or %d", home, ino, days[0], days[1])
+				items = append(items, name(path, days[0]), name(fmt.Sprintf("%s%s/%02d~other", home, folder, ino), days[1]))
+				for i := range tc.windows {
+					windows[i].count(index.File{Allocated: gib})
+				}
+				if undated.Rows += tc.undated; tc.undated > 0 {
+					undated.Allocated += gib
+				}
+				if tc.windows == 3 {
+					want = append(want, path+" 1073741824")
+				}
+			}
+		}
+	}
+	// A name can be too small to look at, if the file was cut off meanwhile.
+	ino++
+	items = append(items, name(home+"/a/whole", 500), item{path: home + "/a/cut", size: 1, age: day, ino: ino})
+	r := filesOf(t, FileSearch{}, items...)
+	same(t, "files", lines(page(t, r, LargeFiles)), want...)
+	for i, w := range r.windows {
+		if w.Total != windows[i] {
+			t.Errorf("%d days: %v, want %v", w.days, w.Total, windows[i])
+		}
+	}
+	if r.undated != undated {
+		t.Errorf("undated = %v, want %v", r.undated, undated)
+	}
+}
+
+func TestLargeFiles_LastUseOfEveryName(t *testing.T) {
+	path := linkedPair(t)
+	for what, tc := range map[string]struct {
+		uses   [2]int64 // days, 0 if unknown
+		listed bool
+		why    index.Unknown
+	}{
+		"both long ago":        {[2]int64{400, 700}, true, ""},
+		"one recent":           {[2]int64{400, 3}, false, ""},
+		"one unknown":          {[2]int64{400, 0}, true, NoDate},
+		"unknown and a recent": {[2]int64{0, 3}, false, ""},
+	} {
+		for _, uses := range [][2]int64{tc.uses, {tc.uses[1], tc.uses[0]}} {
+			a := &answers{dates: map[string]time.Time{}}
+			for i, name := range []string{"a", "b"} {
+				if uses[i] != 0 {
+					a.dates[name] = now.Add(-time.Duration(uses[i]) * day)
+				}
+			}
+			r := openFiles(t, path, FileSearch{}, a.lastUsed)
+			rows := page(t, r, LargeFiles)
+			same(t, what+": asked", a.asked, "a", "b")
+			used, _ := r.LeftOut(LargeFiles)
+			if tc.listed {
+				if len(rows) != 1 || rows[0].Unknown != tc.why || filepath.Base(rows[0].Path) != "a" || used.Rows != 0 {
+					t.Errorf("%s %v: rows = %+v, used = %v", what, uses, rows, used)
+				}
+			} else if len(rows) != 0 || used != (Total{1, gib}) {
+				t.Errorf("%s %v: rows = %+v, used = %v", what, uses, rows, used)
+			}
+			if r.windows[2].Total != (Total{1, gib}) {
+				t.Errorf("%s: windows = %v", what, r.windows)
+			}
+		}
+	}
+	if rows := page(t, openFiles(t, path, FileSearch{}, nil), LargeFiles); len(rows) != 1 || rows[0].Unknown != NoSpotlight {
+		t.Errorf("without a provider: %+v", rows)
+	}
+}
+
+// linkedPair returns an index of a folder with the names a and b of one old file, and a new file.
+func linkedPair(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(-500 * day)
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	if err := errors.Join(os.WriteFile(a, nil, 0o600), os.Truncate(a, big), os.Chtimes(a, at, at), os.Link(a, b)); err != nil {
+		t.Fatal(err)
+	}
+	w, err := index.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := index.File{Dir: 1, Name: "b", Size: big, Allocated: gib, Mtime: at.Unix(), Dev: 1, Ino: 7, Nlink: 2}
+	err = errors.Join(w.AddDir(index.Dir{ID: 1, Name: dir}), w.AddFile(index.File{Dir: 1, Name: "new", Mtime: now.Unix()}), w.AddFile(link))
+	link.Name = "a"
+	if err := errors.Join(err, w.AddFile(link)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.Finish(index.Scan{Source: "walk", Roots: []string{dir}, FinishedAt: now.Unix(), Scope: &index.Scope{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := classify.Run(t.Context(), classify.Request{Path: res.Path, Home: dir, Rules: rules, Now: now}, nil); err != nil {
+		t.Fatal(err)
+	}
+	return res.Path
+}
+
+func TestLargeFiles_HomeIsNoRepository(t *testing.T) {
+	r := filesOf(t, FileSearch{}, item{path: home, skip: index.Unreadable}, file(home+"/new", 1, 1), file(home+"/x", gib, 500))
+	same(t, "files", lines(page(t, r, LargeFiles)), home+"/x 1073741824")
+}
+
+func TestLargeFiles_Over100MBWhateverTheLimit(t *testing.T) {
+	path := build(t, now, []string{"/"}, file(home+"/new", 1, 1), file(home+"/under", 75_000_000, 500), file(home+"/equal", LargeFile, 500), file(home+"/over", LargeFile+1, 500),
+		item{path: home + "/sparse", size: 2 * LargeFile, allocated: 55_000_000, age: 500 * day}, item{path: home + "/sparser", size: 2 * LargeFile, allocated: 45_000_000, age: 500 * day})
+	classified(t, path, config.Rules{StaleDays: 90, NASAfterDays: 365, MinUnusedSize: 50_000_000})
+	r := openFiles(t, path, FileSearch{}, nil)
+	same(t, "files", names(page(t, r, LargeFiles)), "over", "sparse")
+	if _, above, _ := r.Text(LargeFiles); !strings.Contains(above[0], "Single files over 100 MB, with at least 48 MiB allocated, in your user data") {
+		t.Errorf("above = %q", above[0])
 	}
 }

@@ -29,6 +29,33 @@ func (t *Total) count(f index.File) {
 	t.Allocated += f.Allocated
 }
 
+type inode struct{ dev, ino uint64 }
+
+// dateLinks gives each hard link in files the newest time that the index has for any of its names,
+// because the file can have changed between reading two of them. Without a time for one, it has none.
+func (r *Report) dateLinks(files []index.File) {
+	times := map[inode]int64{}
+	for _, f := range files {
+		if f.Ino != 0 {
+			times[inode{f.Dev, f.Ino}] = f.Mtime
+		}
+	}
+	for _, l := range r.links {
+		id := inode{l.dev, l.ino}
+		if at, ok := times[id]; ok && at != 0 {
+			if l.mtime != 0 {
+				l.mtime = max(l.mtime, at)
+			}
+			times[id] = l.mtime
+		}
+	}
+	for i, f := range files {
+		if f.Ino != 0 {
+			files[i].Mtime = times[inode{f.Dev, f.Ino}]
+		}
+	}
+}
+
 // loadFiles finds the rows of LargeFiles. The rows of all folders and r.links must be complete.
 func (r *Report) loadFiles(ctx context.Context, nodes []node, large []index.File) error {
 	type found struct {
@@ -69,14 +96,17 @@ func (r *Report) loadFiles(ctx context.Context, nodes []node, large []index.File
 	for _, d := range slices.Compact(days) {
 		r.windows = append(r.windows, window{days: d})
 	}
-	type inode struct{ dev, ino uint64 }
-	seen := map[inode]bool{}
+	seen := map[inode]*Row{} // nil if the file has no row
 	for _, f := range files {
-		if id := (inode{f.Dev, f.Ino}); f.Ino != 0 {
-			if seen[id] {
+		id := inode{f.Dev, f.Ino}
+		if f.Ino != 0 {
+			if row, ok := seen[id]; ok {
+				if row != nil && !f.unit { // its last use can depend on the name
+					r.large[row] = append(r.large[row], f.File)
+				}
 				continue
 			}
-			seen[id] = true
+			seen[id] = nil
 		}
 		at := time.Unix(f.Mtime, 0)
 		dated := r.recorded() && f.Mtime != 0 && !r.future(at)
@@ -108,6 +138,9 @@ func (r *Report) loadFiles(ctx context.Context, nodes []node, large []index.File
 			r.date(row, at)
 			r.add(row)
 			r.large[row] = []index.File{f.File}
+			if f.Ino != 0 {
+				seen[id] = row
+			}
 		}
 	}
 	r.folders = r.Total(Unused, 0) // before Page leaves some out

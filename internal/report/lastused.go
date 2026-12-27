@@ -297,6 +297,9 @@ func (row Row) explainFile() string {
 	case "":
 	case NoDate:
 		says = "Last use unknown: Spotlight has no date for it."
+		if row.LastUse.Dated > 0 {
+			says = "Last use unknown: Spotlight has no date for one of its hard links."
+		}
 	case Changed:
 		says = "Last use unknown: it changed, is gone, is behind a link or can't be read."
 	default:
