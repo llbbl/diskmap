@@ -9,7 +9,7 @@ import (
 
 // What to say about every plan, about one without entries, and before the path or the error of Save.
 const (
-	Note     = "Nothing was moved. This is only a preview: diskmap can't apply a plan yet."
+	Note     = "Nothing was moved. diskmap apply can check a saved plan again, but it can't move anything yet."
 	Nothing  = "Could be moved: nothing"
 	Saved    = "Saved the plan to "
 	NotSaved = "the plan was not saved: "

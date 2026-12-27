@@ -3,6 +3,7 @@ package index
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -23,7 +24,7 @@ import (
 var schema string
 
 const (
-	schemaVersion = 3
+	schemaVersion = 4
 	batchRows     = 50_000
 	current       = "current.db"
 )
@@ -282,8 +283,8 @@ func (w *Writer) finish(s Scan) error {
 		}
 		exclude, oneFilesystem = string(list), s.Scope.OneFilesystem
 	}
-	if err := w.exec("INSERT INTO scans VALUES (1, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?)",
-		s.StartedAt, s.FinishedAt, string(roots), s.Source, w.totals.nDirs, w.totals.nFil, exclude, oneFilesystem, w.totals.grand().allocated); err != nil {
+	if err := w.exec("INSERT INTO scans VALUES (1, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?, ?)",
+		s.StartedAt, s.FinishedAt, string(roots), s.Source, w.totals.nDirs, w.totals.nFil, exclude, oneFilesystem, w.totals.grand().allocated, rand.Text()); err != nil {
 		return err
 	}
 	if err := w.exec(fmt.Sprintf("PRAGMA user_version=%d; COMMIT", schemaVersion)); err != nil {
