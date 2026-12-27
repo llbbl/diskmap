@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -208,5 +209,25 @@ func TestReport_StoppedPrintsNothing(t *testing.T) {
 	err := printReport(ctx, nil, func(context.Context, []string) ([]time.Time, error) { return nil, nil }, &out)
 	if err == nil || !strings.Contains(err.Error(), "report stopped") || out.Len() != 0 {
 		t.Errorf("err = %v, printed %q", err, out.String())
+	}
+}
+
+func TestReport_EscapesUnknownRulesAndReasons(t *testing.T) {
+	data := reportable(t, "/homes/me", "", sampleHome()...)
+	path, err := currentIndex(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`UPDATE dir_tags SET rule = char(27) || '[2J' WHERE kind = 'build';
+		UPDATE projects SET last_activity = NULL, unknown = char(27) || '[3J'`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if out := reported(t, "--all"); strings.Contains(out, "\x1b") || !strings.Contains(out, `\x1b[2J`) || !strings.Contains(out, `\x1b[3J`) {
+		t.Errorf("printed %q", out)
 	}
 }

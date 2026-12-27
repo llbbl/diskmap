@@ -100,7 +100,7 @@ func (p *printer) report(ctx context.Context, req report.Request) error {
 		if reason == report.NoOwner {
 			what, noun = "Unknown owner", "folder"
 		}
-		p.line(2, "%s, so not called stale: %s. Reason: %s.", what, total(reasons[reason], noun), report.Reason(reason))
+		p.line(2, "%s, so not called stale: %s. Reason: %s.", what, total(reasons[reason], noun), text.Clean(report.Reason(reason)))
 	}
 	if p.all && len(reasons) > 0 {
 		p.line(0, "\nBuild output with unknown activity or owner")
@@ -199,7 +199,7 @@ func (p *printer) row(row report.Row) {
 	}
 	// The path comes last and is never cut, so that it can be copied.
 	_, _ = fmt.Fprintf(p, "  %10s  %s%s\n", size(row.Allocated), age, path)
-	p.line(14, "%s", row.Explanation)
+	p.line(14, "%s", text.Clean(row.Explanation))
 	if row.Command != "" {
 		p.commands = true
 		p.WriteString(strings.Repeat(" ", 14) + "Command: " + row.Command + "\n")
