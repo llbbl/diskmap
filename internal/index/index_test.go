@@ -2,6 +2,7 @@ package index
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -548,5 +549,20 @@ func TestFinish_CurrentReplacedDuringTheSwitch(t *testing.T) {
 				t.Errorf("kept %q, want %d files", kept, replacements)
 			}
 		})
+	}
+}
+
+// Callers of RenameNew rely on it, unlike the index, which has a name of its own.
+func TestRenameNew_NeverChecksAndReplaces(t *testing.T) {
+	fakeRenamex(t, func(string, string, uint32) error { return unix.ENOTSUP })
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/from", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenameNew(dir+"/from", dir+"/to"); !errors.Is(err, unix.ENOTSUP) {
+		t.Errorf("err = %v", err)
+	}
+	if got := names(t, dir); len(got) != 1 || got[0] != "from" {
+		t.Errorf("the folder has %q", got)
 	}
 }

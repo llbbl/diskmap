@@ -46,7 +46,10 @@ type app struct {
 // setup returns a model whose config, home and data folder are temporary.
 func setup(t *testing.T) (a *app, dataDir string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // the last use is only looked up without links on the way
+	if err != nil {
+		t.Fatal(err)
+	}
 	dataDir = filepath.Join(dir, "data")
 	if err := os.Mkdir(dataDir, 0o700); err != nil {
 		t.Fatal(err)

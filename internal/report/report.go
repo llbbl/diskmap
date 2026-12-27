@@ -386,7 +386,7 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row) error {
 		return err
 	}
 	var large []index.File
-	if err := r.reader.EachUnusual(ctx, largeFile, func(f index.File) error {
+	if err := r.reader.EachUnusual(ctx, LargeFile, func(f index.File) error {
 		if f.Dir < 1 || f.Dir >= int64(len(nodes)) {
 			return fmt.Errorf("a file is in folder %d, which isn't in the index", f.Dir)
 		}
@@ -399,7 +399,7 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row) error {
 		if strings.EqualFold(f.Name, ".git") {
 			nodes[f.Dir].unit = true
 		}
-		if f.Size > largeFile {
+		if f.Size > LargeFile {
 			large = append(large, f)
 		}
 		return nil
@@ -643,7 +643,7 @@ func Reason(u index.Unknown) string {
 	case NoDate:
 		return "Spotlight has no date for some files"
 	case Changed:
-		return "a large file changed, is gone or can't be read"
+		return "a large file changed, is gone, is behind a link or can't be read"
 	case CheckFailed:
 		return "Spotlight could not be asked"
 	case NotChecked:

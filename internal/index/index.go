@@ -91,8 +91,8 @@ type Writer struct {
 	totals  totals
 }
 
-// checkDataDir returns an error unless dataDir is a folder that exists.
-func checkDataDir(dataDir string) error {
+// CheckDataDir returns an error unless dataDir is a folder that exists.
+func CheckDataDir(dataDir string) error {
 	if dataDir == "" {
 		return errors.New("data_dir is not set in the config")
 	}
@@ -109,7 +109,7 @@ func checkDataDir(dataDir string) error {
 
 // Create starts a new index in dataDir, which must exist.
 func Create(dataDir string) (*Writer, error) {
-	if err := checkDataDir(dataDir); err != nil {
+	if err := CheckDataDir(dataDir); err != nil {
 		return nil, err
 	}
 	if err := checkCurrent(filepath.Join(dataDir, current)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -360,21 +360,27 @@ func (w *Writer) publish() error {
 // renamex is replaced in tests.
 var renamex = sysRename
 
-// renameNew renames a file and fails if something is already at to.
-func renameNew(from, to string) error {
-	err := renamex(from, to, renameExcl)
-	if errors.Is(err, unix.ENOTSUP) {
-		// exFAT, FAT32 and some network filesystems can only be checked just before the rename.
-		if _, err = os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
-			return os.Rename(from, to)
-		} else if err == nil {
-			err = fs.ErrExist
-		}
-	}
-	if err != nil {
+// RenameNew renames a file and fails if something is already at to. It returns ENOTSUP on
+// filesystems that can't do both in one step, such as exFAT.
+func RenameNew(from, to string) error {
+	if err := renamex(from, to, renameExcl); err != nil {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 	}
 	return nil
+}
+
+// renameNew also works where RenameNew doesn't, but then only checks just before the rename.
+func renameNew(from, to string) error {
+	err := RenameNew(from, to)
+	if !errors.Is(err, unix.ENOTSUP) {
+		return err
+	}
+	if _, err = os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
+		return os.Rename(from, to)
+	} else if err == nil {
+		err = fs.ErrExist
+	}
+	return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 }
 
 // switchCurrent puts link at current.db without overwriting anything but a link to an index.

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/mount"
 )
 
 // Level says how serious a finding is.
@@ -35,14 +36,7 @@ type Finding struct {
 }
 
 // Volume describes the volume a path is on.
-type Volume struct {
-	Mounted     bool   // the path itself is the top folder of the volume
-	MountPoint  string // where the volume is mounted
-	FileSystem  string
-	Local       bool
-	UUID        string // empty if the volume doesn't report one
-	Free, Total uint64
-}
+type Volume = mount.Volume
 
 // Location is a path after its links are resolved.
 type Location struct {

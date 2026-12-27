@@ -165,11 +165,32 @@ User data that may be unused: 1 folder, 12 GiB
 - A git repo, or a folder whose name has an extension such as `.photoslibrary`, is listed as a whole or not at all, because
   its contents only work together. It isn't listed if it also holds a project or build output.
 - On macOS, Spotlight is asked when each file over 100 MB in the folders shown was last used, for at most 50 files per
-  folder, 500 files and 10 seconds in all. A recent use takes the folder off the list, and so does a recent change to one
+  folder, 500 files and 10 seconds in all. It isn't asked about a file in the cloud or behind a link, which can happen with
+  an imported export of a linked folder. A recent use takes the folder off the list, and so does a recent change to one
   of these files since the scan. Without a date the last use is unknown, which doesn't mean unused. The dates are from
   now, not from the scan, and aren't stored.
 - Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the
   report says so and shows the command that applies the new ones.
+
+### Plan
+Preview which unused user data could go to archive storage. This never moves, changes or removes your files:
+
+```sh
+diskmap plan               # the current index
+diskmap plan --all         # also every folder that is left for you to decide
+diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json in data_dir
+```
+
+- Set where folders go with `[destinations.<name>.mirror]` in the config. The closest mirrored folder wins, and the path
+  below it stays the same. A folder that contains another mirrored folder is left for you to decide.
+- Only unused user data from the report whose last use is known is planned. Each folder is checked again on the disk, without
+  opening a file. One that changed, now belongs to a project, holds something in `scan.exclude`, is partly in the cloud,
+  or has something at its target already is listed for you to decide, with the reason.
+- A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
+  Destinations of the same total size are counted together, because they could share their space.
+- If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
+- A plan never replaces another one. If the filesystem of `data_dir` can't guarantee that, as with exFAT, saving fails.
+- diskmap can't apply a plan yet.
 
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:

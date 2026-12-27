@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/llbbl/diskmap/internal/mount"
 )
 
 // snapshot records everything about a tree except access times, which any listing may update.
@@ -146,9 +148,9 @@ func TestVolumeUUID_MatchesDiskutil(t *testing.T) {
 	if err != nil {
 		t.Skip("diskutil:", err)
 	}
-	got := volumeUUID("/")
+	got := mount.UUID("/")
 	if got == "" || !regexp.MustCompile(`Volume UUID:\s+`+got+`\s`).Match(out) {
-		t.Errorf("volumeUUID = %q, diskutil says\n%s", got, out)
+		t.Errorf("UUID = %q, diskutil says\n%s", got, out)
 	}
 }
 
