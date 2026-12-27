@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ const (
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [old.db new.db]"
 	usageDoctor      = "diskmap doctor"
+	usageFiles       = "diskmap files [--days N] [--all] [index]"
 	usageImport      = "diskmap import <gdu.json>"
 	usageMoves       = "diskmap moves"
 	usagePlan        = "diskmap plan [--all] [--save] [index]"
@@ -57,6 +59,9 @@ func main() {
 			return stoppable(func(ctx context.Context) error { return printDiff(ctx, args, os.Stdout) })
 		},
 		"doctor": checkSetup,
+		"files": func(args []string) error {
+			return stoppable(func(ctx context.Context) error { return printFiles(ctx, args, report.Spotlight(), os.Stdout) })
+		},
 		"import": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return importGDU(ctx, args, os.Stdout) })
 		},
@@ -80,7 +85,20 @@ func main() {
 		run = commands[os.Args[1]]
 	}
 	if run == nil {
-		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageApply, usageClassify, usageDiff, usageDoctor, usageImport, usageMoves, usagePlan, usageReport, usageRustTargets, usageScan, usageTUI)
+		fmt.Fprintln(os.Stderr, "usage: "+strings.Join([]string{
+			usageApply,
+			usageClassify,
+			usageDiff,
+			usageDoctor,
+			usageFiles,
+			usageImport,
+			usageMoves,
+			usagePlan,
+			usageReport,
+			usageRustTargets,
+			usageScan,
+			usageTUI,
+		}, "\n       "))
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {

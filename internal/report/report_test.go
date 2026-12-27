@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -32,12 +33,13 @@ var (
 // item is a file, or a folder with missing contents if skip is set.
 type item struct {
 	path string
-	size int64 // also what is allocated
+	size int64
 	age  time.Duration
 	ino  uint64 // of a hard link
 
-	undated bool
-	skip    index.Reason
+	allocated int64 // the size if 0, nothing if negative
+	undated   bool
+	skip      index.Reason
 }
 
 func file(path string, size int64, days int) item {
@@ -77,7 +79,7 @@ func build(t testing.TB, end time.Time, roots []string, items ...item) string {
 		if i.skip != "" {
 			err = w.AddSkip(folder(i.path), i.skip)
 		} else {
-			f := index.File{Dir: folder(filepath.Dir(i.path)), Name: filepath.Base(i.path), Size: i.size, Allocated: i.size,
+			f := index.File{Dir: folder(filepath.Dir(i.path)), Name: filepath.Base(i.path), Size: i.size, Allocated: max(0, cmp.Or(i.allocated, i.size)),
 				Mtime: now.Add(-i.age).Unix(), Ino: i.ino}
 			if i.undated {
 				f.Mtime = 0
