@@ -145,6 +145,9 @@ func Open(ctx context.Context, req Request) (*Report, error) {
 // Close releases the index.
 func (r *Report) Close() error { return r.reader.Close() }
 
+// File is the index that the report was made from, whatever is at its path now.
+func (r *Report) File() fs.FileInfo { return r.reader.File() }
+
 func (r *Report) load(ctx context.Context) error {
 	owners := map[int64]*Row{} // by tagged folder
 	if err := r.loadBuilds(ctx, owners); err != nil {

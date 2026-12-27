@@ -59,9 +59,9 @@ func printPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	}
 	saved, err := made.Save(ctx, cfg.DataDir)
 	if err != nil {
-		return errors.New("the plan was not saved: " + text.Clean(err.Error()))
+		return errors.New(plan.NotSaved + text.Clean(err.Error()))
 	}
-	_, err = fmt.Fprintf(out, "Saved the plan to %s\n", text.Clean(saved))
+	_, err = io.WriteString(out, plan.Saved+text.Clean(saved)+"\n")
 	return err
 }
 
@@ -73,58 +73,37 @@ func (p *printer) plan(made *plan.Plan) {
 		p.WriteString("  " + text.Clean(classify.Command(made.Index)) + "\n")
 	}
 	if len(made.Entries) == 0 {
-		p.line(0, "\nCould be moved: nothing")
+		p.line(0, "\n%s", plan.Nothing)
 	}
 	for _, d := range made.Destinations {
 		p.destination(made, d)
 	}
 
-	if len(made.Undecided) > 0 {
-		p.line(0, "\nFor you to decide: %s", text.Count(int64(len(made.Undecided)), "folder"))
+	if title := made.UndecidedTitle(); title != "" {
+		p.line(0, "\n%s", title)
 	}
 	for i, c := range made.Undecided {
 		if i == topRows && !p.all {
 			p.line(2, "and %d more, shown with --all", len(made.Undecided)-i)
 			break
 		}
-		p.planned(c.Row, c.Allocated)
-		p.line(14, "Not in the plan: %s.", text.Clean(c.Why))
+		p.WriteString("  " + text.Clean(c.Line(p.home)) + "\n")
+		p.line(14, "%s", text.Clean(c.Reason()))
 	}
-	if made.Unjudged > 0 {
-		p.line(0, "\nUndecided, because contents or usable file times are missing: %s", text.Count(int64(made.Unjudged), "folder"))
+	if note := made.UnjudgedNote(); note != "" {
+		p.line(0, "\n%s", note)
 	}
-	p.line(0, "\nNothing was moved. This is only a preview: diskmap can't apply a plan yet.")
+	p.line(0, "\n%s", plan.Note)
 }
 
 func (p *printer) destination(made *plan.Plan, d *plan.Destination) {
-	entries := 0
-	for _, e := range made.Entries {
-		if e.DestinationName == d.Name {
-			entries++
+	p.WriteString("\n" + text.Clean(made.Title(d)) + "\n")
+	p.line(2, "%s", text.Clean(d.Status()))
+	for _, e := range made.To(d) {
+		p.WriteString("  " + text.Clean(e.Line(p.home)) + "\n")
+		p.WriteString("              " + text.Clean(e.Target()) + "\n")
+		for _, line := range e.Evidence() {
+			p.line(14, "%s", text.Clean(line))
 		}
 	}
-	p.WriteString("\n" + text.Clean(fmt.Sprintf("To %s at %s: %s, needs %s", d.Name, d.Root, text.Count(int64(entries), "folder"), text.Size(d.Need))) + "\n")
-	switch {
-	case d.Problem != "":
-		p.line(2, "Warning: %s. Not known: its free space, and whether something is already at a target. This plan can't be saved.", text.Clean(d.Problem))
-	case d.Short:
-		p.line(2, "Warning: not enough room. It has %s free, and %s must stay free. Destinations of the same total size are counted together. This plan can't be saved.", text.Size(d.Free), text.Size(plan.Margin))
-	default:
-		p.line(2, "It has %s free now.", text.Size(d.Free))
-	}
-	for _, e := range made.Entries {
-		if e.DestinationName != d.Name {
-			continue
-		}
-		p.planned(report.Row{Section: report.Unused, Path: e.Source, FilesOnly: e.Kind == plan.Files, IdleDays: e.IdleDays}, max(e.Logical, e.Allocated))
-		p.WriteString("              to " + text.Clean(e.Destination) + "\n")
-		p.line(14, "%s, %s allocated. %s", text.Count(e.Files, "file"), text.Size(e.Allocated), text.Clean(e.Reason))
-		for _, w := range e.Warnings {
-			p.line(14, "Warning: %s.", text.Clean(w))
-		}
-	}
-}
-
-func (p *printer) planned(row report.Row, size int64) {
-	_, _ = fmt.Fprintf(p, "  %10s  %s  %s\n", text.Size(size), row.Age(), text.Clean(row.Place(p.home)))
 }

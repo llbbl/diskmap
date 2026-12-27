@@ -25,12 +25,13 @@ import (
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// Run shows the viewer until the user quits. If that ends a scan or import, Run waits for
-// it and writes how it ended to out.
+// Run shows the viewer until the user quits. If that ends a scan, an import or the saving of a
+// plan, Run waits for it and writes how it ended to out.
 func Run(out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -52,6 +53,7 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 	stop() // from here on, another signal ends a wait that takes too long
 	m.dropReport()
 	m.dropComparison()
+	m.dropPreview()
 
 	if j := m.job; j != nil && (m.leaving || !j.finished) {
 		if !j.finished {
@@ -64,6 +66,9 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 		}
 	}
 	m.closing.Wait()
+	if m.saving != nil {
+		_, _ = fmt.Fprintln(out, m.saving.saveOutcome())
+	}
 	if interrupted {
 		return errors.New("stopped by a signal")
 	}
@@ -98,6 +103,7 @@ type model struct {
 	scanner    func(context.Context, walk.Request, func(index.Progress)) (index.Built, error)
 	classifier func(context.Context, classify.Request, func(classify.Progress)) (classify.Result, error)
 	lastUsed   report.LastUsed
+	volume     func(root string) (mount.Volume, error) // nil for the real ones
 
 	width, height int
 	page          page
@@ -121,7 +127,9 @@ type model struct {
 	target   *target        // what to show in it, nil for all of it
 	open     *tree          // the selected scan, which only the user replaces
 	report   *reports       // on the open scan, nil until the user wants to see it
-	closing  sync.WaitGroup // reports and comparisons
+	preview  *preview       // nil unless Reports shows one
+	saving   *preview       // whose plan is being saved, until the page has shown how that ended
+	closing  sync.WaitGroup // reports, comparisons and previews
 
 	checking  bool
 	findings  []doctor.Finding
@@ -264,6 +272,9 @@ func (m *model) check() tea.Cmd {
 
 func (m *model) show(p page) tea.Cmd {
 	m.page, m.scroll, m.back = p, 0, homePage
+	if p != reportsPage {
+		m.leavePreview()
+	}
 	switch {
 	case p == doctorPage && m.findings == nil:
 		return m.check()
@@ -299,6 +310,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.reported(msg)
 	case comparedMsg:
 		m.compared(msg)
+	case checkedMsg:
+		m.checked(msg)
+	case savedMsg:
+		m.savedPlan(msg)
 	case findingsMsg:
 		m.checking, m.findings, m.checkedAt = false, msg, m.now()
 	case planMsg:
@@ -390,9 +405,14 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		cmds = append(cmds, m.open.load(m.open.root, 0, pageSize))
 	}
 	m.dropReport()
+	planned := m.preview != nil
+	m.dropPreview() // its folder IDs and last uses are from the file that was open
 	m.follow()
 	if m.page == reportsPage {
 		cmds = append(cmds, m.loadReport())
+		if planned && msg.same {
+			cmds = append(cmds, m.loadPreview())
+		}
 	}
 	if to != nil {
 		if !msg.same {
@@ -471,6 +491,9 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		case doctorPage:
 			return tea.Batch(m.refresh(), m.check())
 		case reportsPage:
+			if m.preview != nil {
+				return tea.Batch(m.refresh(), m.loadPreview())
+			}
 			return tea.Batch(m.refresh(), m.loadReport())
 		case historyPage:
 			if v := m.comparison; v != nil {
@@ -485,6 +508,9 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 			return m.browseKey(key)
 		}
 	case reportsPage:
+		if m.preview != nil {
+			return m.previewKey(key)
+		}
 		if done, cmd := m.reportKey(key); done {
 			return cmd
 		}

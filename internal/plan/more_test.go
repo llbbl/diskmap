@@ -52,7 +52,25 @@ func TestMake_BothPathForms(t *testing.T) {
 		}
 		if got := w.moves(p); got != "folder Documents/old > Docs/old" {
 			t.Errorf("%s: entries %q, undecided %q", root, got, w.why(p))
+		} else if e := p.Entries[0]; e.Dir == 0 || e.Indexed != root+"/Documents/old" {
+			t.Errorf("%s: folder %d of the index at %s", root, e.Dir, e.Indexed)
 		}
+	}
+}
+
+func TestMake_OnlyAcceptsTheFile(t *testing.T) {
+	w := newWorld(t)
+	req := w.request(w.scan(w.home))
+	other, err := os.Stat(w.scan(w.home))
+	w.check(err)
+	req.File = other
+	if _, err := Make(t.Context(), req); !errors.Is(err, index.ErrReplaced) {
+		t.Errorf("err = %v", err)
+	}
+	req.File, err = os.Stat(req.Index)
+	w.check(err)
+	if _, err := Make(t.Context(), req); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -280,6 +298,33 @@ func TestSave_FailsCleanly(t *testing.T) {
 }
 
 // A rename that fails is the last step, after the folder and the file were made.
+func TestSave_NoticesAReplacedIndex(t *testing.T) {
+	for _, when := range []string{"before", "during the lookup"} {
+		t.Run(when, func(t *testing.T) {
+			w := newWorld(t)
+			p := w.make()
+			replace := func() {
+				w.check(os.Rename(p.Index, p.Index+".old"))
+				w.check(os.WriteFile(p.Index, []byte("another"), 0o600))
+			}
+			if lookup := p.lookup; when == "before" {
+				replace()
+			} else {
+				p.lookup = func(root string) (mount.Volume, error) {
+					replace()
+					return lookup(root)
+				}
+			}
+			if path, err := p.Save(t.Context(), w.cfg.DataDir); path != "" || !errors.Is(err, index.ErrReplaced) {
+				t.Errorf("saved %q, %v", path, err)
+			}
+			if _, err := os.Lstat(filepath.Join(w.cfg.DataDir, "plans")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("left the plans folder: %v", err)
+			}
+		})
+	}
+}
+
 func TestSave_RemovesWhatItMade(t *testing.T) {
 	w := newWorld(t)
 	p := w.make()
@@ -515,7 +560,8 @@ func TestMake_ReasonHasTheLiveTime(t *testing.T) {
 	w := newWorld(t)
 	w.during = func() { w.file(w.old+"/sub/later", 1, 400) }
 	e := w.make().Entries[0]
-	if e.IdleDays != 400 || !strings.Contains(e.Reason, "Newest file "+e.Newest.Format("2006-01-02")+".") {
+	// The file is dated after the scan, so its age can be just below 400 days.
+	if e.IdleDays < 399 || e.IdleDays > 400 || !strings.Contains(e.Reason, "Newest file "+e.Newest.Format("2006-01-02")+".") {
 		t.Errorf("%d days, newest %s: %s", e.IdleDays, e.Newest, e.Reason)
 	}
 }

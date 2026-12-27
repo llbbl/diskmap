@@ -24,6 +24,9 @@ var rename = index.RenameNew // replaced in tests
 // Save writes the plan to a new file in the plans folder of dataDir, which must exist, and
 // returns its path. On error, or if ctx is cancelled, it leaves nothing behind.
 func (p *Plan) Save(ctx context.Context, dataDir string) (path string, err error) {
+	if err := index.CheckFile(p.Index, p.file); err != nil {
+		return "", err
+	}
 	if err := p.refresh(ctx); err != nil {
 		return "", err
 	}
@@ -74,6 +77,10 @@ func (p *Plan) Save(ctx context.Context, dataDir string) (path string, err error
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close(), ctx.Err()); err != nil {
+		return "", err
+	}
+	// Again, because looking up a share can take long enough for another scan to replace the index.
+	if err := index.CheckFile(p.Index, p.file); err != nil {
 		return "", err
 	}
 	final := filepath.Join(dir, p.Created.Format(nameLayout))

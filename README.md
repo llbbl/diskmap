@@ -242,7 +242,8 @@ diskmap tui
 - **Browse** shows the folders of a scan with their sizes. In a classified scan it also shows what a folder is, such as build
   output or a tool cache, and when a project was last active.
 - **Reports** has the sections of `diskmap report`, with the evidence for the selected row. Enter shows its folder in Browse,
-  and Esc leads back.
+  and Esc leads back. Press `p` for the preview of `diskmap plan`: it checks the folders on the disk and moves nothing. There,
+  `s` saves the plan as `--save` does.
 - **History** opens earlier scans and compares two of them. Press `c` on one scan and then on another. The one that ended
   first is the old side, and `x` swaps them. Enter on a row shows its folder in Browse, in the scan that has it.
 - **Doctor** checks the setup, and **New scan** scans or imports and then classifies.
