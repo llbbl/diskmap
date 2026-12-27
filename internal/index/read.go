@@ -71,6 +71,7 @@ func Snapshots(dataDir string) ([]Snapshot, error) {
 
 // Summary describes the scan in an index. Times are zero if unknown.
 type Summary struct {
+	ID                    string // different for every scan, and "" in an index made before version 4
 	Source                string // "walk" or "gdu"
 	Roots                 []string
 	StartedAt, FinishedAt time.Time
@@ -213,6 +214,11 @@ func (r *Reader) load() error {
 	s.StartedAt, s.FinishedAt = unixTime(started), unixTime(finished)
 	if err := json.Unmarshal([]byte(roots), &s.Roots); err != nil {
 		return err
+	}
+	if version >= 4 {
+		if err := r.db.QueryRow("SELECT scan_id FROM scans").Scan(&s.ID); err != nil {
+			return err
+		}
 	}
 	r.reason = "''"
 	if version == 1 {

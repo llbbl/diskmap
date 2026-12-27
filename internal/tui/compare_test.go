@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -614,32 +615,57 @@ func TestCompare_MarkedScanOverwritten(t *testing.T) {
 	a.shows("Problem: ", "deleted or replaced", "Press r to compare what is there now")
 }
 
-// Neither the summary nor the time of the file tells these two apart, but the folder's path does.
+// older makes an index look like one from before scans had IDs.
+func older(t *testing.T, path string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("ALTER TABLE scans DROP COLUMN scan_id; PRAGMA user_version=3")
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Two older scans can have the same summary and file time, but the folder's path tells them apart.
 func TestCompare_LookalikeScanLeadsToNoOtherFolder(t *testing.T) {
-	for _, sameTime := range []bool{false, true} {
-		a, dataDir := setup(t)
-		old := walked(t, dataDir, scanEnd, map[string]int64{"/r/original/file": 9})
-		walked(t, dataDir, scanEnd+60, map[string]int64{"/r/new/file": 1})
-		a.settle(a.Init())
-		a.press("4", "g", "c", "down", "c")
-		a.seekRow("/r/original")
-		st, err := os.Stat(old)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rewrite(t, old, walked(t, t.TempDir(), scanEnd, map[string]int64{"/r/different/file": 9}))
-		want := "The scan that was compared is no longer at its path"
-		if sameTime {
-			want = "Another program has changed this scan"
-			if err := os.Chtimes(old, time.Time{}, st.ModTime()); err != nil {
+	keep := func(_ *testing.T, path string) string { return path }
+	const gone = "The scan that was compared is no longer at its path"
+	for name, tc := range map[string]struct {
+		version  func(*testing.T, string) string
+		sameTime bool
+		want     string
+	}{
+		"another time":                  {keep, false, gone},
+		"the same time":                 {keep, true, gone},
+		"older ones, another time":      {older, false, gone},
+		"older ones with the same time": {older, true, "Another program has changed this scan"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, dataDir := setup(t)
+			old := tc.version(t, walked(t, dataDir, scanEnd, map[string]int64{"/r/original/file": 9}))
+			walked(t, dataDir, scanEnd+60, map[string]int64{"/r/new/file": 1})
+			a.settle(a.Init())
+			a.press("4", "g", "c", "down", "c")
+			a.seekRow("/r/original")
+			st, err := os.Stat(old)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		a.press("enter")
-		a.shows(want)
-		if a.open.sel != nil && a.open.sel.path() == "/r/different" {
-			t.Error("selected another folder")
-		}
+			rewrite(t, old, tc.version(t, walked(t, t.TempDir(), scanEnd, map[string]int64{"/r/different/file": 9})))
+			if tc.sameTime {
+				if err := os.Chtimes(old, time.Time{}, st.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.press("enter")
+			a.shows(tc.want)
+			if a.open.sel != nil && a.open.sel.path() == "/r/different" {
+				t.Error("selected another folder")
+			}
+		})
 	}
 }
 

@@ -220,10 +220,10 @@ func TestSave(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"created", "destinations", "entries", "format", "id", "index", "scan_ended"}) {
+	if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"created", "destinations", "entries", "format", "id", "index", "scan_ended", "scan_id"}) {
 		t.Errorf("keys %q", keys)
 	}
-	if got["format"] != 1.0 || got["id"] == "" || got["index"] != p.Index {
+	if got["format"] != 2.0 || got["id"] == "" || got["scan_id"] == "" || got["index"] != p.Index {
 		t.Errorf("plan %s", data)
 	}
 	if ended, err := time.Parse(time.RFC3339, got["scan_ended"].(string)); err != nil || time.Since(ended) > time.Hour {
@@ -240,7 +240,7 @@ func TestSave(t *testing.T) {
 	delete(e, "warnings")
 	for key, want := range map[string]any{"id": p.Entries[0].ID, "source": w.old, "destination": w.drive + "/Docs/old", "destination_name": "nas",
 		"kind": "folder", "files": 2.0, "folders": 1.0, "links": 0.0, "logical_bytes": float64(big + 10), "allocated_bytes": float64(p.Entries[0].Allocated),
-		"newest": p.Entries[0].Newest.Format(time.RFC3339), "reason": p.Entries[0].Reason} {
+		"newest": p.Entries[0].Newest.Format(time.RFC3339), "reason": p.Entries[0].Reason, "contents": p.Entries[0].Contents} {
 		if e[key] != want {
 			t.Errorf("%s = %v, want %v", key, e[key], want)
 		}
