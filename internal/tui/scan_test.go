@@ -345,3 +345,44 @@ func TestScan_PreviewFitsASmallTerminal(t *testing.T) {
 	a.press("y")
 	a.shows("Scan finished")
 }
+
+func TestNewIndex_RefusesFoldersReplacedAfterThePreview(t *testing.T) {
+	for _, tc := range []struct{ job, target string }{{"scan", "root"}, {"scan", "data"}, {"import", "data"}} {
+		for _, link := range []bool{true, false} {
+			t.Run(fmt.Sprint(tc.job, " ", tc.target, " link=", link), func(t *testing.T) {
+				a, dataDir, root := setupScan(t)
+				old := filepath.Base(add(t, dataDir, first).Path)
+				if tc.job == "scan" {
+					a.press("5", "s")
+					a.shows("Scan these folders?")
+				} else {
+					a.plan(first)
+				}
+
+				target := map[string]string{"root": root, "data": dataDir}[tc.target]
+				aside, other := filepath.Join(t.TempDir(), "aside"), filepath.Join(t.TempDir(), "other")
+				replace := func() error { return os.Rename(other, target) }
+				if link {
+					replace = func() error { return os.Symlink(other, target) }
+				}
+				if err := errors.Join(os.Mkdir(other, 0o700), os.WriteFile(filepath.Join(other, "secret"), nil, 0o600),
+					os.Rename(target, aside), replace()); err != nil {
+					t.Fatal(err)
+				}
+				a.press("y")
+				a.shows("failed: ", "was replaced after the check", "The earlier scans are unchanged.")
+
+				if got := files(t, target); !slices.Equal(got, []string{"secret"}) {
+					t.Errorf("the replacement has %q", got)
+				}
+				kept := dataDir
+				if tc.target == "data" {
+					kept = aside
+				}
+				if got := files(t, kept); !slices.Equal(got, []string{"current.db", old}) || filepath.Base(current(t, kept)) != old {
+					t.Errorf("data_dir has %q", got)
+				}
+			})
+		}
+	}
+}

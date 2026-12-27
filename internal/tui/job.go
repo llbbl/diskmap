@@ -36,6 +36,7 @@ type form struct {
 type plan struct {
 	scan     *walk.Request // as walk.Check returned it
 	export   gduimport.Request
+	into     os.FileInfo // the data_dir of an import; a scan request has its own check
 	size     int64
 	modified time.Time
 }
@@ -130,7 +131,20 @@ func prepareImport(path string) (*plan, error) {
 	if _, err := index.Snapshots(cfg.DataDir); err != nil {
 		return nil, err
 	}
-	return &plan{export: gduimport.Request{Path: path, DataDir: cfg.DataDir}, size: st.Size(), modified: st.ModTime()}, nil
+	into, err := os.Stat(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	return &plan{export: gduimport.Request{Path: path, DataDir: cfg.DataDir}, into: into, size: st.Size(), modified: st.ModTime()}, nil
+}
+
+// sameTarget fails if data_dir is no longer the folder that the user confirmed.
+func (p *plan) sameTarget() error {
+	now, err := os.Stat(p.export.DataDir)
+	if err == nil && !os.SameFile(now, p.into) {
+		err = errors.New("data_dir was replaced after the check, so nothing was imported; check again")
+	}
+	return err
 }
 
 func (m *model) typeKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -222,6 +236,9 @@ func (m *model) start(p plan) tea.Cmd {
 			}
 		}()
 		if p.scan == nil {
+			if j.err = p.sameTarget(); j.err != nil {
+				return
+			}
 			j.res, j.err = importer(ctx, p.export, j.report)
 			return
 		}

@@ -87,6 +87,10 @@ func (p *plan) run(ctx context.Context, w writer, c *index.Counts) (index.Scan, 
 	inner, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
 	k := &walker{plan: p, ctx: inner, fail: fail, w: w, c: c, queue: make(chan folder, queued)}
+	// The unfinished index was created by path, after the check.
+	if dataDirID(p.DataDir) != p.dataDir {
+		return scan, nil, fmt.Errorf("data_dir %s was replaced while the scan started", p.DataDir)
+	}
 
 	var workers sync.WaitGroup
 	for range min(maxWorkers, max(2, runtime.GOMAXPROCS(0))) {
@@ -180,7 +184,7 @@ func (k *walker) read(d folder) (subs []folder) {
 		return nil
 	}
 	defer func() { _ = dir.Close() }()
-	fd, excluded := int(dir.Fd()), k.excludePaths[d.path]
+	fd, byPath, byID := int(dir.Fd()), k.excludePaths[d.path], k.excludeNames[d.id]
 	// A folder above this one can have been replaced or unmounted while it was queued, and then
 	// the path leads somewhere else.
 	var opened unix.Stat_t
@@ -219,18 +223,19 @@ func (k *walker) read(d folder) (subs []folder) {
 				continue
 			}
 			found = true
+			excluded := byPath[name] || byID[name]
 			if isDir(&st) {
 				sub := folder{path: name, root: d.root, num: k.last.Add(1), id: idOf(&st)}
 				k.send(k.w.AddDir(index.Dir{ID: sub.num, Parent: d.num, Name: name, Mtime: seconds(st.Mtim)}))
 				dirs++
-				if reason := k.skip(d, sub, &st, excluded[name]); reason != "" {
+				if reason := k.skip(d, sub, &st, excluded); reason != "" {
 					k.send(k.w.AddSkip(sub.num, reason))
 				} else {
 					subs = append(subs, sub)
 				}
 				continue
 			}
-			if excluded[name] || d.id == k.dataDir && k.w.Owns(name) {
+			if excluded || d.id == k.dataDir && k.w.Owns(name) {
 				continue
 			}
 			size := st.Blocks * 512

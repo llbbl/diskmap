@@ -667,3 +667,137 @@ func TestCheck_RefusesEmptyPaths(t *testing.T) {
 		}
 	}
 }
+
+// replacements are ways in which another folder can take the place of the one at path.
+var replacements = map[string]func(path, other string) error{
+	"a link":         func(path, other string) error { return os.Symlink(other, path) },
+	"another folder": func(path, other string) error { return os.Rename(other, path) },
+}
+
+func TestScan_RefusesWhatWasReplacedAfterTheCheck(t *testing.T) {
+	for _, target := range []string{"root", "data", "skip", ""} {
+		for name, replace := range replacements {
+			t.Run(target+" by "+name, func(t *testing.T) {
+				dir := tree(t, "root/f", "data/", "skip/f", "other/secret")
+				req, err := Check(Request{Roots: []string{dir + "/root"}, Exclude: []string{dir + "/skip"}, DataDir: dir + "/data"})
+				must(t, err)
+				if target == "" {
+					_, err = Scan(t.Context(), req, nil)
+					must(t, err)
+					return
+				}
+				must(t, os.Rename(dir+"/"+target, dir+"/aside"))
+				must(t, replace(dir+"/"+target, dir+"/other"))
+				_, err = Scan(t.Context(), req, nil)
+				// Another folder at the same excluded path is still what the user excluded.
+				if allowed := target == "skip" && name == "another folder"; (err == nil) != allowed {
+					t.Fatalf("err = %v", err)
+				} else if allowed {
+					return
+				}
+				if !strings.Contains(err.Error(), "replaced after the check") {
+					t.Errorf("err = %v", err)
+				}
+				data := dir + "/data"
+				if got := contents(t, data); target != "data" && len(got) != 0 || target == "data" && len(got) != 1 {
+					t.Errorf("data folder has %q", got)
+				}
+			})
+		}
+	}
+}
+
+func TestScan_DataDirReplacedWhileStarting(t *testing.T) {
+	dir := tree(t, "root/f", "data/")
+	p, err := check(Request{Roots: []string{dir + "/root"}, DataDir: dir + "/data"})
+	must(t, err)
+	must(t, os.Rename(dir+"/data", dir+"/aside"))
+	must(t, os.Mkdir(dir+"/data", 0o700))
+	var c index.Counts
+	_, err = index.Build(t.Context(), p.DataDir, &c, nil, func(w *index.Writer) (index.Scan, error) {
+		s, _, err := p.run(t.Context(), w, &c)
+		return s, err
+	})
+	if got := contents(t, dir+"/data"); err == nil || len(got) != 0 {
+		t.Errorf("err = %v, data folder has %q", err, got)
+	}
+}
+
+func TestScan_ExcludesAFileByAnyNameTheFilesystemAccepts(t *testing.T) {
+	for _, spelled := range []string{"Private/KeepOut.txt", "Private/keepout.txt", "private/KeepOut.txt", "PRIVATE/KEEPOUT.TXT"} {
+		t.Run(spelled, func(t *testing.T) {
+			root := tree(t, "Private/KeepOut.txt", "Private/other")
+			must(t, os.Link(root+"/Private/KeepOut.txt", root+"/Private/linked"))
+			want := []string{"Private/", "Private/linked", "Private/other"}
+			var st unix.Stat_t
+			if lstat(filepath.Join(root, spelled), &st) != nil { // case-sensitive: this is another file
+				want = []string{"Private/", "Private/KeepOut.txt", "Private/linked", "Private/other"}
+			}
+			req, err := Check(Request{Roots: []string{root}, Exclude: []string{filepath.Join(root, spelled)}, DataDir: t.TempDir()})
+			must(t, err)
+			res := scan(t, req)
+			if got := paths(t, res, root); !slices.Equal(got, want) {
+				t.Errorf("index has %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestScan_ExcludeKeepsAFileThatDiffersOnlyInCase(t *testing.T) {
+	root := tree(t, "a/file", "a/FILE")
+	if entries, err := os.ReadDir(root + "/a"); err != nil || len(entries) != 2 {
+		t.Skip("this filesystem is case-insensitive")
+	}
+	res := scan(t, Request{Roots: []string{root}, Exclude: []string{root + "/a/file"}})
+	if got := paths(t, res, root); !slices.Equal(got, []string{"a/", "a/FILE"}) {
+		t.Errorf("index has %q", got)
+	}
+}
+
+func TestScan_ExcludedFolderRenamedAfterTheCheckStaysExcluded(t *testing.T) {
+	root := tree(t, "skip/secret", "f")
+	req, err := Check(Request{Roots: []string{root}, Exclude: []string{root + "/skip"}, DataDir: t.TempDir()})
+	must(t, err)
+	must(t, os.Rename(root+"/skip", root+"/moved"))
+	res := scan(t, req)
+	if got := paths(t, res, root); !slices.Equal(got, []string{"f", "moved/ excluded"}) {
+		t.Errorf("index has %q", got)
+	}
+}
+
+// The same accented letter can be one character or a letter with a combining accent.
+func TestScan_ExcludesAFileByAnotherUnicodeSpelling(t *testing.T) {
+	const listed, typed = "cafe\u0301", "caf\u00e9"
+	root := tree(t, listed+"/"+listed, listed+"/other")
+	var st unix.Stat_t
+	if lstat(filepath.Join(root, typed, typed), &st) != nil {
+		t.Skip("this filesystem tells the spellings apart")
+	}
+	for _, name := range []string{typed, "later"} { // the second one doesn't exist until the scan
+		req := Request{Roots: []string{root}, Exclude: []string{filepath.Join(root, typed, name)}, DataDir: t.TempDir()}
+		p, err := check(req)
+		must(t, err)
+		if name == "later" {
+			must(t, os.WriteFile(filepath.Join(root, listed, name), nil, 0o600))
+		}
+		var c index.Counts
+		res, err := index.Build(t.Context(), p.DataDir, &c, nil, func(w *index.Writer) (index.Scan, error) {
+			s, _, err := p.run(t.Context(), w, &c)
+			return s, err
+		})
+		must(t, err)
+		want := []string{listed + "/", listed + "/" + listed, listed + "/other"}
+		if name == typed {
+			want = []string{listed + "/", listed + "/other"}
+		}
+		if got := paths(t, res, root); !slices.Equal(got, want) {
+			t.Errorf("without %q, index has %+q, want %+q", name, got, want)
+		}
+	}
+
+	must(t, os.Link(filepath.Join(root, listed, listed), filepath.Join(root, listed, "linked")))
+	_, err := Check(Request{Roots: []string{root}, Exclude: []string{filepath.Join(root, typed, typed)}})
+	if err == nil || !strings.Contains(err.Error(), `"cafe\u0301"`) {
+		t.Errorf("err = %v, want the possible names", err)
+	}
+}
