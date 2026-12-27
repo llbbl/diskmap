@@ -34,8 +34,9 @@ const (
 
 // Request says what to plan from.
 type Request struct {
-	Index    string // the index itself, not a link to it
-	Home     string // the user's home folder
+	Index    string      // the index itself, not a link to it
+	File     fs.FileInfo // the only file to accept at Index, or nil for any
+	Home     string      // the user's home folder
 	Config   *config.Config
 	LastUsed report.LastUsed                         // nil if the system has no such dates
 	Volume   func(root string) (mount.Volume, error) // nil for mount.Lookup
@@ -98,8 +99,10 @@ type Entry struct {
 	Reason          string    `json:"reason"`
 	Warnings        []string  `json:"warnings"`
 
-	IdleDays int64 `json:"-"`
-	Needs    int64 `json:"-"` // the room to plan for, at least that of the sizes above
+	IdleDays int64  `json:"-"`
+	Needs    int64  `json:"-"` // the room to plan for, at least that of the sizes above
+	Dir      int64  `json:"-"` // the folder in the index
+	Indexed  string `json:"-"` // its path there, which can be another one for the same folder than Source
 
 	from  source
 	names []string // of the files, if Kind is Files
@@ -108,7 +111,8 @@ type Entry struct {
 // Candidate is a row of the report that a person has to decide on.
 type Candidate struct {
 	report.Row
-	Why string
+	Why     string
+	Indexed string // the path in the index, which can be another one for the same folder than Path
 }
 
 var errLarge = errors.New("a file over 100 MB was added, removed or replaced since its last use was looked up")
@@ -186,7 +190,7 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 	if req.Volume == nil {
 		req.Volume = mount.Lookup
 	}
-	r, err := report.Open(ctx, report.Request{Path: req.Index, Home: req.Home, Rules: req.Config.Rules, LastUsed: req.LastUsed})
+	r, err := report.Open(ctx, report.Request{Path: req.Index, File: req.File, Home: req.Home, Rules: req.Config.Rules, LastUsed: req.LastUsed})
 	if err != nil {
 		return nil, err
 	}
@@ -208,10 +212,11 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 			return nil, err
 		}
 		for _, row := range rows {
+			indexed := row.Path
 			if err := p.add(ctx, &row); ctx.Err() != nil {
 				return nil, ctx.Err()
 			} else if err != nil {
-				p.Undecided = append(p.Undecided, Candidate{Row: row, Why: err.Error()})
+				p.Undecided = append(p.Undecided, Candidate{Row: row, Why: err.Error(), Indexed: indexed})
 			}
 		}
 		if len(rows) < index.MaxPage {
@@ -308,6 +313,7 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	if err != nil {
 		return err
 	}
+	indexed := row.Path
 	row.Path = from.path
 	to, err := p.route(from)
 	if err != nil {
@@ -336,7 +342,7 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	e := Entry{Source: from.path, DestinationName: to.name, Destination: to.target, Kind: Folder,
 		Files: found.files, Folders: found.folders, Links: found.links, Logical: found.logical, Allocated: found.allocated,
 		Newest: found.newest, IdleDays: max(0, p.report.AsOf.Unix()-found.newest.Unix()) / (24 * 60 * 60),
-		Reason: live.ExplainUse(), Needs: found.needs, Warnings: p.warnings(found), from: from, names: found.names}
+		Reason: live.ExplainUse(), Needs: found.needs, Warnings: p.warnings(found), Dir: row.Dir, Indexed: indexed, from: from, names: found.names}
 	if row.FilesOnly {
 		e.Kind = Files
 	}

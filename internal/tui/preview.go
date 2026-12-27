@@ -1,0 +1,301 @@
+package tui
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"math"
+	"os"
+	"slices"
+	"sync"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/dustin/go-humanize"
+
+	"github.com/llbbl/diskmap/internal/classify"
+	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
+	moves "github.com/llbbl/diskmap/internal/plan"
+	"github.com/llbbl/diskmap/internal/report"
+)
+
+// preview is what could be moved from the open scan. Reports shows it instead of the report.
+type preview struct {
+	cancel  context.CancelFunc // of the check, and later of the save
+	home    string
+	running sync.Mutex // held while it checks or saves
+	ended   *savedMsg  // how the save ended, for when the viewer quits first. running guards it
+
+	// The rest belongs to the UI loop.
+	plan    *moves.Plan // nil until the folders are checked
+	err     error       // why there is no plan
+	dataDir string      // of the config that the plan is based on
+	saving  bool
+	saved   string // the path of the file
+	saveErr error
+	shown   int // rows of what is left to decide
+	at      int // the selected block
+	skip    int // its lines that are scrolled past, if it doesn't fit
+}
+
+// block is what the cursor can be on: a row, a title with what belongs to it, or the text at either end.
+type block struct {
+	lines  []string
+	title  bool
+	gap    bool    // an empty line comes before it
+	folder *target // that Enter shows in Browse
+	more   bool    // Enter shows more rows
+}
+
+type checkedMsg struct {
+	preview *preview
+	plan    *moves.Plan
+	dataDir string
+	err     error
+}
+
+type savedMsg struct {
+	preview *preview
+	plan    *moves.Plan // with what Save found out about the destinations
+	path    string
+	err     error
+}
+
+// loadPreview starts over with a plan for the open scan.
+func (m *model) loadPreview() tea.Cmd {
+	m.dropPreview()
+	m.scroll = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	v := &preview{cancel: cancel, shown: firstRows}
+	m.preview = v
+	if v.home, v.err = os.UserHomeDir(); v.err != nil {
+		return nil
+	}
+	req := moves.Request{Index: m.open.path, File: m.open.reader.File(), Home: v.home, LastUsed: m.lastUsed, Volume: m.volume}
+	return func() tea.Msg {
+		v.running.Lock()
+		defer v.running.Unlock()
+		msg := checkedMsg{preview: v}
+		if msg.err = ctx.Err(); msg.err != nil {
+			return msg
+		}
+		if req.Config, msg.err = config.Load(); msg.err != nil {
+			return msg
+		}
+		msg.dataDir = req.Config.DataDir
+		msg.plan, msg.err = moves.Make(ctx, req)
+		return msg
+	}
+}
+
+// dropPreview stops a check or save. Quitting waits until it has ended.
+func (m *model) dropPreview() {
+	if v := m.preview; v != nil {
+		m.preview = nil
+		m.stop(v.cancel, &v.running)
+	}
+}
+
+// leavePreview stops what runs when another page is shown. A finished plan stays.
+func (m *model) leavePreview() {
+	switch v := m.preview; {
+	case v == nil:
+	case v.plan == nil && v.err == nil:
+		m.dropPreview()
+	default:
+		v.cancel()
+	}
+}
+
+func (m *model) checked(msg checkedMsg) {
+	v := m.preview
+	if msg.preview != v {
+		return
+	}
+	if errors.Is(msg.err, index.ErrUnclassified) {
+		m.dropPreview() // the report says what to do
+		return
+	}
+	v.plan, v.dataDir, v.err = msg.plan, msg.dataDir, msg.err
+}
+
+// savePlan shows the end of the page, because that is where the result will be.
+func (m *model) savePlan() tea.Cmd {
+	v := m.preview
+	v.at, v.skip = len(m.previewBlocks())-1, math.MaxInt
+	if v.saving || v.saved != "" {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	v.cancel, v.saving, v.saveErr, m.saving = cancel, true, nil, v
+	// Save updates the destinations while the page still shows them, so it gets its own.
+	p, dataDir, file := *v.plan, v.dataDir, m.open.reader.File()
+	p.Destinations = slices.Clone(p.Destinations)
+	for i, d := range p.Destinations {
+		own := *d
+		p.Destinations[i] = &own
+	}
+	return func() tea.Msg {
+		v.running.Lock()
+		defer v.running.Unlock()
+		msg := savedMsg{preview: v, plan: &p}
+		if msg.err = cmp.Or(ctx.Err(), index.CheckFile(p.Index, file)); msg.err == nil {
+			msg.path, msg.err = p.Save(ctx, dataDir)
+		}
+		v.ended = &msg
+		return msg
+	}
+}
+
+func (m *model) savedPlan(msg savedMsg) {
+	if m.saving == msg.preview {
+		m.saving = nil
+	}
+	v := m.preview
+	if msg.preview != v {
+		if msg.path != "" {
+			m.notice = moves.Saved + clean(msg.path)
+		}
+		return
+	}
+	v.saving, v.saved, v.saveErr = false, msg.path, msg.err
+	if !errors.Is(msg.err, context.Canceled) {
+		v.plan = msg.plan
+	}
+}
+
+// saveOutcome says how a save ended that the viewer didn't wait for on the screen.
+func (v *preview) saveOutcome() string {
+	v.running.Lock()
+	defer v.running.Unlock()
+	switch {
+	case v.ended == nil || errors.Is(v.ended.err, context.Canceled):
+		return "Stopped: " + moves.NotSaved + "you quit before that."
+	case v.ended.err != nil:
+		return "Problem: " + moves.NotSaved + errText(v.ended.err)
+	}
+	return moves.Saved + clean(v.ended.path)
+}
+
+func (m *model) previewKey(key string) tea.Cmd {
+	v := m.preview
+	switch {
+	case key == "esc":
+		m.dropPreview()
+		m.scroll = 0
+		return nil
+	case v.plan == nil:
+		m.scrollBy(key)
+		return nil
+	case key == "s":
+		return m.savePlan()
+	}
+	blocks := m.previewBlocks()
+	sel := blocks[v.at]
+	if m.scrollIn(key, &v.skip, len(sel.lines)) {
+		return nil
+	}
+	if to, ok := move(key, v.at, len(blocks), m.pageStep()); ok {
+		if to != v.at {
+			v.at, v.skip = to, 0
+		}
+		return nil
+	}
+	switch {
+	case key != "enter":
+	case sel.folder != nil:
+		return m.reveal(sel.folder.dir, sel.folder.path, sel.folder.open, reportsPage)
+	case sel.more:
+		v.shown, v.skip = v.shown+pageSize, 0
+	}
+	return nil
+}
+
+func (m *model) previewView() (lines []string, focus int, hints string) {
+	v := m.preview
+	hints = "esc report  ↑↓ move  enter show in Browse  s save  r check again  ? help  q quit"
+	switch {
+	case errors.Is(v.err, index.ErrReplaced):
+		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to check what is there now, or esc for the report."), -1, "esc report  r check again  ? help  q quit"
+	case v.err != nil:
+		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to try again, or esc for the report."), -1, "esc report  r try again  ? help  q quit"
+	case v.plan == nil:
+		return m.wrap("Checking the folders on the disk… This can take a while. Esc stops it."), -1, "esc stop  ? help  tab next page  q quit"
+	}
+	from, to := 0, 0
+	for i, b := range m.previewBlocks() {
+		if b.gap {
+			lines = append(lines, "")
+		}
+		if i == v.at {
+			from, to = len(lines), len(lines)+len(b.lines)
+		}
+		lines = append(lines, withCursor(b.lines, i == v.at, b.title)...)
+	}
+	return lines, m.focus(v.skip, from, to), hints
+}
+
+// previewBlocks returns the whole page. The selected row has more lines than the others.
+func (m *model) previewBlocks() (blocks []block) {
+	v, p := m.preview, m.preview.plan
+	wrapped := func(n int, texts ...string) (lines []string) {
+		for _, text := range texts {
+			lines = append(lines, m.indent(n, clean(text))...)
+		}
+		return lines
+	}
+	row := func(line, short, place string, folder *target, details ...string) {
+		b := block{lines: []string{clean(line + short)}, folder: folder}
+		if len(blocks) == v.at {
+			b.lines = append(m.inFull(clean(line), clean(place)), wrapped(13, details...)...)
+		}
+		blocks = append(blocks, b)
+	}
+
+	about := wrapped(0, p.About)
+	if p.RulesChanged {
+		about = append(append(about, wrapped(0, report.RulesNote)...), wrapped(2, classify.Command(p.Index))...)
+	}
+	blocks = append(blocks, block{lines: about})
+	if len(p.Entries) == 0 {
+		blocks = append(blocks, block{lines: wrapped(0, moves.Nothing), title: true, gap: true})
+	}
+	for _, d := range p.Destinations {
+		blocks = append(blocks, block{lines: append(wrapped(0, p.Title(d)), wrapped(2, d.Status())...), title: true, gap: true})
+		for _, e := range p.To(d) {
+			short := ""
+			if n := len(e.Warnings); n > 0 {
+				short = "  (" + count(int64(n), "warning") + ")"
+			}
+			row(e.Line(v.home), short, e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files},
+				append([]string{e.Target()}, e.Evidence()...)...)
+		}
+	}
+	if title := p.UndecidedTitle(); title != "" {
+		blocks = append(blocks, block{lines: wrapped(0, title), title: true, gap: true})
+	}
+	for _, c := range p.Undecided[:min(v.shown, len(p.Undecided))] {
+		row(c.Line(v.home), "  ("+c.Why+")", c.Place(v.home), &target{dir: c.Dir, path: c.Indexed, open: c.FilesOnly}, c.Reason())
+	}
+	if rest := len(p.Undecided) - v.shown; rest > 0 {
+		blocks = append(blocks, block{lines: wrapped(2, "and "+humanize.Comma(int64(rest))+" more. Enter shows more."), more: true})
+	}
+
+	var end []string
+	if note := p.UnjudgedNote(); note != "" {
+		end = append(wrapped(0, note), "")
+	}
+	end = append(end, wrapped(0, moves.Note)...)
+	switch {
+	case v.saving:
+		end = append(end, wrapped(0, "Saving the plan… Leaving this page stops it.")...)
+	case v.saved != "":
+		end = append(end, wrapped(0, moves.Saved+v.saved)...)
+	case errors.Is(v.saveErr, context.Canceled):
+		end = append(end, m.indent(0, bad.Render("Problem: ")+moves.NotSaved+"you left the page before that. Press s to try again.")...)
+	case v.saveErr != nil:
+		end = append(end, m.indent(0, bad.Render("Problem: ")+moves.NotSaved+errText(v.saveErr))...)
+		end = append(end, wrapped(0, "Press r to check the folders and destinations again.")...)
+	}
+	return append(blocks, block{lines: end, gap: true})
+}

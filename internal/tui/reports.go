@@ -207,6 +207,9 @@ func (s *section) shown(id report.Section) bool {
 
 func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 	v := m.report
+	if key == "p" && v != nil && v.err == nil {
+		return true, m.loadPreview()
+	}
 	if v == nil || v.about == nil {
 		return false, nil
 	}
@@ -231,8 +234,11 @@ func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 }
 
 func (m *model) reports() (lines []string, focus int, hints string) {
+	if m.preview != nil {
+		return m.previewView()
+	}
 	v := m.report
-	hints = "? help  ↑↓ move  enter show in Browse  r again  tab next page  q quit"
+	hints = "? help  ↑↓ move  enter show in Browse  p plan  r again  tab next page  q quit"
 	switch {
 	case v == nil && m.pending != "":
 		return []string{"Loading…"}, -1, hints
@@ -327,17 +333,22 @@ func (m *model) reportRow(row report.Row, selected bool) []string {
 		line += fmt.Sprintf("%-14s  ", age)
 	}
 	place := clean(row.Place(m.report.home))
-	lines := []string{line + place}
 	if !selected {
-		return lines
+		return []string{line + place}
 	}
-	if ansi.StringWidth(lines[0])+2 > m.width {
-		lines = append(lines, m.indent(13, place)...)
-	}
-	lines = append(lines, m.indent(13, clean(row.Explanation))...)
+	lines := append(m.inFull(line+place, place), m.indent(13, clean(row.Explanation))...)
 	if row.Command != "" {
 		lines = append(lines, m.indent(13, "Command: "+clean(row.Command))...)
 		lines = append(lines, m.indent(13, report.CommandNote)...)
+	}
+	return lines
+}
+
+// inFull returns the line of a selected row, and its place below if the screen cuts that off.
+func (m *model) inFull(line, place string) []string {
+	lines := []string{line}
+	if ansi.StringWidth(line)+2 > m.width {
+		lines = append(lines, m.indent(13, place)...)
 	}
 	return lines
 }

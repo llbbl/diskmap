@@ -264,6 +264,9 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 	hints = "? help  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  q quit"
 	if m.back != homePage {
 		from := map[page]string{reportsPage: "reports", historyPage: "comparison"}[m.back]
+		if m.back == reportsPage && m.preview != nil {
+			from = "plan"
+		}
 		hints = "esc " + from + "  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  ? help"
 	}
 	if t.goal != nil {
@@ -657,7 +660,14 @@ Browse
 Reports
   ↑ ↓ j k              move, and show the evidence of a row
   enter                show the folder in Browse, or load more. esc leads back
+  p                    show the plan: what could be moved to archive storage
   r                    make the report again
+Plan
+  ↑ ↓ j k              move, and show the target and evidence of a row
+  enter                show the folder in Browse, or show more rows. esc leads back
+  s                    save the plan to a file in data_dir
+  r                    check the folders again
+  esc                  stop the check, or back to the report
 History
   enter                open the selected scan
   c                    mark a scan, then c on another one compares both. c on the marked one unmarks it
@@ -676,7 +686,7 @@ New scan
   o, n                 open the result, or start over
 
 In a classified scan, Browse shows the tag of a folder, or when a project was last active.
-Reports and comparisons are only for reading. diskmap never runs the commands in a report.
+Reports, plans and comparisons are only for reading, and nothing is moved from here. diskmap never runs the commands in a report.
 Sizes are the space allocated on disk. A file with several hard links counts once in each folder's total.
 While you type a path, letters and digits go into it. Use tab, esc or ctrl+c.`
 

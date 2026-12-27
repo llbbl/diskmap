@@ -52,7 +52,25 @@ func TestMake_BothPathForms(t *testing.T) {
 		}
 		if got := w.moves(p); got != "folder Documents/old > Docs/old" {
 			t.Errorf("%s: entries %q, undecided %q", root, got, w.why(p))
+		} else if e := p.Entries[0]; e.Dir == 0 || e.Indexed != root+"/Documents/old" {
+			t.Errorf("%s: folder %d of the index at %s", root, e.Dir, e.Indexed)
 		}
+	}
+}
+
+func TestMake_OnlyAcceptsTheFile(t *testing.T) {
+	w := newWorld(t)
+	req := w.request(w.scan(w.home))
+	other, err := os.Stat(w.scan(w.home))
+	w.check(err)
+	req.File = other
+	if _, err := Make(t.Context(), req); !errors.Is(err, index.ErrReplaced) {
+		t.Errorf("err = %v", err)
+	}
+	req.File, err = os.Stat(req.Index)
+	w.check(err)
+	if _, err := Make(t.Context(), req); err != nil {
+		t.Error(err)
 	}
 }
 

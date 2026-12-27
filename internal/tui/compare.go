@@ -13,7 +13,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/index"
@@ -127,10 +126,15 @@ func (m *model) dropComparison() {
 	}
 	m.comparison = nil
 	m.forgetTarget()
-	v.cancel()
+	m.stop(v.cancel, &v.reading)
+}
+
+// stop cancels what holds running while it works. Quitting waits until that has ended.
+func (m *model) stop(cancel context.CancelFunc, running *sync.Mutex) {
+	cancel()
 	m.closing.Go(func() {
-		v.reading.Lock()
-		defer v.reading.Unlock()
+		running.Lock()
+		defer running.Unlock()
 	})
 }
 
@@ -210,18 +214,13 @@ func (m *model) compareKey(key string) tea.Cmd {
 	places, at := v.places()
 	v.at = places[at]
 	_, from, to := m.compareLines()
-	hidden := max(0, to-from-2*m.half()-1)
-	v.skip = min(v.skip, hidden)
-	switch {
-	case (key == "down" || key == "j") && v.skip < hidden:
-		v.skip++
-		return nil
-	case (key == "up" || key == "k") && v.skip > 0:
-		v.skip--
+	if m.scrollIn(key, &v.skip, to-from) {
 		return nil
 	}
 	if to, ok := move(key, at, len(places), m.pageStep()); ok {
-		v.at, v.skip = places[to], 0
+		if to != at {
+			v.at, v.skip = places[to], 0
+		}
 		return nil
 	}
 	if key != "enter" || v.at.row < 0 {
@@ -255,6 +254,27 @@ func (t *target) in(r *index.Reader) bool { return reflect.DeepEqual(r.Summary()
 // half is how many lines are visible on each side of the cursor, whatever else is on the screen.
 func (m *model) half() int { return max(0, m.height-8) / 2 }
 
+// scrollIn moves inside the selected block as long as it has lines in that direction that don't fit.
+func (m *model) scrollIn(key string, skip *int, lines int) bool {
+	hidden := max(0, lines-2*m.half()-1)
+	*skip = min(*skip, hidden)
+	switch {
+	case (key == "down" || key == "j") && *skip < hidden:
+		*skip++
+	case (key == "up" || key == "k") && *skip > 0:
+		*skip--
+	default:
+		return false
+	}
+	return true
+}
+
+// focus returns the line to keep visible for a selected block.
+func (m *model) focus(skip, from, to int) int {
+	skip = min(skip, to-from-1)
+	return from + skip + min((to-from-skip)/2, m.half())
+}
+
 func (m *model) compareView() (lines []string, focus int, hints string) {
 	v := m.comparison
 	hints = "esc history  ↑↓ move  enter show in Browse  x swap  r compare again  ? help  q quit"
@@ -270,8 +290,7 @@ func (m *model) compareView() (lines []string, focus int, hints string) {
 		hints = "Opening the scan that has this folder…"
 	}
 	lines, from, to := m.compareLines()
-	skip := min(v.skip, to-from-1)
-	return lines, from + skip + min((to-from-skip)/2, m.half()), hints
+	return lines, m.focus(v.skip, from, to), hints
 }
 
 // compareLines returns the whole page, and which of its lines are selected.
@@ -376,10 +395,7 @@ func (m *model) compareRow(row diff.Row, selected bool) []string {
 		}
 		return []string{line}
 	}
-	lines := []string{line}
-	if ansi.StringWidth(line)+2 > m.width {
-		lines = append(lines, m.indent(13, clean(row.Place(home)))...)
-	}
+	lines := m.inFull(line, clean(row.Place(home)))
 	for _, line := range row.Evidence() {
 		lines = append(lines, m.indent(13, clean(line))...)
 	}
