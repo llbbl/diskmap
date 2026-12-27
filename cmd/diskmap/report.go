@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -28,6 +29,34 @@ func printReport(ctx context.Context, args []string, lastUsed report.LastUsed, o
 	if flags.NArg() > 1 {
 		return errors.New("usage: " + usageReport)
 	}
+	return writeReport(ctx, flags.Args(), *all, nil, lastUsed, out)
+}
+
+const maxDays = 36_500
+
+func printFiles(ctx context.Context, args []string, lastUsed report.LastUsed, out io.Writer) error {
+	flags := newFlags("files", usageFiles)
+	all := flags.Bool("all", false, "show every file, not only the largest")
+	search := &report.FileSearch{}
+	flags.Func("days", "list files not modified for more than `N` days (default nas_after_days, as stored in the index)", func(s string) error {
+		days, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || days < 1 || days > maxDays {
+			return fmt.Errorf("must be a whole number of days from 1 to %d", maxDays)
+		}
+		search.Days = days
+		return nil
+	})
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 1 {
+		return errors.New("usage: " + usageFiles)
+	}
+	return writeReport(ctx, flags.Args(), *all, search, lastUsed, out)
+}
+
+// writeReport writes the report on folders, or the one on large files if search is set.
+func writeReport(ctx context.Context, args []string, all bool, search *report.FileSearch, lastUsed report.LastUsed, out io.Writer) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -36,13 +65,16 @@ func printReport(ctx context.Context, args []string, lastUsed report.LastUsed, o
 	if err != nil {
 		return err
 	}
-	path, err := resolveIndex(cfg, flags.Args())
+	path, err := resolveIndex(cfg, args)
 	if err != nil {
 		return err
 	}
+	if search != nil {
+		search.Destinations = cfg.Destinations
+	}
 	// Nothing is written until all is known, so a stopped report doesn't look like a complete one.
-	p := printer{home: home, all: *all}
-	err = p.report(ctx, report.Request{Path: path, Home: home, Rules: cfg.Rules, LastUsed: lastUsed})
+	p := printer{home: home, all: all}
+	err = p.report(ctx, report.Request{Path: path, Home: home, Rules: cfg.Rules, LastUsed: lastUsed, Files: search})
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("report stopped: %w", ctx.Err())
@@ -82,7 +114,11 @@ func (p *printer) report(ctx context.Context, req report.Request) error {
 		p.line(0, "%s", report.RulesNote)
 		p.WriteString("  " + text.Clean(classify.Command(req.Path)) + "\n")
 	}
-	for _, s := range []report.Section{report.Stale, report.Unclear, report.Caches, report.Unused, report.Review} {
+	shown, note := []report.Section{report.Stale, report.Unclear, report.Caches, report.Unused, report.Review}, report.SizeNote
+	if req.Files != nil {
+		shown, note = []report.Section{report.LargeFiles}, report.FilesNote
+	}
+	for _, s := range shown {
 		if s == report.Unclear && (!p.all || r.Total(s, 0).Rows == 0) {
 			continue
 		}
@@ -90,7 +126,7 @@ func (p *printer) report(ctx context.Context, req report.Request) error {
 			return err
 		}
 	}
-	p.line(0, "\n%s", report.SizeNote)
+	p.line(0, "\n%s", note)
 	return nil
 }
 

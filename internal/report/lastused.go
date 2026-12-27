@@ -86,31 +86,41 @@ func parseDates(out string) ([]time.Time, error) {
 	return dates, nil
 }
 
-// checkUse checks the rows of Unused up to end, and removes those with a recent use.
-func (r *Report) checkUse(ctx context.Context, end int) error {
-	for r.checked < min(end, len(r.rows[Unused])) {
-		row := r.rows[Unused][r.checked]
+// recent reports whether t is too late for a row of s to be unused.
+func (r *Report) recent(s Section, t time.Time) bool {
+	if s == LargeFiles {
+		return !r.Older(t, r.days)
+	}
+	return !r.Older(t, r.Rules.NASAfterDays)
+}
+
+// checkUse checks the rows of a section up to end, and removes those with a recent use.
+func (r *Report) checkUse(ctx context.Context, s Section, end int) error {
+	for r.checked[s] < min(end, len(r.rows[s])) {
+		row := r.rows[s][r.checked[s]]
 		var err error
-		if row.Path, err = r.reader.Path(ctx, row.Dir); err != nil {
-			return err
+		if s == Unused {
+			if row.Path, err = r.reader.Path(ctx, row.Dir); err != nil {
+				return err
+			}
 		}
 		if row.Unknown, err = r.checkRow(ctx, row); err != nil {
 			return err
 		}
 		// The end of the scan is no later than now, so counting from there keeps more folders out.
 		use := row.LastUse
-		changed, used := !use.Modified.IsZero(), use.Dated > 0 && !r.Older(use.Latest, r.Rules.NASAfterDays)
+		changed, used := !use.Modified.IsZero(), use.Dated > 0 && r.recent(s, use.Latest)
 		if changed {
-			r.changed = append(r.changed, row)
+			r.changed[s] = append(r.changed[s], row)
 		} else if used {
-			r.used = append(r.used, row)
+			r.used[s] = append(r.used[s], row)
 		}
 		if changed || used {
-			r.rows[Unused] = slices.Delete(r.rows[Unused], r.checked, r.checked+1)
+			r.rows[s] = slices.Delete(r.rows[s], r.checked[s], r.checked[s]+1)
 			continue
 		}
 		row.Explanation = row.ExplainUse()
-		r.checked++
+		r.checked[s]++
 	}
 	return ctx.Err()
 }
@@ -142,7 +152,7 @@ func (r *Report) checkRow(ctx context.Context, row *Row) (index.Unknown, error) 
 	row.LastUse.CheckedAt = start
 	limited, cancel := context.WithTimeout(ctx, r.wait)
 	defer cancel()
-	recent := func(t time.Time) bool { return !r.Older(t, r.Rules.NASAfterDays) && !t.After(start) }
+	recent := func(t time.Time) bool { return r.recent(row.Section, t) && !t.After(start) }
 	type answer struct {
 		dates    []time.Time
 		checked  []Checked
@@ -263,8 +273,12 @@ func lookUp(ctx context.Context, lastUsed LastUsed, recent func(time.Time) bool,
 	return dates, checked, modified, nil
 }
 
-// ExplainUse is the explanation of a row of Unused. It names Newest as the time of the newest file.
+// ExplainUse is the explanation of a row of Unused or LargeFiles. It names Newest as the time of
+// the newest file.
 func (row Row) ExplainUse() string {
+	if row.Section == LargeFiles {
+		return row.explainFile()
+	}
 	use := row.LastUse
 	says := ""
 	if use.Dated > 0 {
@@ -275,4 +289,27 @@ func (row Row) ExplainUse() string {
 		last = " Last use unknown: " + Reason(row.Unknown) + "."
 	}
 	return "Newest file " + date(row.Newest) + "." + says + last
+}
+
+func (row Row) explainFile() string {
+	says := "Spotlight says now: last used " + date(row.LastUse.Latest) + "."
+	switch row.Unknown {
+	case "":
+	case NoDate:
+		says = "Last use unknown: Spotlight has no date for it."
+		if row.LastUse.Dated > 0 {
+			says = "Last use unknown: Spotlight has no date for one of its hard links."
+		}
+	case Changed:
+		says = "Last use unknown: it changed, is gone, is behind a link or can't be read."
+	default:
+		says = "Last use unknown: " + Reason(row.Unknown) + "."
+	}
+	route := "No archive route."
+	if len(row.Routes) == 1 {
+		route = "Archive route: " + row.Routes[0] + "."
+	} else if len(row.Routes) > 1 {
+		route = "No single archive route: " + strings.Join(row.Routes, " and ") + " mirror the same folder."
+	}
+	return "Modified " + date(row.Newest) + ". " + says + " " + route
 }

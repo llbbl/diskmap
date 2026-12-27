@@ -27,18 +27,20 @@ type Request struct {
 	Home     string       // the user's home folder
 	Rules    config.Rules // only compared with the stored ones, which apply
 	LastUsed LastUsed     // nil if the system has no such dates
+	Files    *FileSearch  // nil leaves LargeFiles empty
 }
 
 // Section is a group of rows.
 type Section int
 
 const (
-	Stale   Section = iota // build output of projects that are idle for too long
-	Active                 // build output of the other projects
-	Unclear                // build output of projects with unknown activity, or without a known owner
-	Caches                 // of tools
-	Unused                 // user data that was not modified for long
-	Review                 // only for a person to decide
+	Stale      Section = iota // build output of projects that are idle for too long
+	Active                    // build output of the other projects
+	Unclear                   // build output of projects with unknown activity, or without a known owner
+	Caches                    // of tools
+	Unused                    // user data that was not modified for long
+	Review                    // only for a person to decide
+	LargeFiles                // single old files of user data, in folders without a row
 	sections
 )
 
@@ -59,7 +61,7 @@ type Row struct {
 	Section  Section
 	Category index.TagKind
 	Dir      int64  // the project, if it is known, or else the folder itself
-	Path     string // of Dir
+	Path     string // of Dir, or in LargeFiles of the file
 	// FilesOnly means that the row covers just the files directly in the folder.
 	FilesOnly  bool
 	Rules      []string // of the tags in this row
@@ -70,7 +72,8 @@ type Row struct {
 	Newest   time.Time
 	IdleDays int64
 	Unknown  index.Unknown // why some of the evidence is missing, empty if it is complete
-	LastUse  LastUse       // only in Unused
+	LastUse  LastUse       // only in Unused and LargeFiles
+	Routes   []string      // only in LargeFiles: destinations with a mirror for its folder
 	InUse    bool          // clearing all of this cache slows down work in progress
 	Command  string        // how the tool itself cleans up, if it can
 
@@ -104,18 +107,26 @@ type Report struct {
 	links  []link // sorted by inode, and one per inode and row
 
 	lastUsed LastUsed
-	used     []*Row                // left out by Page because Spotlight has a recent use
-	changed  []*Row                // left out by Page because a file changed recently
+	used     [sections][]*Row      // left out by Page because Spotlight has a recent use
+	changed  [sections][]*Row      // left out by Page because a file changed recently
 	large    map[*Row][]index.File // the largest first
-	checked  int                   // rows of Unused, from the start
+	checked  [sections]int         // rows from the start
 	files    int                   // that may still be checked
 	wait     time.Duration         // that is left for checks
+
+	days           int64 // since the last change, for LargeFiles
+	destinations   map[string]config.Destination
+	windows        []window
+	small, undated Total // files that are too small to list, or have no usable time
+	inUnits        Total // old files in a repository or package
+	folders        Total // rows of Unused, whose files are not in LargeFiles
 }
 
 type link struct {
 	dev, ino  uint64
 	dir       int64
 	allocated int64
+	mtime     int64
 	row       *Row
 }
 
@@ -133,7 +144,7 @@ func Open(ctx context.Context, req Request) (*Report, error) {
 		for _, root := range r.Summary.Roots {
 			r.BelowHome = r.BelowHome || classify.BelowHome(req.Home, root)
 		}
-		err = r.load(ctx)
+		err = r.load(ctx, req.Files)
 	}
 	if err != nil {
 		_ = reader.Close() // it was only read
@@ -148,7 +159,7 @@ func (r *Report) Close() error { return r.reader.Close() }
 // File is the index that the report was made from, whatever is at its path now.
 func (r *Report) File() fs.FileInfo { return r.reader.File() }
 
-func (r *Report) load(ctx context.Context) error {
+func (r *Report) load(ctx context.Context, search *FileSearch) error {
 	owners := map[int64]*Row{} // by tagged folder
 	if err := r.loadBuilds(ctx, owners); err != nil {
 		return err
@@ -163,10 +174,10 @@ func (r *Report) load(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := r.loadFolders(ctx, owners); err != nil {
+	if err := r.loadFolders(ctx, owners, search); err != nil {
 		return err
 	}
-	for s := range sections {
+	for s := range LargeFiles { // which are sorted already
 		slices.SortFunc(r.rows[s], func(a, b *Row) int {
 			return cmp.Or(cmp.Compare(b.Allocated, a.Allocated), cmp.Compare(a.Dir, b.Dir))
 		})
@@ -334,6 +345,8 @@ type node struct {
 	undecided                 bool // counted here or above
 	unit                      bool // its contents only work together, or could: a repository or package
 	within                    bool // below a unit, or a .git
+	user                      bool // user data with everything below it
+	files                     bool // only the files directly in it are user data
 }
 
 // isUnit reports whether the name of a folder has an extension, as those of packages such as
@@ -344,8 +357,9 @@ func isUnit(name string) bool {
 	return unicode.IsLetter(first)
 }
 
-// loadFolders finds the rows of Unused, and the hard links and large files of all rows.
-func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row) error {
+// loadFolders finds the rows of Unused, those of LargeFiles if search is set, and the hard links
+// and large files of all rows.
+func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search *FileSearch) error {
 	nodes := make([]node, 1)    // by folder ID; 0 is above all roots
 	above := map[int64]string{} // paths of the home folder and those above it, which are no units
 	if err := r.reader.EachTotal(ctx, func(id, parent int64, name string, allocated, newest int64) error {
@@ -397,7 +411,7 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row) error {
 			nodes[f.Dir].unclear, nodes[f.Dir].untimed = true, true
 		}
 		if f.Ino != 0 {
-			r.links = append(r.links, link{dev: f.Dev, ino: f.Ino, dir: f.Dir, allocated: f.Allocated})
+			r.links = append(r.links, link{dev: f.Dev, ino: f.Ino, dir: f.Dir, allocated: f.Allocated, mtime: f.Mtime})
 		}
 		if strings.EqualFold(f.Name, ".git") {
 			nodes[f.Dir].unit = true
@@ -420,7 +434,11 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row) error {
 		p := &nodes[nodes[id].parent]
 		nodes[id].within = nodes[id].within || p.within || p.unit
 	}
-	if err := r.findUnused(ctx, nodes, owners); err != nil {
+	lowest := int64(r.Rules.MinUnusedSize)
+	if search != nil {
+		lowest = min(lowest, LargeFile)
+	}
+	if err := r.findUnused(ctx, nodes, owners, lowest); err != nil {
 		return err
 	}
 
@@ -441,27 +459,39 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row) error {
 	for _, files := range r.large {
 		slices.SortStableFunc(files, func(a, b index.File) int { return cmp.Compare(b.Size, a.Size) })
 	}
+	if search != nil {
+		r.dateLinks(large) // needs the links of all folders
+	}
 	r.countLinksOnce(nodes)
+	if search != nil {
+		r.days, r.destinations = cmp.Or(search.Days, r.Rules.NASAfterDays), search.Destinations
+		return r.loadFiles(ctx, nodes, large)
+	}
 	return ctx.Err()
 }
 
 // findUnused goes down from each user data folder to the outermost ones that qualify, so that
 // one new file doesn't hide old folders next to it. A unit qualifies as a whole or not at all.
-func (r *Report) findUnused(ctx context.Context, nodes []node, owners map[int64]*Row) error {
+// Smaller folders than lowest aren't marked as user data.
+func (r *Report) findUnused(ctx context.Context, nodes []node, owners map[int64]*Row, lowest int64) error {
 	smallest := int64(r.Rules.MinUnusedSize)
 	// The largest come first, and nothing inside a folder is larger than the folder.
 	if err := each(ctx, func(offset, limit int) ([]index.Tag, error) {
 		return r.reader.Tags(ctx, index.UserData, offset, limit)
 	}, func(t index.Tag) bool {
-		if t.Allocated < smallest || t.Dir >= int64(len(nodes)) {
+		if t.Allocated < lowest || t.Dir >= int64(len(nodes)) {
 			return false
 		}
 		n := &nodes[t.Dir]
+		n.user, n.files = n.user || t.Rule != index.UserFiles, n.files || t.Rule == index.UserFiles
 		if n.within {
 			return true
 		}
 		if t.Rule != index.UserFiles {
 			n.search = true
+			return true
+		}
+		if t.Allocated < smallest {
 			return true
 		}
 		var newest int64
@@ -480,7 +510,7 @@ func (r *Report) findUnused(ctx context.Context, nodes []node, owners map[int64]
 	}
 	for id := 1; id < len(nodes); id++ {
 		n, p := &nodes[id], &nodes[nodes[id].parent]
-		n.search, n.undecided = n.search || p.search, p.undecided
+		n.search, n.undecided, n.user = n.search || p.search, p.undecided, n.user || p.user
 		if !n.search || n.within || n.allocated < smallest {
 			n.search = false
 			continue
@@ -557,18 +587,24 @@ func (r *Report) Total(s Section, offset int) Total {
 	return r.total(r.rows[s][min(max(0, offset), len(r.rows[s])):])
 }
 
-// LeftOut adds up the folders that Page left out of Unused, because Spotlight has a recent use
+// LeftOut adds up the rows that Page left out of a section, because Spotlight has a recent use
 // or because a large file changed since the scan.
-func (r *Report) LeftOut() (used, changed Total) { return r.total(r.used), r.total(r.changed) }
+func (r *Report) LeftOut(s Section) (used, changed Total) {
+	return r.total(r.used[s]), r.total(r.changed[s])
+}
 
-// LastUses splits the total of Unused by whether the last use of all large files is known.
+// LastUses splits the total of a section by whether the last use of all large files is known.
 // Those that Page has not checked are unknown.
-func (r *Report) LastUses() (known, unknown Total) {
+func (r *Report) LastUses(s Section) (known, unknown Total) {
+	return r.split(s, func(row *Row) bool { return row.Unknown == "" })
+}
+
+func (r *Report) split(s Section, by func(*Row) bool) (yes, no Total) {
 	var rows [2][]*Row
-	for _, row := range r.rows[Unused] {
-		i := 0
-		if row.Unknown != "" {
-			i = 1
+	for _, row := range r.rows[s] {
+		i := 1
+		if by(row) {
+			i = 0
 		}
 		rows[i] = append(rows[i], row)
 	}
@@ -609,14 +645,14 @@ func (r *Report) total(rows []*Row) Total {
 }
 
 // Page returns up to limit rows of a section, the largest first, after skipping offset of
-// them. A shorter page is the last. For Unused it first checks the last use of all rows up to
-// the end of the page, and leaves out those used recently.
+// them. A shorter page is the last. For Unused and LargeFiles it first checks the last use of
+// all rows up to the end of the page, and leaves out those used recently.
 func (r *Report) Page(ctx context.Context, s Section, offset, limit int) ([]Row, error) {
 	if s < 0 || s >= sections || offset < 0 || limit < 1 || limit > index.MaxPage || offset > math.MaxInt-limit {
 		return nil, fmt.Errorf("invalid page: section %d, offset %d, limit %d", s, offset, limit)
 	}
-	if s == Unused {
-		if err := r.checkUse(ctx, offset+limit); err != nil {
+	if s == Unused || s == LargeFiles {
+		if err := r.checkUse(ctx, s, offset+limit); err != nil {
 			return nil, err
 		}
 	}
