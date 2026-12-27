@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/llbbl/diskmap/internal/index"
 )
 
 // entry is what must be equal between a source and its copy.
@@ -176,18 +178,7 @@ func copyTree(src, dst string, afterFile func()) error {
 			return err
 		}
 	}
-	return syncPath(dst)
-}
-
-// syncPath flushes a file or a folder's entries. On macOS it also flushes the drive's own
-// cache, which the per-file fsync does not.
-func syncPath(path string) error {
-	d, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = d.Close() }()
-	return d.Sync()
+	return index.SyncPath(dst)
 }
 
 func copyFile(src, dst string, info fs.FileInfo) (err error) {
