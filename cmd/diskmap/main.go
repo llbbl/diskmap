@@ -29,6 +29,7 @@ import (
 
 const (
 	usageClassify    = "diskmap classify [index]"
+	usageDiff        = "diskmap diff [--all] [old.db new.db]"
 	usageDoctor      = "diskmap doctor"
 	usageImport      = "diskmap import <gdu.json>"
 	usageReport      = "diskmap report [--all] [index]"
@@ -41,6 +42,9 @@ func main() {
 	commands := map[string]func([]string) error{
 		"classify": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return classifyIndex(ctx, args, os.Stdout) })
+		},
+		"diff": func(args []string) error {
+			return stoppable(func(ctx context.Context) error { return printDiff(ctx, args, os.Stdout) })
 		},
 		"doctor": checkSetup,
 		"import": func(args []string) error {
@@ -60,7 +64,7 @@ func main() {
 		run = commands[os.Args[1]]
 	}
 	if run == nil {
-		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageClassify, usageDoctor, usageImport, usageReport, usageRustTargets, usageScan, usageTUI)
+		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageClassify, usageDiff, usageDoctor, usageImport, usageReport, usageRustTargets, usageScan, usageTUI)
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {

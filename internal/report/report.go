@@ -372,7 +372,7 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row) error {
 	}); err != nil {
 		return err
 	}
-	if err := r.reader.EachMissing(ctx, func(dir int64, names []string) error {
+	if err := r.reader.EachMissing(ctx, func(dir int64, _ index.Reason, names []string) error {
 		if dir < 1 || dir >= int64(len(nodes)) {
 			return fmt.Errorf("folder %d has missing contents, but isn't in the index", dir)
 		}

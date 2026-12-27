@@ -33,6 +33,17 @@ type Snapshot struct {
 	Current bool // the latest one published
 }
 
+const nameLayout = "index-20060102-150405.000.db"
+
+// NameTime returns when the index at path was started, going by its name, or zero if that doesn't say.
+func NameTime(path string) time.Time {
+	t, err := time.ParseInLocation(nameLayout, filepath.Base(path), time.Local)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
 // Snapshots lists the finished indexes in dataDir, newest first. None is current if
 // current.db is missing or doesn't lead to one of them.
 func Snapshots(dataDir string) ([]Snapshot, error) {
