@@ -7,10 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -120,7 +120,7 @@ func importGDU(ctx context.Context, args []string, out io.Writer) error {
 	if res.Warnings > 0 {
 		_, _ = fmt.Fprintf(out, "gdu could not read %d folders, so their contents are missing.\n", res.Warnings)
 	}
-	return classifyNew(ctx, "import", cfg, res.Path, out)
+	return classifyNew(ctx, "import", cfg, res.Result, out)
 }
 
 // buildError explains why a scan or import made no index.
@@ -190,7 +190,7 @@ func scanFolders(ctx context.Context, args []string, out io.Writer) error {
 			_, _ = fmt.Fprintf(out, "  and %d more\n", more)
 		}
 	}
-	return classifyNew(ctx, "scan", cfg, res.Path, out)
+	return classifyNew(ctx, "scan", cfg, res.Result, out)
 }
 
 func classifyIndex(ctx context.Context, args []string, out io.Writer) error {
@@ -209,7 +209,7 @@ func classifyIndex(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := runClassify(ctx, cfg, path, out); err != nil && ctx.Err() != nil {
+	if err := runClassify(ctx, cfg, path, nil, out); err != nil && ctx.Err() != nil {
 		// SQLite can report a stopped transaction as one that was already rolled back.
 		return fmt.Errorf("classification stopped, and the index is unchanged: %w", err)
 	} else if err != nil {
@@ -242,36 +242,37 @@ func currentIndex(dataDir string) (string, error) {
 }
 
 // classifyNew classifies an index that was just published, which stays usable if this fails.
-func classifyNew(ctx context.Context, noun string, cfg *config.Config, path string, out io.Writer) error {
+func classifyNew(ctx context.Context, noun string, cfg *config.Config, res index.Result, out io.Writer) error {
 	if ctx.Err() != nil {
 		_, _ = fmt.Fprintln(out, "The request to stop came too late, so the "+noun+" completed.")
 	}
-	if err := runClassify(ctx, cfg, path, out); err != nil {
-		if ctx.Err() != nil {
-			err = fmt.Errorf("stopped: %w", err)
-		}
-		return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: %s", err, classifyCommand(path))
+	err := runClassify(ctx, cfg, res.Path, res.File, out)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if replaced := index.CheckFile(res.Path, res.File); replaced != nil {
+		err = replaced // whatever failed, trying again would change another index
+	}
+	if errors.Is(err, index.ErrReplaced) {
+		return fmt.Errorf("the %s finished, but was not classified: %w", noun, err)
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("stopped: %w", err)
+	}
+	return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: %s", err, classify.Command(res.Path))
 }
 
-func classifyCommand(path string) string {
-	return "diskmap classify '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
-}
-
-func runClassify(ctx context.Context, cfg *config.Config, path string, out io.Writer) error {
+// runClassify classifies the index at path, but only if it is file, unless that is nil.
+func runClassify(ctx context.Context, cfg *config.Config, path string, file fs.FileInfo, out io.Writer) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	res, err := classify.Run(ctx, classify.Request{Path: path, Home: home, Rules: cfg.Rules, Now: time.Now()}, nil)
+	res, err := classify.Run(ctx, classify.Request{Path: path, File: file, Home: home, Rules: cfg.Rules, Now: time.Now()}, nil)
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(out, "Classified in %s: %d projects (%d idle for more than %d days, %d with unknown activity), "+
-		"%d build folders (%d without a known project), %d tool caches, %d user data folders, %d to review by hand\n",
-		res.Elapsed.Round(time.Millisecond), res.Projects, res.Stale, res.Rules.StaleDays, res.Unknown,
-		res.Tags[index.BuildOutput], res.Unowned, res.Tags[index.ToolCache], res.Tags[index.UserData], res.Tags[index.ManualReview])
+	_, _ = fmt.Fprintln(out, res)
 	return nil
 }
 

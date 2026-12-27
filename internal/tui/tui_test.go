@@ -55,6 +55,7 @@ func setup(t *testing.T) (a *app, dataDir string) {
 	t.Setenv("DISKMAP_CONFIG", write(t, fmt.Sprintf("data_dir = %q\n", dataDir)))
 	m := newModel()
 	m.now = func() time.Time { return clock }
+	m.lastUsed = nil
 	m.checkup = func() []doctor.Finding { return []doctor.Finding{{Level: doctor.OK, Subject: "config"}} }
 	a = &app{model: m, t: t}
 	a.send(tea.WindowSizeMsg{Width: 400, Height: 40})
@@ -172,7 +173,7 @@ func (a *app) choose(name string) {
 // plan enters an export and stops at the confirmation.
 func (a *app) plan(export string) {
 	a.t.Helper()
-	a.press("5", "i")
+	a.press("6", "i")
 	a.form.edit("")
 	a.send(tea.PasteMsg{Content: write(a.t, export) + "\n"})
 	a.press("enter")
@@ -240,8 +241,8 @@ func TestFirstUse_FromBrokenConfigToFileDetails(t *testing.T) {
 	fixed := a.checkup
 	a.checkup = doctor.Check // it stops at the missing config, before it looks at the system
 	a.settle(a.Init())
-	a.shows("Problem: ", "Press 4 for Doctor")
-	a.press("4")
+	a.shows("Problem: ", "Press 5 for Doctor")
+	a.press("5")
 	a.shows("fail", "there is no config file at", "Copy config.example.toml")
 
 	t.Setenv("DISKMAP_CONFIG", good)
@@ -266,7 +267,7 @@ func TestFirstUse_FromBrokenConfigToFileDetails(t *testing.T) {
 	a.shows("Import finished: 3 files in 3 folders", "contents of 1 folder that gdu could not read")
 	want := add(t, t.TempDir(), first) // the operation the CLI runs
 	got := a.job.res
-	got.Path, got.Elapsed, want.Path, want.Elapsed = "", 0, "", 0
+	got.Path, got.File, got.Elapsed, want.Path, want.File, want.Elapsed = "", nil, 0, "", nil, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("imported %+v, the CLI imports %+v", got, want)
 	}
@@ -309,7 +310,7 @@ func TestImport_BrowseMeanwhileThenStop(t *testing.T) {
 	p.report(index.Progress{Phase: index.Reading, Files: 5678, InputBytes: 50, InputSize: 200}) // must not block
 	next = a.send(next())
 	a.shows("a.txt", "Import reading: 5,678 files")
-	a.press("5", "i")
+	a.press("6", "i")
 	a.shows("50 B of 200 B (25%)")
 	a.press("x")
 	a.shows("Stopping safely")
@@ -349,12 +350,12 @@ func TestImport_FailThenSucceedKeepsHistoryOpen(t *testing.T) {
 	}
 
 	for range 2 { // both are scan 1 in their own index, so only the path tells them apart
-		a.press("3", "g", "enter")
+		a.press("4", "g", "enter")
 		if a.page != browsePage || a.open.path != current(t, dataDir) {
 			t.Fatalf("page %d, open %s", a.page, a.open.path)
 		}
 		a.shows("new.bin", "(latest)")
-		a.press("3", "end", "enter")
+		a.press("4", "end", "enter")
 		if a.open.path != old {
 			t.Fatalf("open %s, want %s", a.open.path, old)
 		}
@@ -365,7 +366,7 @@ func TestImport_FailThenSucceedKeepsHistoryOpen(t *testing.T) {
 func TestImport_StartsOnce(t *testing.T) {
 	a, _ := setup(t)
 	calls := a.pause()
-	a.press("5", "i")
+	a.press("6", "i")
 	a.send(tea.PasteMsg{Content: write(t, first)})
 	check := a.send(key("enter"))
 	again := a.send(key("enter"))
@@ -393,7 +394,7 @@ func TestImport_StartsOnce(t *testing.T) {
 
 func TestImport_EditingAfterCheckNeedsNewCheck(t *testing.T) {
 	a, _ := setup(t)
-	a.press("5", "i")
+	a.press("6", "i")
 	a.send(tea.PasteMsg{Content: write(t, first)})
 	check := a.send(key("enter"))
 	a.press("2")
@@ -407,7 +408,7 @@ func TestImport_EditingAfterCheckNeedsNewCheck(t *testing.T) {
 
 func TestImport_RefusesWhatCannotBeStopped(t *testing.T) {
 	a, _ := setup(t)
-	a.press("5", "i")
+	a.press("6", "i")
 	a.send(tea.PasteMsg{Content: os.DevNull})
 	a.press("enter")
 	a.shows("is not a regular file")
@@ -591,7 +592,7 @@ func TestHistory_UnreadableScanKeepsTheOpenOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.settle(a.Init())
-	a.press("3", "end")
+	a.press("4", "end")
 	a.shows("Can't be read", "index-20000101-000000.000.db")
 	a.press("enter")
 	a.shows("This scan can't be opened: ")
@@ -683,19 +684,19 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 		"home":    func() { a.press("1") },
 		"browse":  func() { a.press("2"); a.choose("exe") },
 		"details": func() { a.press("2"); a.choose("exe"); a.press("i") },
-		"history": func() { a.press("3") },
-		"doctor":  func() { a.press("4") },
-		"form":    func() { a.press("5", "i"); a.form.edit(hostile); a.form.err = errors.New(hostile) },
-		"plan":    func() { a.press("5"); a.form.plan = &plan{export: gduimport.Request{Path: hostile, DataDir: hostile}} },
+		"history": func() { a.press("4") },
+		"doctor":  func() { a.press("5") },
+		"form":    func() { a.press("6", "i"); a.form.edit(hostile); a.form.err = errors.New(hostile) },
+		"plan":    func() { a.press("6"); a.form.plan = &plan{export: gduimport.Request{Path: hostile, DataDir: hostile}} },
 		"running": func() {
-			a.press("5")
+			a.press("6")
 			a.job = &job{plan: plan{export: gduimport.Request{Path: hostile, DataDir: hostile}}}
 		},
-		"choice":    func() { a.press("5"); a.form.err = errors.New(hostile) },
-		"scan plan": func() { a.press("5"); a.form.plan = hostilePlan() },
-		"scanning":  func() { a.press("5"); a.job = &job{plan: *hostilePlan()} },
+		"choice":    func() { a.press("6"); a.form.err = errors.New(hostile) },
+		"scan plan": func() { a.press("6"); a.form.plan = hostilePlan() },
+		"scanning":  func() { a.press("6"); a.job = &job{plan: *hostilePlan()} },
 		"scanned": func() {
-			a.press("5")
+			a.press("6")
 			a.job = &job{plan: *hostilePlan(), finished: true, missing: map[index.Reason]int64{hostile: 1},
 				res: index.Built{Warnings: 2, Unreadable: []string{hostile}, Result: index.Result{Path: hostile}}}
 		},
@@ -706,7 +707,7 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 		},
 		"asking":  func() { a.job = &job{}; a.asking = true },
 		"leaving": func() { a.job = &job{}; a.leaving = true },
-		"failed":  func() { a.press("5"); a.job = &job{finished: true, err: errors.New(hostile)} },
+		"failed":  func() { a.press("6"); a.job = &job{finished: true, err: errors.New(hostile)} },
 		"notice":  func() { a.press("1"); a.notice = clean(strings.Repeat(hostile, 20)) },
 		"help":    func() { a.press("1", "?") },
 	}
@@ -766,7 +767,7 @@ func TestUnknowns_AreNotZero(t *testing.T) {
 	a.shows("date unknown", "not recorded in this index")
 	a.hides("1970")
 	a.hides(" 0 folders")
-	a.press("3")
+	a.press("4")
 	a.shows("date unknown")
 	a.press("2")
 	a.choose(" f")

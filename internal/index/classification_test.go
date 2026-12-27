@@ -70,7 +70,7 @@ func TestClassify_StaleReaderReplacesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := content(t, path)
-	if err := second.Classify(t.Context(), Classification{}, nil, nil); !errors.Is(err, errReplaced) {
+	if err := second.Classify(t.Context(), Classification{}, nil, nil); !errors.Is(err, ErrReplaced) {
 		t.Errorf("err = %v", err)
 	}
 	if content(t, path) != data {
@@ -176,7 +176,7 @@ func TestClassify_NeverCopiesAnotherIndex(t *testing.T) {
 				ctx.do = restore // the source of the copy is open by then
 			}
 			err := r.Classify(ctx, Classification{}, []Project{{Dir: 2, Kind: "go"}}, nil)
-			if !errors.Is(err, errReplaced) {
+			if !errors.Is(err, ErrReplaced) {
 				t.Errorf("err = %v", err)
 			}
 			if _, err := os.Lstat(aside); err == nil {
@@ -199,7 +199,7 @@ func TestClassify_RefusesRowsOfAnotherIndex(t *testing.T) {
 	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/original", 1}, {2, 1, "a", 1}, {3, 1, "c", 1}}, nil)
 	data := content(t, path)
 	r.path, r.file = path, openIndex(t, path).file
-	if err := r.Classify(t.Context(), Classification{}, []Project{{Dir: 2, Kind: "go"}}, nil); !errors.Is(err, errReplaced) {
+	if err := r.Classify(t.Context(), Classification{}, []Project{{Dir: 2, Kind: "go"}}, nil); !errors.Is(err, ErrReplaced) {
 		t.Errorf("err = %v", err)
 	}
 	if content(t, path) != data {

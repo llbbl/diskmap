@@ -80,7 +80,7 @@ func (a *app) pauseScan() *paused {
 func (a *app) startPausedScan() (*paused, tea.Cmd) {
 	a.t.Helper()
 	p := a.pauseScan()
-	a.press("5", "s")
+	a.press("6", "s")
 	a.shows("Scan these folders?")
 	next := a.send(key("y"))
 	<-p.running
@@ -99,7 +99,7 @@ func TestScan_PreviewThenResultMatchesTheOperation(t *testing.T) {
 	// Both roots lead to one folder, and the preview must show what will really be scanned.
 	configure(t, dataDir, fmt.Sprintf("roots = [%q, %q]\nexclude = [%q]", link, root, link+"/skip"))
 	a.settle(a.Init())
-	a.press("5", "s")
+	a.press("6", "s")
 	a.shows("Scan these folders?", "Folders      "+root+"\n", "Filesystems  stays on", "Excluded     "+root+"/skip", "Into         "+dataDir)
 	a.hides(link)
 
@@ -122,7 +122,7 @@ func TestScan_PreviewThenResultMatchesTheOperation(t *testing.T) {
 	if got.Path != current(t, dataDir) {
 		t.Errorf("reported %s", got.Path)
 	}
-	got.Path, got.Elapsed, want.Path, want.Elapsed = "", 0, "", 0
+	got.Path, got.File, got.Elapsed, want.Path, want.File, want.Elapsed = "", nil, 0, "", nil, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("scanned %+v, walk.Scan gives %+v", got, want)
 	}
@@ -144,7 +144,7 @@ func TestScan_PreviewExplainsProblems(t *testing.T) {
 		return index.Built{}, nil
 	}
 	path := os.Getenv("DISKMAP_CONFIG")
-	a.press("5")
+	a.press("6")
 	for _, tc := range []struct{ scan, want string }{
 		{"", "names no folder to scan. Add one below [scan], such as roots = "},
 		{fmt.Sprintf("roots = [%q, %q]", root, root+"/a"), "overlap; scan only one of them. Correct roots or exclude"},
@@ -154,7 +154,7 @@ func TestScan_PreviewExplainsProblems(t *testing.T) {
 	} {
 		configure(t, dataDir, tc.scan)
 		a.press("s", "y")
-		a.shows("Problem: ", tc.want, path, "Nothing was scanned.", "4 for Doctor")
+		a.shows("Problem: ", tc.want, path, "Nothing was scanned.", "5 for Doctor")
 	}
 	if a.job != nil {
 		t.Error("a job started")
@@ -170,7 +170,7 @@ func TestScan_PreviewExplainsProblems(t *testing.T) {
 
 func TestScan_ChoosingImportDropsTheCheck(t *testing.T) {
 	a, _, _ := setupScan(t)
-	a.press("5")
+	a.press("6")
 	check := a.send(key("s"))
 	a.shows("Checking…")
 	a.press("i")
@@ -187,7 +187,7 @@ func TestScan_OnlyOneJobRuns(t *testing.T) {
 	scans := a.pauseScan()
 	p, next := a.startPaused(first)
 	running := a.job
-	a.press("s", "2", "5", "s", "n", "o")
+	a.press("s", "2", "6", "s", "n", "o")
 	if a.send(key("y")) != nil || a.job != running || scans.calls.Load() != 0 {
 		t.Error("a scan started during an import")
 	}
@@ -222,7 +222,7 @@ func TestScan_BrowseMeanwhileThenStop(t *testing.T) {
 	a.hides("gdu")
 	a.press("2")
 	a.shows("top.bin", "Scan reading: 5,678 files, 4s.")
-	a.press("5", "x")
+	a.press("6", "x")
 	a.shows("Stopping safely")
 	if a.job.finished || p.ctx.Err() == nil {
 		t.Error("the stop did not reach the scan, or did not wait for it")
@@ -254,7 +254,7 @@ func TestScan_LateStopIsReportedAsCompleted(t *testing.T) {
 		<-proceed
 		return walk.Scan(context.Background(), req, nil)
 	}
-	a.press("5", "s")
+	a.press("6", "s")
 	next := a.send(key("y"))
 	a.press("x")
 	next = a.send(next())
@@ -338,7 +338,7 @@ func TestHome_Coverage(t *testing.T) {
 func TestScan_PreviewFitsASmallTerminal(t *testing.T) {
 	a, _, _ := setupScan(t)
 	a.send(tea.WindowSizeMsg{Width: 30, Height: 8})
-	a.press("5", "s")
+	a.press("6", "s")
 	a.shows("Scan these folders?")
 	a.press("end")
 	a.shows("Earlier ones are kept.")
@@ -353,7 +353,7 @@ func TestNewIndex_RefusesFoldersReplacedAfterThePreview(t *testing.T) {
 				a, dataDir, root := setupScan(t)
 				old := filepath.Base(add(t, dataDir, first).Path)
 				if tc.job == "scan" {
-					a.press("5", "s")
+					a.press("6", "s")
 					a.shows("Scan these folders?")
 				} else {
 					a.plan(first)

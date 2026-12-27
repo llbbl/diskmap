@@ -246,3 +246,18 @@ func TestDiff_NamesAnUnreadableNewestIndex(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestCommands_RelativePaths(t *testing.T) {
+	data := t.TempDir()
+	setup(t, data, "")
+	first, second := indexed(t, data, scanEnd, nil), indexed(t, data, scanEnd+1, nil)
+	t.Chdir(data)
+	compared(t, filepath.Base(first), filepath.Base(second))
+	path := filepath.Join("..", filepath.Base(data), filepath.Base(second))
+	if err := classifyIndex(t.Context(), []string{path}, io.Discard); err != nil {
+		t.Error(err)
+	}
+	if err := printReport(t.Context(), []string{path}, nil, io.Discard); err != nil {
+		t.Error(err)
+	}
+}

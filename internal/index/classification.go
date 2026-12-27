@@ -394,7 +394,7 @@ func (r *Reader) copyTo(ctx context.Context, path string) (err error) {
 	if st, err := from.Stat(); err != nil {
 		return err
 	} else if !os.SameFile(st, r.file) {
-		return errReplaced
+		return ErrReplaced
 	}
 	to, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -467,7 +467,7 @@ func writeClassification(ctx context.Context, path, scan string, c Classificatio
 	if copied, err := scanRow(ctx, tx); err != nil {
 		return err
 	} else if copied != scan {
-		return errReplaced
+		return ErrReplaced
 	}
 	if _, err := tx.ExecContext(ctx, classificationSchema); err != nil {
 		return err
@@ -500,7 +500,8 @@ func writeClassification(ctx context.Context, path, scan string, c Classificatio
 	return tx.Commit()
 }
 
-var errReplaced = errors.New("the index was deleted, or classified by another run, in the meantime")
+// ErrReplaced means that the path of an index leads to another file now, or to none.
+var ErrReplaced = errors.New("the index was deleted or replaced in the meantime, such as by another classification")
 
 // replace renames the finished copy over the index.
 func (r *Reader) replace(ctx context.Context, path string) error {
@@ -530,7 +531,7 @@ func (r *Reader) replace(ctx context.Context, path string) error {
 	if st, err := os.Lstat(r.path); err != nil && !os.IsNotExist(err) {
 		return err
 	} else if err != nil || !os.SameFile(st, r.file) {
-		return errReplaced
+		return ErrReplaced
 	}
 	if err := ctx.Err(); err != nil {
 		return err

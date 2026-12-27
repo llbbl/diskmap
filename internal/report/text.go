@@ -1,0 +1,113 @@
+package report
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/dustin/go-humanize"
+
+	"github.com/llbbl/diskmap/internal/text"
+)
+
+// RulesNote belongs next to the command that classifies the index, if RulesChanged is set.
+const RulesNote = "The [rules] in the config are different now. This report uses those stored in the index. To apply the new ones, run:"
+
+// SizeNote belongs in every report.
+const SizeNote = "Sizes are allocated space, not a promise of what would be freed. A file with hard links in " +
+	"several rows is in the size of each, but only once in the total of a section. This report changed nothing."
+
+// About says what the ages in the report refer to.
+func (r *Report) About() string {
+	if end := r.Summary.FinishedAt; r.AsOf.Equal(end) {
+		return "Scanned " + end.Format("2006-01-02 15:04") + ". Ages are counted up to then."
+	}
+	return "The end of the scan is unknown or in the future. Ages are counted up to " + r.AsOf.Format("2006-01-02 15:04") + "."
+}
+
+// Text returns the title of a section and what to say above and below its rows. It can hold
+// text from the index. For Unused, Page comes first, because it leaves out rows.
+func (r *Report) Text(s Section) (title string, above, below []string) {
+	switch s {
+	case Stale:
+		title = "Stale build output: " + total(r.Total(Stale, 0), "project") + ", idle for more than " + text.Count(r.Rules.StaleDays, "day")
+		below = append(below, "Active projects, not listed: "+total(r.Total(Active, 0), "project"))
+		reasons := r.Reasons()
+		for _, reason := range slices.Sorted(maps.Keys(reasons)) {
+			what, noun := "Unknown activity", "project"
+			if reason == NoOwner {
+				what, noun = "Unknown owner", "folder"
+			}
+			below = append(below, fmt.Sprintf("%s, so not called stale: %s. Reason: %s.", what, total(reasons[reason], noun), Reason(reason)))
+		}
+	case Active:
+		title = "Build output of active projects"
+	case Unclear:
+		title = "Build output with unknown activity or owner"
+	case Caches:
+		title = "Tool caches: " + total(r.Total(Caches, 0), "folder")
+	case Unused:
+		title = "User data that may be unused: " + total(r.Total(Unused, 0), "folder")
+		above = append(above, fmt.Sprintf("Folders of at least %s, not modified for more than %s. Check them before you act.",
+			text.Size(int64(r.Rules.MinUnusedSize)), text.Count(r.Rules.NASAfterDays, "day")))
+		if known, unknown := r.LastUses(); known.Rows+unknown.Rows > 0 {
+			above = append(above, fmt.Sprintf("Large files last used long ago: %s. Last use unknown: %s.", total(known, "folder"), total(unknown, "folder")))
+		}
+		if r.BelowHome {
+			above = append(above, "The scan started below your home folder, so these could belong to a project above the scanned folder.")
+		}
+		used, changed := r.LeftOut()
+		if used.Rows > 0 {
+			below = append(below, "Left out, used recently according to Spotlight now: "+total(used, "folder"))
+		}
+		if changed.Rows > 0 {
+			below = append(below, "Left out, a large file changed since the scan: "+total(changed, "folder"))
+		}
+		if r.Undecided > 0 {
+			below = append(below, "Undecided, because contents or usable file times are missing: "+text.Count(int64(r.Undecided), "folder"))
+		}
+	case Review:
+		title = "Review by hand: " + total(r.Total(Review, 0), "folder")
+	}
+	return title, above, below
+}
+
+// More adds up the rows of a section after the first ones. It is empty if there are none.
+func (r *Report) More(s Section, shown int) string {
+	rest := r.Total(s, shown)
+	if rest.Rows == 0 {
+		return ""
+	}
+	more := "and " + humanize.Comma(int64(rest.Rows)) + " more, " + text.Size(rest.Allocated)
+	if s == Unused {
+		more += ", not checked for a recent use"
+	}
+	return more
+}
+
+// Age says how old the evidence of a row is, if that is why the row is in its section.
+func (row Row) Age() string {
+	switch row.Section {
+	case Stale:
+		return text.Count(row.IdleDays, "day") + " idle"
+	case Unused:
+		return text.Count(row.IdleDays, "day") + " old"
+	}
+	return ""
+}
+
+// Place is the path of a row as people read it.
+func (row Row) Place(home string) string {
+	path := text.Short(home, row.Path)
+	if row.FilesOnly {
+		path += " (only the files directly in it)"
+	}
+	return path
+}
+
+func total(t Total, noun string) string {
+	if t.Rows == 0 {
+		return "none"
+	}
+	return text.Count(int64(t.Rows), noun) + ", " + text.Size(t.Allocated)
+}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/text"
 )
 
@@ -69,6 +70,8 @@ func (m *model) layout() layout {
 		l.body, hints = m.wrap(helpText), "? close  ↑↓ scroll"
 	case m.page == browsePage:
 		l.body, l.focus, hints = m.browse()
+	case m.page == reportsPage:
+		l.body, l.focus, hints = m.reports()
 	case m.page == historyPage:
 		l.body, l.focus, hints = m.history()
 	case m.page == doctorPage:
@@ -96,7 +99,7 @@ func (m *model) layout() layout {
 	return l
 }
 
-var pageNames = [pages]string{"Home", "Browse", "History", "Doctor", "New scan"}
+var pageNames = [pages]string{"Home", "Browse", "Reports", "History", "Doctor", "New scan"}
 
 func (m *model) tabs() string {
 	names := make([]string, pages)
@@ -137,13 +140,15 @@ func (m *model) status() string {
 	switch {
 	case j == nil || m.page == newPage && !m.help && !m.asking && !m.leaving:
 		return ""
+	case j.finished && j.err == nil && j.pending != nil:
+		return j.title() + " finished, but not classified. 6 shows why."
 	case j.finished && j.err == nil:
-		return j.title() + " finished. 5 shows the result."
+		return j.title() + " finished. 6 shows the result."
 	case j.finished:
-		return j.title() + " ended without a new index. 5 shows why."
+		return j.title() + " ended without a new index. 6 shows why."
 	}
 	p := j.progress
-	return fmt.Sprintf("%s %s: %s, %s. 5 shows details.", j.title(), j.phase(), count(p.Files, "file"), p.Elapsed.Round(time.Second))
+	return fmt.Sprintf("%s %s: %s, %s. 6 shows details.", j.title(), j.phase(), count(p.Files, "file"), p.Elapsed.Round(time.Second))
 }
 
 func (j *job) phase() string {
@@ -163,7 +168,7 @@ func (m *model) home() ([]string, string) {
 	hints := "? help  r refresh  tab next page  q quit"
 	if m.listErr != nil {
 		lines = append(lines, bad.Render("Problem: ")+errText(m.listErr),
-			"Press 4 for Doctor, which says how to fix the setup, or r to try again.", "")
+			"Press 5 for Doctor, which says how to fix the setup, or r to try again.", "")
 	}
 	latest := m.latest()
 	if t := m.open; t != nil {
@@ -191,11 +196,11 @@ func (m *model) home() ([]string, string) {
 	case m.listErr != nil:
 	case len(m.scans) == 0:
 		lines = append(lines, "No scans yet.", "",
-			"Press 5 to scan the disk or import a gdu export.", "Press 4 to check the setup first.")
+			"Press 6 to scan the disk or import a gdu export.", "Press 5 to check the setup first.")
 	case latest == nil:
-		lines = append(lines, "current.db is missing or doesn't lead to a finished scan.", "Press 3 to choose one of the others.")
+		lines = append(lines, "current.db is missing or doesn't lead to a finished scan.", "Press 4 to choose one of the others.")
 	case latest.err != nil:
-		lines = append(lines, "The latest scan can't be opened: "+errText(latest.err), "Press 3 to choose another one.")
+		lines = append(lines, "The latest scan can't be opened: "+errText(latest.err), "Press 4 to choose another one.")
 	default:
 		lines = append(lines, "No scan is open. Press o to open the latest one.")
 		hints = "? help  o open latest  r refresh  tab next page  q quit"
@@ -247,7 +252,7 @@ func list(name string, values []string, none string) (lines []string) {
 func (m *model) browse() (lines []string, focus int, hints string) {
 	t := m.open
 	if t == nil {
-		return m.wrap("No scan is open.", "Press 3 to choose one, or 5 to make one."), -1, "? help  tab next page  q quit"
+		return m.wrap("No scan is open.", "Press 4 to choose one, or 6 to make one."), -1, "? help  tab next page  q quit"
 	}
 	if t.inspect {
 		return m.inspect(t.sel), -1, "? help  esc back  ↑↓ scroll  q quit"
@@ -257,6 +262,12 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 		order = "name"
 	}
 	hints = "? help  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  q quit"
+	if m.back == reportsPage {
+		hints = "esc reports  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  ? help"
+	}
+	if t.goal != nil {
+		hints = "Looking for the folder… Any key here stops that."
+	}
 	rows, at := t.rows()
 	for i, r := range rows {
 		if i < at-m.height || i > at+m.height {
@@ -279,22 +290,36 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 // entry puts the name last, so a long one can't push the numbers off the screen.
 func (m *model) entry(r row) string {
 	wide := m.width >= 70
+	labels := wide && m.open.tagged
+	counts := wide && (!labels || m.width >= 100) // there is no room for both on 80 columns
 	indent := strings.Repeat("  ", min(r.depth, m.width/8))
 	if r.note {
 		pad := 12
 		if wide {
-			pad = 42
+			pad = 24
+		}
+		if counts {
+			pad += 18
+		}
+		if labels {
+			pad += 19
 		}
 		return strings.Repeat(" ", min(pad, m.width/4)) + indent + noteText(r.n, m.open.summary)
 	}
 	e := r.n.Entry
 	line := fmt.Sprintf("%10s  ", size(e.Allocated))
-	if wide {
+	if counts {
 		files := ""
 		if e.Dir != 0 {
 			files = count(e.Files, "file")
 		}
-		line += fmt.Sprintf("%16s  %-10s  ", files, date(e.Mtime))
+		line += fmt.Sprintf("%16s  ", files)
+	}
+	if labels {
+		line += fmt.Sprintf("%-17s  ", ansi.Truncate(labelText(r.n.label), 17, "…"))
+	}
+	if wide {
+		line += fmt.Sprintf("%-10s  ", date(e.Mtime))
 	}
 	name := clean(e.Name)
 	folder := strings.TrimSuffix(name, "/") + "/"
@@ -308,6 +333,31 @@ func (m *model) entry(r row) string {
 		return line + indent + "- " + folder
 	}
 	return line + indent + "+ " + folder
+}
+
+// labelText is the tag of a folder, or else the last activity of a project.
+func labelText(l index.Label) string {
+	switch {
+	case l.Tag != "":
+		return tagText(l.Tag)
+	case l.Project != "":
+		return "active " + date(l.LastActivity)
+	}
+	return ""
+}
+
+func tagText(k index.TagKind) string {
+	switch k {
+	case index.BuildOutput:
+		return "build output"
+	case index.ToolCache:
+		return "tool cache"
+	case index.UserData:
+		return "user data"
+	case index.ManualReview:
+		return "review by hand"
+	}
+	return clean(string(k))
 }
 
 func noteText(n *node, s index.Summary) string {
@@ -372,6 +422,16 @@ func (m *model) inspect(n *node) []string {
 		if n.Missing != "" {
 			lines = append(lines, field("Missing", missingText(n.Missing)))
 		}
+		if l := n.label; l.Tag != "" {
+			lines = append(lines, field("Tag", tagText(l.Tag)+", rule "+clean(l.Rule)))
+		}
+		if l := n.label; l.Project != "" {
+			active := date(l.LastActivity)
+			if l.Unknown != "" {
+				active = "unknown: " + clean(report.Reason(l.Unknown))
+			}
+			lines = append(lines, field("Project", clean(l.Project)), field("Last active", active))
+		}
 	} else {
 		lines = append(lines, field("Modified", modified))
 	}
@@ -382,11 +442,11 @@ func (m *model) history() (lines []string, focus int, hints string) {
 	hints = "? help  ↑↓ move  enter open  r refresh  tab next page  q quit"
 	switch {
 	case m.listErr != nil:
-		return m.wrap(bad.Render("Problem: ")+errText(m.listErr), "Press 4 for Doctor, or r to try again."), -1, hints
+		return m.wrap(bad.Render("Problem: ")+errText(m.listErr), "Press 5 for Doctor, or r to try again."), -1, hints
 	case m.loading && len(m.scans) == 0:
 		return []string{"Loading…"}, -1, hints
 	case len(m.scans) == 0:
-		return m.wrap("No scans yet.", "Press 5 to scan the disk or import a gdu export."), -1, hints
+		return m.wrap("No scans yet.", "Press 6 to scan the disk or import a gdu export."), -1, hints
 	}
 	for i, s := range m.scans {
 		var tags string
@@ -445,14 +505,14 @@ func (m *model) newBody() (lines []string, hints string) {
 	switch {
 	case j != nil && j.finished:
 		hints = "? help  n new scan or import  tab next page  q quit"
-		if j.err == nil {
+		if j.err == nil && !j.replaced() {
 			hints = "? help  o open it  n new scan or import  tab next page  q quit"
 		}
 		return m.wrap(j.outcome()...), hints
 	case j != nil:
-		hints = "? help  x stop  1-4 other pages  q quit"
+		hints = "? help  x stop  1-5 other pages  q quit"
 		if j.stopping || j.finalizing() {
-			hints = "? help  1-4 other pages  q quit"
+			hints = "? help  1-5 other pages  q quit"
 		}
 		return m.wrap(j.details()...), hints
 	case f.plan != nil:
@@ -477,7 +537,7 @@ func (m *model) newBody() (lines []string, hints string) {
 	if f.err != nil {
 		lines = append(lines, "", bad.Render("Problem: ")+errText(f.err))
 		if !f.importing {
-			lines = append(lines, "Nothing was scanned. Press s to check again, or 4 for Doctor.")
+			lines = append(lines, "Nothing was scanned. Press s to check again, or 5 for Doctor.")
 		}
 	}
 	return m.wrap(lines...), hints
@@ -506,6 +566,8 @@ func (j *job) details() []string {
 	switch {
 	case j.finalizing() && j.stopping:
 		state = "The request to stop came too late. The " + j.noun() + " is finishing and will complete."
+	case p.Phase == classifying && !j.stopping:
+		state = "Classifying: finding projects, build output, caches and user data. The new index is safe, also if you stop this."
 	case j.finalizing():
 		state = "Finishing: folder totals, SQLite indexes, then publishing. This part can't be stopped."
 	case j.stopping && j.scan != nil:
@@ -516,7 +578,7 @@ func (j *job) details() []string {
 		state = "Starting…"
 	}
 	lines := []string{bold.Render(state), "", field("Elapsed", p.Elapsed.Round(time.Second).String())}
-	if j.scan == nil {
+	if j.scan == nil && p.Phase != classifying {
 		read := size(p.InputBytes)
 		if p.InputSize > 0 {
 			read += fmt.Sprintf(" of %s (%d%%)", size(p.InputSize), p.InputBytes*100/p.InputSize)
@@ -527,9 +589,13 @@ func (j *job) details() []string {
 	if j.scan != nil {
 		missing = "contents of " + count(p.Warnings, "folder") + " " + missingText(index.Unreadable)
 	}
+	allocated := size(p.Allocated)
+	if p.Phase != classifying { // the finished index counts a file once
+		allocated += ", counting every hard link"
+	}
 	lines = append(lines,
 		field("Found", count(p.Files, "file")+" in "+count(p.Dirs, "folder")),
-		field("Allocated", size(p.Allocated)+", counting every hard link"),
+		field("Allocated", allocated),
 		field("Missing", missing), "")
 	return append(lines, j.about()...)
 }
@@ -540,6 +606,10 @@ func (m *model) askingBody() ([]string, string) {
 		return m.wrap(bold.Render("The "+noun+" is finishing and can't be stopped now."), "",
 			"x    quit as soon as it is done", "esc  stay in diskmap"), "x quit when done  esc stay"
 	}
+	if m.job.progress.Phase == classifying {
+		return m.wrap(bold.Render("The new index is finished and is being classified."), "",
+			"x    stop that and quit. The index stays, but without a classification", "esc  stay and let it run"), "x stop and quit  esc stay"
+	}
 	return m.wrap(bold.Render("The "+noun+" is still running."), "",
 		"x    stop it safely and quit. The earlier scans stay as they are", "esc  stay and let it run"), "x stop and quit  esc stay"
 }
@@ -549,12 +619,14 @@ func (m *model) leavingBody() []string {
 	state := "Stopping the " + noun + " safely."
 	if m.job.finalizing() {
 		state = "The " + noun + " is finishing and can't be stopped now."
+	} else if m.job.progress.Phase == classifying {
+		state = "Stopping the classification safely. The new index stays."
 	}
 	return m.wrap(bold.Render(state), "", "diskmap quits as soon as it has ended.")
 }
 
 const helpText = `Everywhere
-  1-5, tab, shift+tab  change page
+  1-6, tab, shift+tab  change page
   r                    refresh the list of scans, such as after a scan in the CLI
   esc                  back, then Home
   q, ctrl+c            quit
@@ -567,6 +639,10 @@ Browse
   enter                show the details of a file, or load more
   i                    show the details of a file or folder
   s                    sort by size or name
+Reports
+  ↑ ↓ j k              move, and show the evidence of a row
+  enter                show the folder in Browse, or load more. esc leads back
+  r                    make the report again
 History
   enter                open the selected scan
 Doctor
@@ -577,6 +653,8 @@ New scan
   x                    stop a running scan or import
   o, n                 open the result, or start over
 
+In a classified scan, Browse shows the tag of a folder, or when a project was last active.
+Reports are only for reading. diskmap never runs the commands in them.
 Sizes are the space allocated on disk. A file with several hard links counts once in each folder's total.
 While you type a path, letters and digits go into it. Use tab, esc or ctrl+c.`
 
@@ -598,14 +676,9 @@ func errText(err error) string {
 	return clean(strings.ReplaceAll(err.Error(), "\n", "; "))
 }
 
-func size(n int64) string { return humanize.IBytes(uint64(max(0, n))) }
+func size(n int64) string { return text.Size(n) }
 
-func count(n int64, noun string) string {
-	if n != 1 {
-		noun += "s"
-	}
-	return humanize.Comma(n) + " " + noun
-}
+func count(n int64, noun string) string { return text.Count(n, noun) }
 
 func date(t time.Time) string {
 	if t.IsZero() {

@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/dustin/go-humanize"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/report"
@@ -49,7 +47,7 @@ func printReport(ctx context.Context, args []string, lastUsed report.LastUsed, o
 	case ctx.Err() != nil:
 		return fmt.Errorf("report stopped: %w", ctx.Err())
 	case errors.Is(err, index.ErrUnclassified):
-		return fmt.Errorf("%w. To classify it, run: %s", err, text.Clean(classifyCommand(path)))
+		return fmt.Errorf("%w. To classify it, run: %s", err, text.Clean(classify.Command(path)))
 	case err != nil:
 		return err
 	}
@@ -79,80 +77,40 @@ func (p *printer) report(ctx context.Context, req report.Request) error {
 	defer func() { _ = r.Close() }() // it was only read
 
 	p.WriteString("Index " + text.Clean(req.Path) + "\n")
-	if end := r.Summary.FinishedAt; r.AsOf.Equal(end) {
-		p.line(0, "Scanned %s. Ages are counted up to then.", end.Format("2006-01-02 15:04"))
-	} else {
-		p.line(0, "The end of the scan is unknown or in the future. Ages are counted up to %s.", r.AsOf.Format("2006-01-02 15:04"))
-	}
+	p.line(0, "%s", r.About())
 	if r.RulesChanged {
-		p.line(0, "The [rules] in the config are different now. This report uses those stored in the index. To apply the new ones, run:")
-		p.WriteString("  " + text.Clean(classifyCommand(req.Path)) + "\n")
+		p.line(0, "%s", report.RulesNote)
+		p.WriteString("  " + text.Clean(classify.Command(req.Path)) + "\n")
 	}
-
-	p.line(0, "\nStale build output: %s, idle for more than %s", total(r.Total(report.Stale, 0), "project"), count(r.Rules.StaleDays, "day"))
-	if err := p.rows(ctx, r, report.Stale); err != nil {
-		return err
-	}
-	p.line(2, "Active projects, not listed: %s", total(r.Total(report.Active, 0), "project"))
-	reasons := r.Reasons()
-	for _, reason := range slices.Sorted(maps.Keys(reasons)) {
-		what, noun := "Unknown activity", "project"
-		if reason == report.NoOwner {
-			what, noun = "Unknown owner", "folder"
+	for _, s := range []report.Section{report.Stale, report.Unclear, report.Caches, report.Unused, report.Review} {
+		if s == report.Unclear && (!p.all || r.Total(s, 0).Rows == 0) {
+			continue
 		}
-		p.line(2, "%s, so not called stale: %s. Reason: %s.", what, total(reasons[reason], noun), text.Clean(report.Reason(reason)))
-	}
-	if p.all && len(reasons) > 0 {
-		p.line(0, "\nBuild output with unknown activity or owner")
-		if err := p.rows(ctx, r, report.Unclear); err != nil {
+		if err := p.section(ctx, r, s); err != nil {
 			return err
 		}
 	}
-
-	p.line(0, "\nTool caches: %s", total(r.Total(report.Caches, 0), "folder"))
-	if err := p.rows(ctx, r, report.Caches); err != nil {
-		return err
-	}
-	if p.commands {
-		p.line(2, "%s", report.CommandNote)
-	}
-	if err := p.unused(ctx, r); err != nil {
-		return err
-	}
-	p.line(0, "\nReview by hand: %s", total(r.Total(report.Review, 0), "folder"))
-	if err := p.rows(ctx, r, report.Review); err != nil {
-		return err
-	}
-	p.line(0, "\nSizes are allocated space, not a promise of what would be freed. A file with hard links in "+
-		"several rows is in the size of each, but only once in the total of a section. This report changed nothing.")
+	p.line(0, "\n%s", report.SizeNote)
 	return nil
 }
 
-func (p *printer) unused(ctx context.Context, r *report.Report) error {
-	// The rows come first, because reading them leaves out folders with a recent use.
+func (p *printer) section(ctx context.Context, r *report.Report, s report.Section) error {
+	// The rows come first, because reading them can leave out some.
 	rows := printer{home: p.home, all: p.all}
-	if err := rows.rows(ctx, r, report.Unused); err != nil {
+	if err := rows.rows(ctx, r, s); err != nil {
 		return err
 	}
-	p.line(0, "\nUser data that may be unused: %s", total(r.Total(report.Unused, 0), "folder"))
-	p.line(2, "Folders of at least %s, not modified for more than %s. Check them before you act.",
-		size(int64(r.Rules.MinUnusedSize)), count(r.Rules.NASAfterDays, "day"))
-	if known, unknown := r.LastUses(); known.Rows+unknown.Rows > 0 {
-		p.line(2, "Large files last used long ago: %s. Last use unknown: %s.", total(known, "folder"), total(unknown, "folder"))
-	}
-	if r.BelowHome {
-		p.line(2, "The scan started below your home folder, so these could belong to a project above the scanned folder.")
+	title, above, below := r.Text(s)
+	p.line(0, "\n%s", title)
+	for _, note := range above {
+		p.line(2, "%s", text.Clean(note))
 	}
 	p.WriteString(rows.String())
-	used, changed := r.LeftOut()
-	if used.Rows > 0 {
-		p.line(2, "Left out, used recently according to Spotlight now: %s", total(used, "folder"))
+	if rows.commands {
+		p.line(2, "%s", report.CommandNote)
 	}
-	if changed.Rows > 0 {
-		p.line(2, "Left out, a large file changed since the scan: %s", total(changed, "folder"))
-	}
-	if r.Undecided > 0 {
-		p.line(2, "Undecided, because contents or usable file times are missing: %s", count(int64(r.Undecided), "folder"))
+	for _, note := range below {
+		p.line(2, "%s", text.Clean(note))
 	}
 	return nil
 }
@@ -175,59 +133,22 @@ func (p *printer) rows(ctx context.Context, r *report.Report, s report.Section) 
 			break
 		}
 	}
-	if rest := r.Total(s, shown); rest.Rows > 0 {
-		unchecked := ""
-		if s == report.Unused {
-			unchecked = ", not checked for a recent use"
-		}
-		p.line(2, "and %s more, %s%s", humanize.Comma(int64(rest.Rows)), size(rest.Allocated), unchecked)
+	if more := r.More(s, shown); more != "" {
+		p.line(2, "%s", more)
 	}
 	return nil
 }
 
 func (p *printer) row(row report.Row) {
-	age := ""
-	switch row.Section {
-	case report.Stale:
-		age = count(row.IdleDays, "day") + " idle  "
-	case report.Unused:
-		age = count(row.IdleDays, "day") + " old  "
-	}
-	path := text.Clean(p.short(row.Path))
-	if row.FilesOnly {
-		path += " (only the files directly in it)"
+	age := row.Age()
+	if age != "" {
+		age += "  "
 	}
 	// The path comes last and is never cut, so that it can be copied.
-	_, _ = fmt.Fprintf(p, "  %10s  %s%s\n", size(row.Allocated), age, path)
+	_, _ = fmt.Fprintf(p, "  %10s  %s%s\n", text.Size(row.Allocated), age, text.Clean(row.Place(p.home)))
 	p.line(14, "%s", text.Clean(row.Explanation))
 	if row.Command != "" {
 		p.commands = true
 		p.WriteString(strings.Repeat(" ", 14) + "Command: " + row.Command + "\n")
 	}
 }
-
-// short replaces the home folder with "~", also where a scan of the macOS data volume has it.
-func (p *printer) short(path string) string {
-	for _, home := range []string{p.home, "/System/Volumes/Data" + p.home} {
-		if p.home != "/" && config.Within(home, path) {
-			return "~" + strings.TrimPrefix(path, strings.TrimSuffix(home, "/"))
-		}
-	}
-	return path
-}
-
-func total(t report.Total, noun string) string {
-	if t.Rows == 0 {
-		return "none"
-	}
-	return count(int64(t.Rows), noun) + ", " + size(t.Allocated)
-}
-
-func count(n int64, noun string) string {
-	if n != 1 {
-		noun += "s"
-	}
-	return humanize.Comma(n) + " " + noun
-}
-
-func size(n int64) string { return humanize.IBytes(uint64(max(0, n))) }

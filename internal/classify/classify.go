@@ -5,6 +5,7 @@ package classify
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -17,8 +18,9 @@ import (
 
 // Request says what to classify and how.
 type Request struct {
-	Path  string // the index itself, not a link to it
-	Home  string // the user's home folder
+	Path  string      // the index itself, not a link to it
+	File  fs.FileInfo // the only file to accept at Path, or nil for any
+	Home  string      // the user's home folder
 	Rules config.Rules
 	Now   time.Time
 }
@@ -47,6 +49,19 @@ type Result struct {
 	Elapsed                  time.Duration
 }
 
+// String sums up the result in one line.
+func (r Result) String() string {
+	return fmt.Sprintf("Classified in %s: %d projects (%d idle for more than %d days, %d with unknown activity), "+
+		"%d build folders (%d without a known project), %d tool caches, %d user data folders, %d to review by hand",
+		r.Elapsed.Round(time.Millisecond), r.Projects, r.Stale, r.Rules.StaleDays, r.Unknown,
+		r.Tags[index.BuildOutput], r.Unowned, r.Tags[index.ToolCache], r.Tags[index.UserData], r.Tags[index.ManualReview])
+}
+
+// Command is what to run in a shell to classify the index at path.
+func Command(path string) string {
+	return "diskmap classify '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
 const progressEvery = 100 * time.Millisecond
 
 // Run classifies one finished index and stores the result in it, replacing an earlier one.
@@ -54,7 +69,7 @@ const progressEvery = 100 * time.Millisecond
 // about ten times a second; the work waits for each call.
 func Run(ctx context.Context, req Request, progress func(Progress)) (Result, error) {
 	start := time.Now()
-	r, err := index.Open(req.Path)
+	r, err := index.OpenFile(req.Path, req.File)
 	if err != nil {
 		return Result{}, err
 	}

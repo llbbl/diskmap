@@ -108,9 +108,9 @@ func (p *printer) side(name, path string, s index.Summary) {
 	if !s.FinishedAt.IsZero() {
 		end = s.FinishedAt.Format("2006-01-02 15:04")
 	}
-	p.line(2, "Scanned %s, source %s, %s in %s", end, text.Clean(s.Source), count(s.Files, "file"), count(s.Dirs, "folder"))
+	p.line(2, "Scanned %s, source %s, %s in %s", end, text.Clean(s.Source), text.Count(s.Files, "file"), text.Count(s.Dirs, "folder"))
 	for _, root := range s.Roots {
-		p.WriteString("  Root " + text.Clean(p.short(root)) + "\n")
+		p.WriteString("  Root " + text.Clean(text.Short(p.home, root)) + "\n")
 	}
 }
 
@@ -123,13 +123,13 @@ func (p *printer) diff(c *diff.Comparison) error {
 		roots []string
 	}{{"old", c.OnlyOld}, {"new", c.OnlyNew}} {
 		for _, root := range only.roots {
-			p.WriteString("Not compared, only in the " + only.side + " index: " + text.Clean(p.short(root)) + "\n")
+			p.WriteString("Not compared, only in the " + only.side + " index: " + text.Clean(text.Short(p.home, root)) + "\n")
 		}
 	}
 
 	p.line(0, "\nOverall change")
 	for _, r := range c.Roots {
-		_, _ = fmt.Fprintf(p, "  %10s  %s before, %s now  %s\n", growth(r.Delta()), size(r.Old), size(r.New), text.Clean(p.short(r.Path)))
+		_, _ = fmt.Fprintf(p, "  %10s  %s before, %s now  %s\n", growth(r.Delta()), text.Size(r.Old), text.Size(r.New), text.Clean(text.Short(p.home, r.Path)))
 	}
 	unknown := c.State(diff.Unknown)
 	if unknown.Old != 0 || unknown.New != 0 {
@@ -142,7 +142,7 @@ func (p *printer) diff(c *diff.Comparison) error {
 	}{{"Added", diff.Added}, {"Removed", diff.Removed}, {"Changed", diff.Changed}} {
 		what := "none"
 		if t := c.State(s.state); t.Rows > 0 {
-			what = count(int64(t.Rows), "folder") + ", " + growth(t.Delta())
+			what = text.Count(int64(t.Rows), "folder") + ", " + growth(t.Delta())
 		}
 		p.line(0, "%s: %s", s.name, what)
 	}
@@ -166,7 +166,7 @@ func (p *printer) changes(c *diff.Comparison, title string, s diff.Selection) er
 	if rows == 0 {
 		return nil
 	}
-	p.line(0, "\n%s: %s", title, count(int64(rows), "folder"))
+	p.line(0, "\n%s: %s", title, text.Count(int64(rows), "folder"))
 	if !p.all {
 		rows = topRows
 	}
@@ -188,7 +188,7 @@ func (p *printer) changes(c *diff.Comparison, title string, s diff.Selection) er
 }
 
 func (p *printer) change(row diff.Row) {
-	path := text.Clean(p.short(row.Path))
+	path := text.Clean(text.Short(p.home, row.Path))
 	if row.FilesOnly {
 		path += " (only the files directly in it)"
 	}
@@ -199,7 +199,7 @@ func (p *printer) change(row diff.Row) {
 	}
 	switch row.State {
 	case diff.Changed:
-		p.line(14, "%s before, %s now.", size(row.Old), size(row.New))
+		p.line(14, "%s before, %s now.", text.Size(row.Old), text.Size(row.New))
 	case diff.Unknown:
 		p.line(14, "%s.", sizes(row.Old, row.New))
 		if row.OldMissing != "" {
@@ -218,19 +218,19 @@ func unsure(t diff.Total) string {
 	if t.Rows == 0 {
 		return "none"
 	}
-	return count(int64(t.Rows), "folder") + ", " + sizes(t.Old, t.New)
+	return text.Count(int64(t.Rows), "folder") + ", " + sizes(t.Old, t.New)
 }
 
 func sizes(before, after int64) string {
-	return size(before) + " in the old index and " + size(after) + " in the new one"
+	return text.Size(before) + " in the old index and " + text.Size(after) + " in the new one"
 }
 
 func growth(n int64) string {
 	switch {
 	case n > 0:
-		return "+" + size(n)
+		return "+" + text.Size(n)
 	case n < 0:
-		return "-" + size(-n)
+		return "-" + text.Size(-n)
 	}
-	return size(0)
+	return text.Size(0)
 }
