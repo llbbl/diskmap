@@ -117,7 +117,7 @@ func Create(dataDir string) (*Writer, error) {
 	w := &Writer{
 		ch:   make(chan record, 4096),
 		done: make(chan struct{}),
-		path: filepath.Join(dataDir, "index-"+time.Now().Format("20060102-150405.000")+".db"),
+		path: filepath.Join(dataDir, time.Now().Format(nameLayout)),
 	}
 	// The index lists every file name on the disk, so only the owner may read it.
 	f, err := os.OpenFile(w.partial(), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)

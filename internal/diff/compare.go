@@ -20,6 +20,7 @@ type node struct {
 	reason     index.Reason // why anything in it can be missing
 	omitted    []string     // if only files with these names were left out
 	incomplete bool         // contents are missing here or below
+	conflict   bool         // own could be another amount
 	children   []int64
 }
 
@@ -79,11 +80,13 @@ func (s *side) read(ctx context.Context, r *index.Reader) error {
 	}); err != nil {
 		return err
 	}
-	if err := r.EachOwn(ctx, func(dir, allocated int64) error {
+	if err := r.EachOwn(ctx, func(dir, allocated int64, conflict bool) error {
 		if dir < 1 || dir >= int64(len(s.nodes)) {
 			return fmt.Errorf("a file is in folder %d, which isn't in the index", dir)
 		}
-		s.nodes[dir].own += allocated
+		n := &s.nodes[dir]
+		n.own += allocated
+		n.conflict = n.conflict || conflict
 		return nil
 	}); err != nil {
 		return err
@@ -215,6 +218,12 @@ func (k *comparer) both(path string, a, b int64) {
 	row.FilesOnly, row.Old, row.New = true, o.own, n.own
 	if o.reason == "" && n.reason == "" && o.own != n.own {
 		row.OldMissing, row.NewMissing = k.lackFiles(path, a, b)
+	}
+	if o.conflict {
+		row.OldMissing = cmp.Or(row.OldMissing, Conflicting)
+	}
+	if n.conflict {
+		row.NewMissing = cmp.Or(row.NewMissing, Conflicting)
 	}
 	if row.OldMissing != "" || row.NewMissing != "" {
 		k.rows = append(k.rows, row)

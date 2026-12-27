@@ -173,7 +173,7 @@ User data that may be unused: 1 folder, 12 GiB
 See what grew or shrank between two scans. This only reads the indexes:
 
 ```sh
-diskmap diff                    # the two newest indexes, the 10 largest increases and decreases
+diskmap diff                    # the two scans that ended last, the 10 largest increases and decreases
 diskmap diff --all              # every row
 diskmap diff <old.db> <new.db>  # any two indexes
 ```
@@ -198,6 +198,8 @@ Largest increases: 1 folder
 - A folder is unknown, not added or removed, if one of the scans may not have looked: it could not be read, was
   excluded, is on another drive, or the index doesn't say what was left out. A gdu export and an index from an early
   version don't, so a folder is only compared with one of those if its files have the same names in both.
+- If a file with several hard links changed while it was scanned, its folder is unknown too, because the index has more than
+  one size for it.
 - What both scans left out for the same reason, such as an excluded folder, isn't listed.
 - The overall change comes from the totals of the scanned folders. A file with several hard links is in the size of each
   row that has one, so rows can add up to more, and so can the totals of what was added or removed. diskmap warns if all

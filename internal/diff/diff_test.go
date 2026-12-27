@@ -412,6 +412,42 @@ func TestOpen_HardLinks(t *testing.T) {
 	}
 }
 
+func TestOpen_ConflictingSizesOfHardLinks(t *testing.T) {
+	links := func(dir string, ino uint64, sizes ...int64) (out []item) {
+		for i, n := range sizes {
+			out = append(out, item{path: fmt.Sprintf("%s/%d", dir, i), size: n, ino: ino})
+		}
+		return out
+	}
+	oldA, newA := links("/r/a", 7, 1, 10), links("/r/a", 7, 5, 5)
+	oldB, newB := links("/r/b", 8, 5, 5), links("/r/b", 8, 1, 10)
+	for name, tc := range map[string]struct {
+		before, after []item
+		delta         int64
+		want          []string
+	}{
+		"one folder": {oldA, newA, 4, []string{"unknown /r/a/* 10>5 [conflicting|]"}},
+		"two that cancel out": {slices.Concat(oldA, oldB), slices.Concat(newA, newB), 0,
+			[]string{"unknown /r/a/* 10>5 [conflicting|]", "unknown /r/b/* 5>10 [|conflicting]"}},
+		// The same largest size on both sides doesn't prove that nothing changed.
+		"the same size": {oldA, links("/r/a", 7, 10, 10), 9, []string{"unknown /r/a/* 10>10 [conflicting|]"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before, after := scan{}.build(t, tc.before...), scan{}.build(t, tc.after...)
+			c, back := open(t, before, after), open(t, after, before)
+			check(t, c, tc.want...)
+			if got := c.Roots[0].Delta(); got != tc.delta || back.Roots[0].Delta() != -tc.delta {
+				t.Errorf("overall change %d, and %d the other way round", got, back.Roots[0].Delta())
+			}
+			for _, c := range []*Comparison{c, back} {
+				if n := c.Total(Unresolved, 0).Rows; n != len(tc.want) || c.Total(Growth, 0).Rows+c.Total(Shrinkage, 0).Rows != 0 {
+					t.Errorf("%d unknown rows, increases %v, decreases %v", n, c.Total(Growth, 0), c.Total(Shrinkage, 0))
+				}
+			}
+		})
+	}
+}
+
 func TestPage_IsStable(t *testing.T) {
 	var before, after []item
 	for i := range 25 {

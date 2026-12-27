@@ -85,12 +85,12 @@ func TestDiff_Prints(t *testing.T) {
 	out := compared(t)
 	for _, want := range []string{
 		"Old index " + first + "\n  Scanned 2023-11-1", ", source walk, 4 files in 5 folders\n  Root ~\nNew index " + second + "\n",
-		"\nOverall change\n     +16 GiB  42 GiB before, 58 GiB now  ~\n  This includes folders",
+		"\nOverall change\n     +16 GiB  42 GiB before, 58 GiB now  ~\n  This includes the unknown folders below",
 		"\nAdded: 13 folders, +52 GiB\nRemoved: 1 folder, -30 GiB\nChanged: 1 folder, +3.0 GiB\nUnknown: 1 folder, 9.0 GiB in the old index and 0 B in the new one\n",
 		"\nLargest increases: 14 folders\n     +40 GiB  added    ~/bad\\x1b[2J\\u202e\n    +3.0 GiB  changed  ~/changed (only the files directly in it)\n              2.0 GiB before, 5.0 GiB now.\n",
 		"\n  and 4 more, +4.0 GiB\n",
 		"\nLargest decreases: 1 folder\n     -30 GiB  removed  ~/gone\n",
-		"\nUnknown, because a scan may not have looked: 1 folder\n     unknown  ~/locked\n              9.0 GiB in the old index and 0 B in the new one.\n              New index: could not be read in full.\n",
+		"\nUnknown, because the scans don't say enough: 1 folder\n     unknown  ~/locked\n              9.0 GiB in the old index and 0 B in the new one.\n              New index: could not be read in full.\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q is missing", want)
@@ -184,5 +184,65 @@ func TestDiff_EscapesUnknownReasons(t *testing.T) {
 		if out := compared(t, args...); strings.Contains(out, "\x1b") || !strings.Contains(out, `index: \x1b[2J.`) {
 			t.Errorf("printed %q", out)
 		}
+	}
+}
+
+func TestIndexPair_TakesTheScansThatEndedLast(t *testing.T) {
+	now := time.Now().Unix()
+	for name, tc := range map[string]struct {
+		starts []int   // position in ends of each index, in the order they start
+		ends   []int64 // recorded times, in the order they finish; 0 is unknown
+		want   [2]int  // positions in ends
+	}{
+		"one after the other":           {[]int{0, 1, 2}, []int64{now, now + 1, now + 2}, [2]int{1, 2}},
+		"the first to start ends last":  {[]int{2, 0, 1}, []int64{now, now + 1, now + 2}, [2]int{1, 2}},
+		"two that overlap":              {[]int{1, 0}, []int64{now, now + 1}, [2]int{0, 1}},
+		"the same second":               {[]int{2, 0, 1}, []int64{now, now + 2, now + 2}, [2]int{1, 2}},
+		"no times":                      {[]int{0, 1, 2}, []int64{0, 0, 0}, [2]int{1, 2}},
+		"an old export imported last":   {[]int{0, 1, 2}, []int64{now - 20, now - 10, now - 90000}, [2]int{0, 1}},
+		"an export without a time last": {[]int{0, 1, 2}, []int64{now - 20, now - 10, 0}, [2]int{1, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := t.TempDir()
+			setup(t, data, "")
+			writers := make([]*index.Writer, len(tc.ends))
+			for _, i := range tc.starts {
+				time.Sleep(2 * time.Millisecond) // file names have millisecond timestamps
+				w, err := index.Create(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := w.AddDir(index.Dir{ID: 1, Name: "/r"}); err != nil {
+					t.Fatal(err)
+				}
+				writers[i] = w
+			}
+			paths := make([]string, len(tc.ends))
+			for i, w := range writers {
+				res, err := w.Finish(index.Scan{Source: "walk", Roots: []string{"/r"}, FinishedAt: tc.ends[i]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				paths[i] = res.Path
+			}
+			before, after, err := indexPair(nil)
+			if err != nil || before != paths[tc.want[0]] || after != paths[tc.want[1]] {
+				t.Errorf("got %s and %s of %q, err = %v", before, after, paths, err)
+			}
+		})
+	}
+}
+
+func TestDiff_NamesAnUnreadableNewestIndex(t *testing.T) {
+	data := t.TempDir()
+	setup(t, data, "")
+	indexed(t, data, scanEnd, nil)
+	indexed(t, data, scanEnd+1, nil)
+	path := indexed(t, data, scanEnd+2, nil)
+	if err := os.WriteFile(path, []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := printDiff(t.Context(), nil, io.Discard); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("err = %v", err)
 	}
 }

@@ -24,13 +24,14 @@ const (
 	Added   State = "added"
 	Removed State = "removed"
 	Changed State = "changed" // on both sides, with another size
-	Unknown State = "unknown" // one of the scans may not have looked
+	Unknown State = "unknown" // the scans don't say enough
 )
 
 // Why a side of a row can't be relied on, besides the reasons in package index.
 const (
 	NotRecorded index.Reason = "not-recorded"
 	Unmatched   index.Reason = "unmatched"
+	Conflicting index.Reason = "conflicting"
 )
 
 // Row is a folder that differs. Rows never overlap: one that is on a single side stands for all
@@ -42,7 +43,7 @@ type Row struct {
 	// folder on both sides is one whose folders are all missing from one of them.
 	FilesOnly bool
 	Old, New  int64 // allocated bytes; a file with several hard links in this row counts once
-	// OldMissing and NewMissing say why that side is incomplete. One is set if State is Unknown.
+	// OldMissing and NewMissing say why that side can't be relied on. One is set if State is Unknown.
 	OldMissing, NewMissing index.Reason
 	Incomplete             bool // contents are missing further below, so the size is a minimum
 }
@@ -221,6 +222,8 @@ func Reason(r index.Reason) string {
 		return "doesn't say what was left out"
 	case Unmatched:
 		return "the name can't be matched for certain"
+	case Conflicting:
+		return "a file with several hard links changed during the scan, so its size is uncertain"
 	}
 	return string(r)
 }

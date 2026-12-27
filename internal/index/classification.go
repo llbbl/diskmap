@@ -263,17 +263,19 @@ func (r *Reader) EachTotal(ctx context.Context, fn func(id, parent int64, name s
 
 // EachOwn calls fn with what the files directly in a folder allocate. Folders without files are
 // left out. fn can be called again for a folder with a correction to add, which makes several
-// hard links in it count once, as they do in its total.
-func (r *Reader) EachOwn(ctx context.Context, fn func(dir, allocated int64) error) error {
+// hard links in it count once. conflict means that the scan found different sizes for these links,
+// so the folder's stored total can contain another one of them.
+func (r *Reader) EachOwn(ctx context.Context, fn func(dir, allocated int64, conflict bool) error) error {
 	var dir, allocated int64
+	var conflict bool
 	return r.each(ctx, func(rows *sql.Rows) error {
-		if err := rows.Scan(&dir, &allocated); err != nil {
+		if err := rows.Scan(&dir, &allocated, &conflict); err != nil {
 			return err
 		}
-		return fn(dir, allocated)
-	}, `SELECT dir_id, sum(allocated) FROM files GROUP BY dir_id
+		return fn(dir, allocated, conflict)
+	}, `SELECT dir_id, sum(allocated), 0 FROM files GROUP BY dir_id
 		UNION ALL
-		SELECT dir_id, max(allocated) - sum(allocated) FROM files
+		SELECT dir_id, max(allocated) - sum(allocated), min(allocated) <> max(allocated) FROM files
 		WHERE ino IS NOT NULL AND nlink IS NOT 1 GROUP BY dir_id, dev, ino HAVING count(*) > 1`)
 }
 

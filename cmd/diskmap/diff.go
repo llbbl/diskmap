@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/dustin/go-humanize"
 
@@ -47,8 +49,8 @@ func printDiff(ctx context.Context, args []string, out io.Writer) error {
 	return err
 }
 
-// indexPair returns the two indexes in args, or else the two newest. Links are resolved here, so
-// a scan that ends meanwhile doesn't change what is compared.
+// indexPair returns the two indexes in args, or else the two whose scans ended last. Links are
+// resolved here, so a scan that ends meanwhile doesn't change what is compared.
 func indexPair(args []string) (before, after string, err error) {
 	switch len(args) {
 	case 0:
@@ -71,7 +73,33 @@ func indexPair(args []string) (before, after string, err error) {
 	if len(snapshots) < 2 {
 		return "", "", fmt.Errorf("a comparison needs two indexes, and data_dir has %d. Make one with \"%s\"", len(snapshots), usageScan)
 	}
+	// A name has the time when its scan started, and scans can overlap.
+	ended := map[string]int64{}
+	for _, s := range snapshots {
+		ended[s.Path] = endOf(s.Path)
+	}
+	slices.SortStableFunc(snapshots, func(a, b index.Snapshot) int {
+		if c := cmp.Compare(ended[b.Path], ended[a.Path]); c != 0 || a.Current == b.Current {
+			return c
+		}
+		if a.Current {
+			return -1
+		}
+		return 1
+	})
 	return snapshots[1].Path, snapshots[0].Path, nil
+}
+
+// endOf returns when a scan ended, or else the time in the name of its index. An index that can't
+// be opened keeps its place that way, and the comparison says what is wrong with it.
+func endOf(path string) int64 {
+	if r, err := index.Open(path); err == nil {
+		defer func() { _ = r.Close() }() // it was only read
+		if end := r.Summary().FinishedAt; !end.IsZero() {
+			return end.Unix()
+		}
+	}
+	return index.NameTime(path).Unix()
 }
 
 func (p *printer) side(name, path string, s index.Summary) {
@@ -105,7 +133,7 @@ func (p *printer) diff(c *diff.Comparison) error {
 	}
 	unknown := c.State(diff.Unknown)
 	if unknown.Old != 0 || unknown.New != 0 {
-		p.line(2, "This includes folders that one scan may not have looked into, so not all of it has to be real.")
+		p.line(2, "This includes the unknown folders below, so not all of it has to be real.")
 	}
 	p.line(0, "")
 	for _, s := range []struct {
@@ -124,7 +152,7 @@ func (p *printer) diff(c *diff.Comparison) error {
 		title string
 		rows  diff.Selection
 	}{{"Largest increases", diff.Growth}, {"Largest decreases", diff.Shrinkage}, {"Added or removed, without a size", diff.Empty},
-		{"Unknown, because a scan may not have looked", diff.Unresolved}} {
+		{"Unknown, because the scans don't say enough", diff.Unresolved}} {
 		if err := p.changes(c, s.title, s.rows); err != nil {
 			return err
 		}
