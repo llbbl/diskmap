@@ -73,12 +73,15 @@ var cachePaths = map[string]string{
 	".cargo/registry":         "cargo",
 }
 
+// programPaths hold installed programs. Applications in the home folder does too.
+var programPaths = []string{"/Applications", "/Library", "/System", "/opt", "/usr", "/nix"}
+
 var otherCache = &rule{kind: index.ToolCache, name: "other"}
 
 // place is what is known about a path before looking at the index.
 type place struct {
 	rule  *rule
-	flags flags // homeDir, aboveHome, library or cacheParent
+	flags flags // homeDir, aboveHome, library, programs or cacheParent
 }
 
 const dataVolume = "/System/Volumes/Data"
@@ -107,6 +110,7 @@ func places(home string) map[string]place {
 		for _, home := range []string{home, filepath.Join(dataVolume, home)} {
 			add(filepath.Join(home, "Library"), place{flags: library})
 			add(filepath.Join(home, "Library/Caches"), place{flags: cacheParent})
+			add(filepath.Join(home, "Applications"), place{flags: programs})
 			add(filepath.Join(home, ".cache"), place{flags: cacheParent})
 			add(filepath.Join(home, "Library/Application Support"),
 				place{rule: &rule{kind: index.ManualReview, name: "application-support"}})
@@ -120,6 +124,13 @@ func places(home string) map[string]place {
 				}
 			}
 			found[key(home)] = place{flags: aboveHome | homeDir}
+		}
+	}
+	for _, path := range programPaths {
+		for _, path := range []string{path, filepath.Join(dataVolume, path)} {
+			p := found[key(path)] // can be above the home folder
+			p.flags |= programs
+			add(path, p)
 		}
 	}
 	return found

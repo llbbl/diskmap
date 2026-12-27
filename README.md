@@ -119,7 +119,9 @@ after them, and again after you change `[rules]` in the config. For now it only 
   scan started below your home folder or on another drive: a repo above the scanned folder could own it.
 - `dist`, `build` and `.next` count as build output only beside a `package.json` outside the home folder itself. They
   don't if a git repo is below them, or if some of their contents are missing and could be one.
-- Nothing in `~/Library` or in a dot-folder such as `~/.vscode` is a project. Build output there has no known owner.
+- Nothing in `~/Library`, in a dot-folder such as `~/.vscode`, in an `.app` or in `/Applications`, `~/Applications`,
+  `/Library`, `/System`, `/opt`, `/usr` or `/nix` is a project. Build output there has no known owner, unless the `.app` is
+  in a project.
 - A gdu export doesn't say which folders gdu was told to ignore, so activity there goes unnoticed.
 - Caches are looked for in their default places in your home folder, not where a tool's settings may have moved them.
 - The result goes into a copy that then replaces the index, so an open viewer isn't disturbed. This needs free space

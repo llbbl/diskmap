@@ -106,7 +106,7 @@ const (
 	homeDir
 	aboveHome // the home folder or one above it
 	library   // ~/Library or below it
-	dotFolder // a folder such as ~/.vscode or below it
+	programs  // a folder with installed programs, such as ~/.vscode, /usr or an app, or below it
 	cacheParent
 	inHome
 	gitDir
@@ -137,7 +137,7 @@ const (
 	covered // by a user data tag here or above
 )
 
-const inherited = inHome | library | dotFolder | inGit
+const inherited = inHome | library | programs | inGit
 
 type node struct {
 	parent int64
@@ -270,10 +270,16 @@ func (c *classifier) enter(from node, path, name string) node {
 			n.rule = p.rule
 		}
 	}
+	if n.has(homeDir) || key(path) == key(dataVolume) {
+		n.flags &^= programs // the data volume is below /System
+	}
 	if from.has(homeDir) && strings.HasPrefix(name, ".") {
-		n.flags |= dotFolder
+		n.flags |= programs
 	}
 	name = key(name)
+	if strings.HasSuffix(name, ".app") {
+		n.flags |= programs
+	}
 	switch {
 	case n.has(inGit): // a branch can be called node_modules
 		if from.has(gitDir) && name == "logs" {
@@ -383,8 +389,8 @@ func (c *classifier) match(id int64) {
 		n.flags |= whole
 	}
 	// A stray package.json or a .git for settings in the home folder would claim everything in
-	// it. In ~/Library and dot-folders, programs keep code that isn't the user's.
-	if n.has(aboveHome | library | dotFolder | inGit) {
+	// it. In ~/Library and folders with programs is code that isn't the user's.
+	if n.has(aboveHome | library | programs | inGit) {
 		return
 	}
 	if n.has(hasGit) && (!n.has(gitFile) || p.repo == 0) {
