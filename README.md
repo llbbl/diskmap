@@ -190,7 +190,10 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
   Destinations of the same total size are counted together, because they could share their space.
 - If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
 - A plan never replaces another one. If the filesystem of `data_dir` can't guarantee that, as with exFAT, saving fails.
-- diskmap can't apply a plan yet.
+
+`diskmap apply <plan>` checks a saved plan again, against the disk and the current config. You can remove entries from the
+file first. Any other change to what would be moved is refused with the reason. If the plan still holds, you get an
+approval code for exactly this file, but nothing is moved: diskmap can't do that from a plan yet.
 
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:

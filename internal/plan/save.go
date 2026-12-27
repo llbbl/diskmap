@@ -15,6 +15,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/text"
 )
 
 const nameLayout = "plan-20060102-150405.000.json"
@@ -27,10 +28,7 @@ func (p *Plan) Save(ctx context.Context, dataDir string) (path string, err error
 	if err := index.CheckFile(p.Index, p.file); err != nil {
 		return "", err
 	}
-	if err := p.refresh(ctx); err != nil {
-		return "", err
-	}
-	if err := p.complete(); err != nil {
+	if err := p.complete(ctx); err != nil {
 		return "", err
 	}
 	var data bytes.Buffer
@@ -92,9 +90,12 @@ func (p *Plan) Save(ctx context.Context, dataDir string) (path string, err error
 	return final, nil
 }
 
-// complete returns an error if the plan can't be saved, because something isn't known or
-// wouldn't fit.
-func (p *Plan) complete() error {
+// complete looks at the destinations again. It returns an error if the plan can't be saved, or a
+// saved one no longer holds, because something isn't known or wouldn't fit.
+func (p *Plan) complete(ctx context.Context) error {
+	if err := p.refresh(ctx); err != nil {
+		return err
+	}
 	if len(p.Entries) == 0 {
 		return errors.New("there is nothing to move")
 	}
@@ -109,7 +110,8 @@ func (p *Plan) complete() error {
 			return fmt.Errorf("destination %s at %s: %s", d.Name, d.Root, d.Problem)
 		}
 		if d.Short {
-			return fmt.Errorf("destination %s at %s doesn't have enough room", d.Name, d.Root)
+			return fmt.Errorf("destination %s at %s doesn't have enough room: %s needed, %s free, and %s must stay free",
+				d.Name, d.Root, text.Size(d.Need), text.Size(d.Free), text.Size(Margin))
 		}
 		if !utf8.ValidString(d.Root) {
 			return fmt.Errorf("the root of destination %s is not valid UTF-8: %q", d.Name, d.Root)

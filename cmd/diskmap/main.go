@@ -30,6 +30,7 @@ import (
 )
 
 const (
+	usageApply       = "diskmap apply <plan>"
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [old.db new.db]"
 	usageDoctor      = "diskmap doctor"
@@ -43,6 +44,11 @@ const (
 
 func main() {
 	commands := map[string]func([]string) error{
+		"apply": func(args []string) error {
+			return stoppable(func(ctx context.Context) error {
+				return applyPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)
+			})
+		},
 		"classify": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return classifyIndex(ctx, args, os.Stdout) })
 		},
@@ -72,7 +78,7 @@ func main() {
 		run = commands[os.Args[1]]
 	}
 	if run == nil {
-		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageClassify, usageDiff, usageDoctor, usageImport, usagePlan, usageReport, usageRustTargets, usageScan, usageTUI)
+		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageApply, usageClassify, usageDiff, usageDoctor, usageImport, usagePlan, usageReport, usageRustTargets, usageScan, usageTUI)
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {

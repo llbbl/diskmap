@@ -1,0 +1,357 @@
+package plan
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/llbbl/diskmap/internal/classify"
+	"github.com/llbbl/diskmap/internal/walk"
+)
+
+// saved returns the file of a plan to move Documents/old and Videos/film.
+func (w *world) saved() string {
+	w.t.Helper()
+	w.file(w.home+"/Videos/new", 1, 1)
+	w.file(w.home+"/Videos/film/x", 2*big, 800)
+	w.mirror(w.home+"/Videos", w.drive+"/Videos")
+	p := w.make()
+	if len(p.Entries) != 2 {
+		w.t.Fatalf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+	path, err := p.Save(w.t.Context(), w.data)
+	w.check(err)
+	return path
+}
+
+type object = map[string]any
+
+// edit changes the file. The entry is the one of Documents/old.
+func (w *world) edit(path string, change func(plan, entry object)) {
+	w.t.Helper()
+	data, err := os.ReadFile(path)
+	w.check(err)
+	var plan object
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	w.check(dec.Decode(&plan))
+	for _, e := range plan["entries"].([]any) {
+		if e := e.(object); e["source"] == w.old {
+			change(plan, e)
+			break
+		}
+	}
+	data, err = json.Marshal(plan)
+	w.check(err)
+	w.check(os.WriteFile(path, data, 0o600))
+}
+
+// remove takes an entry out of the plan.
+func remove(plan object, source string) {
+	var kept []any
+	for _, e := range plan["entries"].([]any) {
+		if e.(object)["source"] != source {
+			kept = append(kept, e)
+		}
+	}
+	plan["entries"] = kept
+}
+
+// recheck also makes sure that nothing on the disk changes.
+func (w *world) recheck(path string) (p *Plan, code string, err error) {
+	w.t.Helper()
+	ctx, cancel := context.WithTimeout(w.t.Context(), 20*time.Second)
+	defer cancel()
+	before := snapshot(w.t, filepath.Dir(w.home))
+	f, err := Read(ctx, path)
+	if err == nil {
+		code = f.Code
+		p, err = f.Check(ctx, w.request(""))
+	}
+	if after := snapshot(w.t, filepath.Dir(w.home)); !maps.Equal(before, after) {
+		w.t.Errorf("before %v\nafter  %v", before, after)
+	}
+	if ctx.Err() != nil {
+		w.t.Error("took too long")
+	}
+	return p, code, err
+}
+
+func TestCheck_Holds(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Music/album/x", big, 800) // undecided, because it has no mirror
+	path := w.saved()
+	all, code, err := w.recheck(path)
+	w.check(err)
+	if len(all.Entries) != 2 || len(all.Destinations) != 1 || len(all.Undecided) != 0 || len(code) != 12 {
+		t.Errorf("entries %q, undecided %q, code %q", w.moves(all), w.why(all), code)
+	}
+	w.edit(path, func(plan, _ object) { remove(plan, w.home+"/Videos/film") })
+	left, other, err := w.recheck(path)
+	w.check(err)
+	if w.moves(left) != "folder Documents/old > Docs/old" || other == code {
+		t.Errorf("entries %q, codes %s and %s", w.moves(left), code, other)
+	}
+	if need := left.Destinations[0].Need; need != left.Entries[0].Needs || need >= all.Destinations[0].Need {
+		t.Errorf("needs %d of %d", need, all.Destinations[0].Need)
+	}
+}
+
+func TestCheck_HoldsInAnotherTimeZone(t *testing.T) {
+	before := time.Local
+	t.Cleanup(func() { time.Local = before })
+	w := newWorld(t)
+	time.Local = time.FixedZone("west", -11*60*60)
+	path := w.saved()
+	w.edit(path, func(_, entry object) { entry["reason"] = "Trust me." })
+	time.Local = time.FixedZone("east", 14*60*60) // every date is another one here
+	p, _, err := w.recheck(path)
+	w.check(err)
+	for _, e := range p.Entries {
+		if !strings.HasPrefix(e.Reason, "Newest file "+e.Newest.Local().Format("2006-01-02")) {
+			t.Errorf("reason %q", e.Reason)
+		}
+	}
+}
+
+func TestCheck_DropsUnusedDestinations(t *testing.T) {
+	w := newWorld(t)
+	w.cfg.Destinations["b"] = w.cfg.Destinations["nas"]
+	b := w.cfg.Destinations["b"]
+	b.Mirror = map[string]string{w.home + "/Videos": w.drive + "/B"}
+	w.cfg.Destinations["b"] = b
+	w.file(w.home+"/Videos/new", 1, 1)
+	w.file(w.home+"/Videos/film/x", big, 800)
+	made := w.make()
+	path, err := made.Save(t.Context(), w.data)
+	w.check(err)
+	if len(made.Destinations) != 2 {
+		t.Fatalf("entries %q", w.moves(made))
+	}
+	for _, drop := range []bool{false, true} {
+		w.edit(path, func(plan, _ object) {
+			remove(plan, w.home+"/Videos/film")
+			if drop {
+				for _, d := range plan["destinations"].([]any) {
+					if d.(object)["name"] == "nas" {
+						plan["destinations"] = []any{d}
+					}
+				}
+			}
+		})
+		if p, _, err := w.recheck(path); err != nil || len(p.Destinations) != 1 || p.Destinations[0].Name != "nas" {
+			t.Errorf("dropped %v: %+v, %v", drop, p, err)
+		}
+	}
+}
+
+func TestCheck_FitsAfterEntriesWereRemoved(t *testing.T) {
+	w := newWorld(t)
+	path := w.saved()
+	w.volume.Free = gib + uint64(w.needs())
+	if _, _, err := w.recheck(path); err == nil || !strings.Contains(err.Error(), "doesn't have enough room") {
+		t.Errorf("err = %v", err)
+	}
+	w.edit(path, func(plan, _ object) { remove(plan, w.home+"/Videos/film") })
+	if p, _, err := w.recheck(path); err != nil || p.Destinations[0].Short {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCheck_RefusesEdits(t *testing.T) {
+	set := func(key string, value any) func(_, e object) { return func(_, e object) { e[key] = value } }
+	top := func(key string, value any) func(p, _ object) { return func(p, _ object) { p[key] = value } }
+	destination := func(p object) object { return p["destinations"].([]any)[0].(object) }
+	for name, tc := range map[string]struct {
+		edit func(plan, entry object)
+		want string
+	}{
+		"source":              {set("source", "/elsewhere"), "/elsewhere: its source is now "},
+		"target":              {set("destination", "/elsewhere"), "its target is now "},
+		"destination name":    {set("destination_name", "b"), "its target is now "},
+		"kind":                {set("kind", "files"), `its kind is now "folder"`},
+		"files":               {set("files", 9), "its files changed, and are now 2 files, 1 folder and 0 links"},
+		"folders":             {set("folders", 9), "its files changed"},
+		"links":               {set("links", 9), "its files changed"},
+		"size":                {set("logical_bytes", 9), "its files changed"},
+		"allocated":           {set("allocated_bytes", 9), "its files changed"},
+		"time":                {set("newest", "2001-01-01T00:00:00Z"), "its files changed"},
+		"warning":             {set("warnings", []string{"x"}), "its warnings changed"},
+		"ID":                  {set("id", "x"), "its ID is now "},
+		"a field is missing":  {func(_, e object) { delete(e, "files") }, "its files changed"},
+		"another capital":     {func(_, e object) { e["Files"] = e["files"]; delete(e, "files") }, "unknown"},
+		"unknown field":       {set("force", true), "unknown"},
+		"unknown top field":   {top("force", true), "unknown"},
+		"unknown in nas":      {func(p, _ object) { destination(p)["force"] = true }, "unknown"},
+		"added entry":         {func(p, _ object) { p["entries"] = append(p["entries"].([]any), object{"id": "x", "source": "/x"}) }, "/x: it is not in a plan made now"},
+		"duplicate":           {func(p, e object) { p["entries"] = append(p["entries"].([]any), e) }, "two entries with the ID"},
+		"no entries":          {top("entries", []any{}), "it has no entries"},
+		"null entries":        {top("entries", nil), "it has no entries"},
+		"root":                {func(p, _ object) { destination(p)["root"] = "/elsewhere" }, "Destination nas is now at "},
+		"UUID":                {func(p, _ object) { destination(p)["volume_uuid"] = "U-2" }, `with the UUID "U-1", not "U-2"`},
+		"no destination":      {top("destinations", []any{}), "doesn't have the destination nas"},
+		"null destination":    {top("destinations", []any{nil}), "an empty destination"},
+		"destination twice":   {func(p, _ object) { p["destinations"] = append(p["destinations"].([]any), destination(p)) }, "two destinations with the name nas"},
+		"index":               {top("index", "/none/x.db"), "gone or was replaced"},
+		"relative index":      {top("index", "x.db"), "path of its index was changed"},
+		"scan end":            {top("scan_ended", "2001-01-01T00:00:00Z"), "ended at another time"},
+		"newer format":        {func(p, _ object) { p["format"] = 2; p["new"] = 1 }, "from a newer diskmap"},
+		"older format":        {top("format", 0), "format 0 instead of 1"},
+		"format of the wrong": {top("format", "1"), "format"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			path := w.saved()
+			w.edit(path, tc.edit)
+			if p, _, err := w.recheck(path); p != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRead_RefusesOtherFiles(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(w *world, path string)
+		want   string
+	}{
+		"second value": {func(w *world, path string) { w.append(path, "{}") }, "after top-level value"},
+		"field twice": {func(w *world, path string) {
+			data, err := os.ReadFile(path)
+			w.check(err)
+			w.check(os.WriteFile(path, bytes.Replace(data, []byte(`"id":`), []byte(`"id": "x", "id":`), 1), 0o600))
+		}, "duplicate"},
+		"cut off":  {func(w *world, path string) { w.check(os.Truncate(path, 100)) }, "EOF"},
+		"empty":    {func(w *world, path string) { w.check(os.Truncate(path, 0)) }, "EOF"},
+		"large":    {func(w *world, path string) { w.append(path, strings.Repeat(" ", maxFile)) }, "it is larger than 16 MiB"},
+		"link":     {func(w *world, path string) { w.check(os.Rename(path, path+"2")); w.check(os.Symlink(path+"2", path)) }, "it is a link"},
+		"folder":   {func(w *world, path string) { w.check(os.Remove(path)); w.mkdir(path) }, "not a regular file"},
+		"pipe":     {func(w *world, path string) { w.check(os.Remove(path)); w.check(unix.Mkfifo(path, 0o600)) }, "not a regular file"},
+		"missing":  {func(w *world, path string) { w.check(os.Remove(path)) }, "no such file"},
+		"an index": {func(w *world, path string) { w.check(os.Rename(w.scan(w.home), path)) }, "invalid character"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			path := w.saved()
+			tc.change(w, path)
+			if p, _, err := w.recheck(path); p != nil || err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), path) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func (w *world) append(path, more string) {
+	data, err := os.ReadFile(path)
+	w.check(err)
+	w.check(os.WriteFile(path, append(data, more...), 0o600))
+}
+
+func TestCheck_AfterChanges(t *testing.T) {
+	const newPlan = "Make a new plan with"
+	index := func(w *world, path string) (index string) {
+		w.edit(path, func(plan, _ object) { index = plan["index"].(string) })
+		return index
+	}
+	classified := func(w *world, path string, days int64) {
+		w.cfg.Rules.NASAfterDays = days
+		_, err := classify.Run(w.t.Context(), classify.Request{Path: index(w, path), Home: w.home, Rules: w.cfg.Rules, Now: time.Now()}, nil)
+		w.check(err)
+	}
+	for name, tc := range map[string]struct {
+		change func(w *world, path string)
+		wants  []string // none if the plan still holds
+	}{
+		"new file":      {func(w *world, _ string) { w.file(w.old+"/sub/x", 1, 700) }, []string{"~/Documents/old: its files changed, and are now 3 files"}},
+		"recent file":   {func(w *world, _ string) { w.file(w.old+"/sub/x", 1, 1) }, []string{"~/Documents/old: it is not in a plan made now: sub/x was modified on "}},
+		"new warning":   {func(w *world, _ string) { w.check(os.Link(w.old+"/sub/small", w.old+"/again")) }, []string{"its files changed", "its warnings changed"}},
+		"source gone":   {func(w *world, _ string) { w.check(os.RemoveAll(w.old)) }, []string{"~/Documents/old: it is not in a plan made now: last use unknown: a large file changed, is gone"}},
+		"target exists": {func(w *world, _ string) { w.mkdir(w.drive + "/Docs/old") }, []string{"something is already at its target"}},
+		"both are gone": {func(w *world, _ string) {
+			w.check(errors.Join(os.RemoveAll(w.old), os.RemoveAll(w.home+"/Videos/film")))
+		}, []string{"~/Documents/old: ", "~/Videos/film: "}},
+		"one gone, one to elsewhere": {func(w *world, _ string) {
+			w.check(os.RemoveAll(w.old))
+			w.mirror(w.home+"/Videos", w.drive+"/V")
+		}, []string{"~/Documents/old: ", "~/Videos/film: its target is now " /* and the ID differs */}},
+		"no mirror":     {func(w *world, _ string) { clear(w.cfg.Destinations["nas"].Mirror) }, []string{"no mirror in the config covers it"}},
+		"excluded":      {func(w *world, _ string) { w.cfg.Scan.Exclude = []string{w.old} }, []string{"which the config excludes"}},
+		"rules":         {func(w *world, _ string) { w.cfg.Rules.NASAfterDays++ }, []string{"[rules] in the config differ"}},
+		"drive gone":    {func(w *world, _ string) { w.check(os.Remove(w.drive)) }, []string{"destination nas at ", "it is not connected"}},
+		"drive full":    {func(w *world, _ string) { w.volume.Free = gib }, []string{"doesn't have enough room: ", "1.0 GiB free, and 1.0 GiB must stay free", "remove entries from the file"}},
+		"plain folder":  {func(w *world, _ string) { w.volume.Mounted = false }, []string{"plain folder"}},
+		"other drive":   {func(w *world, _ string) { w.volume.UUID = "U-2" }, []string{`Destination nas is now the volume with the UUID "U-2", not "U-1"`}},
+		"index deleted": {func(w *world, path string) { w.check(os.Remove(index(w, path))) }, []string{"gone or was replaced", newPlan}},
+		"index damaged": {func(w *world, path string) { w.file(index(w, path), 100, 1) }, []string{"gone or was replaced", newPlan}},
+		"index is a link": {func(w *world, path string) {
+			at := index(w, path)
+			w.check(os.Rename(at, at+"2"))
+			w.check(os.Symlink(at+"2", at))
+		}, []string{"gone or was replaced", newPlan}},
+		"another scan": {func(w *world, path string) {
+			time.Sleep(1100 * time.Millisecond) // the end of a scan is stored in seconds
+			w.check(os.Rename(w.scan(w.home), index(w, path)))
+		}, []string{"ended at another time", newPlan}},
+		"scan without a classification": {func(w *world, path string) {
+			res, err := walk.Scan(w.t.Context(), walk.Request{Roots: []string{w.home}, OneFilesystem: true, DataDir: w.data}, nil)
+			w.check(err)
+			w.check(os.Rename(res.Path, index(w, path)))
+		}, []string{"gone or was replaced", newPlan}},
+		"classified again":        {func(w *world, path string) { classified(w, path, 365) }, nil},
+		"classified in other way": {func(w *world, path string) { classified(w, path, 900) }, []string{"~/Documents/old: ", "~/Videos/film: ", "doesn't list it as unused"}},
+		"a newer scan":            {func(w *world, _ string) { w.scan(w.home) }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			path := w.saved()
+			tc.change(w, path)
+			p, _, err := w.recheck(path)
+			if (err == nil) != (len(tc.wants) == 0) || (p == nil) != (err != nil) {
+				t.Fatalf("%+v, err = %v", p, err)
+			}
+			if refused := (Refused)(nil); err != nil && !errors.As(err, &refused) {
+				t.Errorf("not refused: %v", err)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCheck_NoticesAnIndexReplacedMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	f, err := Read(t.Context(), w.saved())
+	w.check(err)
+	w.during = func() { w.check(os.Rename(w.scan(w.home), f.plan.Index)) }
+	p, err := f.Check(t.Context(), w.request(""))
+	if p != nil || !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "replaced") || !strings.Contains(err.Error(), makeNew) {
+		t.Errorf("%+v, err = %v", p, err)
+	}
+}
+
+func TestCheck_Cancelled(t *testing.T) {
+	w := newWorld(t)
+	path := w.saved()
+	ctx, cancel := context.WithCancel(t.Context())
+	f, err := Read(ctx, path)
+	w.check(err)
+	w.during = cancel
+	if p, err := f.Check(ctx, w.request("")); p != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("%v, %v", p, err)
+	}
+	if f, err := Read(ctx, path); f != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("%v, %v", f, err)
+	}
+}

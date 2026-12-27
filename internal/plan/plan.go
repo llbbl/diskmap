@@ -365,12 +365,16 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 			return err
 		}
 	}
+	p.include(d, e)
+	return nil
+}
+
+func (p *Plan) include(d *Destination, e Entry) {
 	if !slices.Contains(p.Destinations, d) {
 		p.Destinations = append(p.Destinations, d)
 	}
 	d.Need = sum(d.Need, e.Needs)
 	p.Entries = append(p.Entries, e)
-	return nil
 }
 
 func (p *planner) warnings(found tree) []string {
