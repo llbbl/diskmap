@@ -19,10 +19,11 @@ import (
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// Run shows the viewer until the user quits. If that ends an import, Run waits for it and
-// writes how it ended to out.
+// Run shows the viewer until the user quits. If that ends a scan or import, Run waits for
+// it and writes how it ended to out.
 func Run(out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -46,7 +47,7 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 	if j := m.job; j != nil && (m.leaving || !j.finished) {
 		if !j.finished {
 			j.cancel()
-			_, _ = fmt.Fprintln(out, "Waiting for the import to end safely.")
+			_, _ = fmt.Fprintln(out, "Waiting for the "+j.noun()+" to end safely.")
 			<-j.done
 		}
 		for _, line := range j.outcome() {
@@ -66,7 +67,7 @@ const (
 	browsePage
 	historyPage
 	doctorPage
-	importPage
+	newPage
 	pages
 )
 
@@ -82,6 +83,7 @@ type model struct {
 	now      func() time.Time
 	checkup  func() []doctor.Finding
 	importer func(context.Context, gduimport.Request, func(index.Progress)) (gduimport.Result, error)
+	scanner  func(context.Context, walk.Request, func(index.Progress)) (index.Built, error)
 
 	width, height int
 	page          page
@@ -99,9 +101,6 @@ type model struct {
 	pending  string // the index being opened, if any
 	openFrom page   // where the user asked for it
 	open     *tree  // the selected scan, which only the user replaces
-	// The unreadable folders per index path, for this session's imports. An index doesn't
-	// record them.
-	unread map[string]int64
 
 	checking  bool
 	findings  []doctor.Finding
@@ -109,12 +108,12 @@ type model struct {
 
 	form    form
 	job     *job
-	asking  bool // whether to quit during an import
-	leaving bool // quit as soon as the import has ended
+	asking  bool // whether to quit while a job runs
+	leaving bool // quit as soon as the job has ended
 }
 
 func newModel() *model {
-	return &model{now: time.Now, checkup: doctor.Check, importer: gduimport.Import, unread: map[string]int64{}}
+	return &model{now: time.Now, checkup: doctor.Check, scanner: walk.Scan, importer: gduimport.Import}
 }
 
 type (
@@ -195,7 +194,7 @@ func (m *model) follow() {
 	if m.page != m.openFrom || m.page == homePage {
 		return
 	}
-	if m.page == importPage {
+	if m.page == newPage {
 		if m.job == nil || !m.job.finished {
 			return
 		}
@@ -256,9 +255,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.job.progress = msg.Progress
 			return m, m.job.next
 		}
-	case importedMsg:
+	case endedMsg:
 		if msg.job == m.job && !m.job.finished {
-			return m, m.imported(m.job)
+			return m, m.ended(m.job)
 		}
 	}
 	return m, nil
@@ -309,7 +308,7 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 	return tea.Batch(append(cmds, m.open.load(m.open.root, 0, pageSize))...)
 }
 
-func (m *model) imported(j *job) tea.Cmd {
+func (m *model) ended(j *job) tea.Cmd {
 	j.finished = true
 	m.asking = false
 	if m.leaving {
@@ -318,13 +317,12 @@ func (m *model) imported(j *job) tea.Cmd {
 	if j.err != nil {
 		return nil
 	}
-	m.unread[j.res.Path] = j.res.Warnings
 	return m.refresh()
 }
 
 // typing reports whether letters go into the path instead of being shortcuts.
 func (m *model) typing() bool {
-	return m.page == importPage && m.job == nil && m.form.plan == nil && !m.help
+	return m.page == newPage && m.job == nil && m.form.importing && m.form.plan == nil && !m.help
 }
 
 func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
@@ -386,8 +384,8 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		if key == "enter" && m.cursor < len(m.scans) {
 			return m.openScan(m.scans[m.cursor].Path)
 		}
-	case importPage:
-		if done, cmd := m.importKey(key); done {
+	case newPage:
+		if done, cmd := m.newKey(key); done {
 			return cmd
 		}
 	case homePage:

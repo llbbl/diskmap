@@ -186,7 +186,7 @@ func (t *tree) rows() (rows []row, at int) {
 				walk(k, depth+1)
 			}
 		}
-		if n.cancel != nil || n.err != nil || !n.all || len(n.kids) == 0 {
+		if n.cancel != nil || n.err != nil || !n.all || len(n.kids) == 0 || n.Missing != "" {
 			rows = append(rows, row{n, true, depth})
 		}
 	}

@@ -19,6 +19,8 @@ type Config struct {
 	Scan    struct {
 		Roots   []string `toml:"roots"`
 		Exclude []string `toml:"exclude"`
+		// OneFilesystem is true unless the config says otherwise.
+		OneFilesystem bool `toml:"one_filesystem"`
 	} `toml:"scan"`
 	Destinations map[string]Destination `toml:"destinations"`
 }
@@ -54,6 +56,7 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("find config: %w", err)
 	}
 	cfg := &Config{Path: path}
+	cfg.Scan.OneFilesystem = true
 	if _, err := toml.DecodeFile(path, cfg); err != nil {
 		return nil, fmt.Errorf("load config %s: %w", path, err)
 	}

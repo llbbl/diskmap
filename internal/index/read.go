@@ -61,13 +61,18 @@ type Summary struct {
 	Roots                 []string
 	StartedAt, FinishedAt time.Time
 	Dirs, Files           int64
-	Allocated             int64 // sum over the roots
+	Allocated             int64  // an inode counts once, even if several roots have links to it
+	Scope                 *Scope // nil if the index doesn't say
+	// Missing counts the folders whose contents are missing or incomplete, by reason. It is nil
+	// if the index doesn't record them, as in those made before version 2.
+	Missing map[Reason]int64
 }
 
 // Reader reads one finished index and never changes it. It is safe for concurrent use.
 type Reader struct {
 	db      *sql.DB
 	summary Summary
+	reason  string // SQL for a folder's Entry.Missing
 }
 
 // Open opens the index at path, which must be the index itself: a link such as current.db
@@ -114,8 +119,8 @@ func (r *Reader) load() error {
 	if err := r.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != schemaVersion {
-		return fmt.Errorf("schema version %d instead of %d: %w", version, schemaVersion, ErrIncompatible)
+	if version < 1 || version > schemaVersion {
+		return fmt.Errorf("schema version %d instead of 1 to %d: %w", version, schemaVersion, ErrIncompatible)
 	}
 	s := &r.summary
 	var started, finished sql.NullInt64
@@ -127,7 +132,45 @@ func (r *Reader) load() error {
 		return err
 	}
 	s.StartedAt, s.FinishedAt = unixTime(started), unixTime(finished)
-	return json.Unmarshal([]byte(roots), &s.Roots)
+	if err := json.Unmarshal([]byte(roots), &s.Roots); err != nil {
+		return err
+	}
+	r.reason = "''"
+	if version == 1 {
+		return nil
+	}
+	r.reason = "IFNULL((SELECT reason FROM skipped WHERE dir_id = id), '')"
+	return r.loadCoverage()
+}
+
+func (r *Reader) loadCoverage() error {
+	s := &r.summary
+	var exclude sql.NullString
+	var oneFilesystem sql.NullBool
+	if err := r.db.QueryRow("SELECT exclude, one_filesystem, allocated FROM scans").Scan(&exclude, &oneFilesystem, &s.Allocated); err != nil {
+		return err
+	}
+	if exclude.Valid {
+		s.Scope = &Scope{OneFilesystem: oneFilesystem.Bool}
+		if err := json.Unmarshal([]byte(exclude.String), &s.Scope.Exclude); err != nil {
+			return err
+		}
+	}
+	rows, err := r.db.Query("SELECT reason, count(*) FROM skipped GROUP BY reason")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	s.Missing = map[Reason]int64{}
+	for rows.Next() {
+		var reason Reason
+		var n int64
+		if err := rows.Scan(&reason, &n); err != nil {
+			return err
+		}
+		s.Missing[reason] = n
+	}
+	return rows.Err()
 }
 
 func unixTime(sec sql.NullInt64) time.Time {
@@ -158,6 +201,9 @@ type Entry struct {
 	Size, Allocated int64
 	Files           int64     // files below a folder, 0 for a file
 	Mtime           time.Time // for a folder, of its newest file; zero if unknown
+	// Missing says why a folder's contents are missing or incomplete. If it is empty, nothing
+	// is known to be missing, which means little without Summary.Missing.
+	Missing Reason
 }
 
 // Children returns up to limit entries directly inside folder dir, after skipping offset of
@@ -171,7 +217,7 @@ func (r *Reader) Children(ctx context.Context, dir int64, by Order, offset, limi
 	if by == ByName {
 		order = "name, id, row"
 	}
-	rows, err := r.db.QueryContext(ctx, childrenQuery+order+" LIMIT ? OFFSET ?", dir, dir, limit, offset)
+	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(childrenQuery, r.reason)+order+" LIMIT ? OFFSET ?", dir, dir, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("read folder: %w", err)
 	}
@@ -181,7 +227,7 @@ func (r *Reader) Children(ctx context.Context, dir int64, by Order, offset, limi
 		var e Entry
 		var row int64
 		var mtime sql.NullInt64
-		if err := rows.Scan(&e.Dir, &row, &e.Name, &e.Size, &e.Allocated, &e.Files, &mtime); err != nil {
+		if err := rows.Scan(&e.Dir, &row, &e.Name, &e.Size, &e.Allocated, &e.Files, &mtime, &e.Missing); err != nil {
 			return nil, fmt.Errorf("read folder: %w", err)
 		}
 		e.Mtime = unixTime(mtime)
@@ -194,8 +240,8 @@ func (r *Reader) Children(ctx context.Context, dir int64, by Order, offset, limi
 }
 
 const childrenQuery = `
-	SELECT id, 0 AS row, name, bytes, allocated, files, newest_mtime
+	SELECT id, 0 AS row, name, bytes, allocated, files, newest_mtime, %s
 	FROM dirs JOIN dir_totals ON dir_id = id WHERE parent_id IS NULLIF(?, 0)
 	UNION ALL
-	SELECT 0, rowid, name, size, allocated, 0, mtime FROM files WHERE dir_id = ?
+	SELECT 0, rowid, name, size, allocated, 0, mtime, '' FROM files WHERE dir_id = ?
 	ORDER BY `

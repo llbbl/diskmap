@@ -59,6 +59,24 @@ must be mounted and have room for each folder plus 1 GiB. A destination that lea
 - `cargo clean` removes only the symlink, so the copy stays on the drive. After the next build, diskmap
   skips the project and names the earlier copy. Delete that copy yourself, then run again.
 
+### Scan
+Build the index from the disk itself:
+
+```sh
+diskmap scan              # the roots in the config
+diskmap scan ~/Projects   # only this folder
+```
+
+This writes a new `index-<timestamp>.db` to `data_dir` and points `current.db` at it, as an import does. Only names, sizes
+and times are read. No file is opened, so nothing in cloud storage gets downloaded.
+
+- `scan.exclude` always applies. Symlinks are recorded but not followed. Other drives are left out unless
+  `one_filesystem = false`.
+- The index records which folders could not be read or were left out, so missing contents don't look deleted.
+- Ctrl-C stops safely and keeps earlier indexes. macOS can ask for access to a folder during a scan. The scan, and
+  stopping it, waits for your answer. Full Disk Access avoids that; `diskmap doctor` checks it.
+- An index from this version can't be opened by an earlier diskmap. Older indexes still open here.
+
 ### Import a gdu scan
 Build the index from a [gdu](https://github.com/dundee/gdu) export:
 

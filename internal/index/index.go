@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -22,7 +23,7 @@ import (
 var schema string
 
 const (
-	schemaVersion = 1
+	schemaVersion = 2
 	batchRows     = 50_000
 	current       = "current.db"
 )
@@ -51,23 +52,30 @@ type File struct {
 type Scan struct {
 	Source                string // "walk" or "gdu"
 	Roots                 []string
-	StartedAt, FinishedAt int64 // unix seconds, 0 if unknown
+	StartedAt, FinishedAt int64  // unix seconds, 0 if unknown
+	Scope                 *Scope // nil if the source doesn't say
 }
 
 // Result describes a finished index.
 type Result struct {
 	Path        string
 	Dirs, Files int64
-	Allocated   int64 // sum over the roots
+	Allocated   int64 // an inode counts once, even if several roots have links to it
 }
 
 type record struct {
 	isDir bool
 	dir   Dir
 	file  File
+	skip  *skip // if set, there is no row
 }
 
-// Writer builds one index. Any number of goroutines may call AddDir and AddFile;
+type skip struct {
+	dir    int64
+	reason Reason
+}
+
+// Writer builds one index. Any number of goroutines may call the Add methods;
 // one goroutine owns the database. A Writer must end with Finish or Abort.
 type Writer struct {
 	ch      chan record
@@ -132,6 +140,17 @@ func (w *Writer) AddDir(d Dir) error { return w.send(record{isDir: true, dir: d}
 // AddFile queues a file. Its folder must be queued first.
 func (w *Writer) AddFile(f File) error { return w.send(record{file: f}) }
 
+// AddSkip queues the reason why the contents of a folder are missing or incomplete. The
+// folder must be queued first and can have one reason.
+func (w *Writer) AddSkip(dir int64, reason Reason) error {
+	return w.send(record{skip: &skip{dir, reason}})
+}
+
+// Owns reports whether name is one of the files in dataDir that this Writer is still writing.
+func (w *Writer) Owns(name string) bool {
+	return strings.HasPrefix(name, filepath.Base(w.path)+".")
+}
+
 func (w *Writer) send(r record) error {
 	select {
 	case w.ch <- r:
@@ -153,13 +172,7 @@ func (w *Writer) Finish(s Scan) (Result, error) {
 	if err != nil {
 		return Result{}, errors.Join(fmt.Errorf("write index: %w", err), w.remove())
 	}
-	res := Result{Path: w.path, Dirs: w.totals.nDirs, Files: w.totals.nFil}
-	for _, d := range w.totals.dirs {
-		if d.known && d.parent == 0 {
-			res.Allocated += d.allocated
-		}
-	}
-	return res, nil
+	return Result{Path: w.path, Dirs: w.totals.nDirs, Files: w.totals.nFil, Allocated: w.totals.grand().allocated}, nil
 }
 
 // Abort drops the unfinished index. All senders must have returned.
@@ -204,12 +217,25 @@ func (w *Writer) load() error {
 	}
 	defer func() { _ = addFile.Close() }()
 
+	addSkip, err := w.prepare("INSERT INTO skipped VALUES (?, ?)")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = addSkip.Close() }()
+
 	if err := w.exec("BEGIN"); err != nil {
 		return err
 	}
 	rows := 0
 	for r := range w.ch {
-		if r.isDir {
+		if s := r.skip; s != nil {
+			if !w.totals.has(s.dir) {
+				return fmt.Errorf("skipped folder %d was not sent before", s.dir)
+			}
+			if _, err := addSkip.Exec(s.dir, string(s.reason)); err != nil {
+				return fmt.Errorf("skipped folder %d: %w", s.dir, err)
+			}
+		} else if r.isDir {
 			d := r.dir
 			if err := w.totals.addDir(d); err != nil {
 				return err
@@ -246,8 +272,16 @@ func (w *Writer) finish(s Scan) error {
 	if err != nil {
 		return err
 	}
-	if err := w.exec("INSERT INTO scans VALUES (1, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?)",
-		s.StartedAt, s.FinishedAt, string(roots), s.Source, w.totals.nDirs, w.totals.nFil); err != nil {
+	var exclude, oneFilesystem any
+	if s.Scope != nil {
+		list, err := json.Marshal(append([]string{}, s.Scope.Exclude...)) // never null
+		if err != nil {
+			return err
+		}
+		exclude, oneFilesystem = string(list), s.Scope.OneFilesystem
+	}
+	if err := w.exec("INSERT INTO scans VALUES (1, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?)",
+		s.StartedAt, s.FinishedAt, string(roots), s.Source, w.totals.nDirs, w.totals.nFil, exclude, oneFilesystem, w.totals.grand().allocated); err != nil {
 		return err
 	}
 	if err := w.exec(fmt.Sprintf("PRAGMA user_version=%d; COMMIT", schemaVersion)); err != nil {

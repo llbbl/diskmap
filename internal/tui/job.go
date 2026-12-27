@@ -4,33 +4,48 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/dustin/go-humanize"
 
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// form is where the user enters an export. Its plan is set once the path was checked.
+// form is where the user chooses how to make a new index. Its plan is set once the choice
+// was checked.
 type form struct {
-	path     string
-	request  int // the latest check
-	checking bool
-	err      error
-	plan     *plan
+	importing bool   // entering the path of an export
+	path      string // of the export
+	request   int    // the latest check
+	checking  bool
+	err       error
+	plan      *plan
 }
 
-// plan is what the user confirms before an import starts.
+// plan is what the user confirms before a job starts: a scan, or an import if scan is nil.
 type plan struct {
-	gduimport.Request
+	scan     *walk.Request // as walk.Check returned it
+	export   gduimport.Request
+	into     os.FileInfo // the data_dir of an import; a scan request has its own check
 	size     int64
 	modified time.Time
+}
+
+func (p *plan) noun() string {
+	if p.scan != nil {
+		return "scan"
+	}
+	return "import"
 }
 
 type planMsg struct {
@@ -39,17 +54,23 @@ type planMsg struct {
 	err     error
 }
 
-func (f *form) edit(path string) {
-	f.request++ // a check of the old path no longer counts
-	f.path, f.checking, f.err, f.plan = strings.TrimRight(path, "\r\n"), false, nil, nil
+// reset drops the last check, even if it is still running.
+func (f *form) reset() {
+	f.request++
+	f.checking, f.err, f.plan = false, nil, nil
 }
 
-func (f *form) check() tea.Cmd {
-	f.request++
-	f.checking, f.err = true, nil
-	path, request := f.path, f.request
+func (f *form) edit(path string) {
+	f.reset()
+	f.path = strings.TrimRight(path, "\r\n")
+}
+
+func (f *form) check(prepare func() (*plan, error)) tea.Cmd {
+	f.reset()
+	f.checking = true
+	request := f.request
 	return func() tea.Msg {
-		p, err := prepare(path)
+		p, err := prepare()
 		return planMsg{request, p, err}
 	}
 }
@@ -60,7 +81,27 @@ func (f *form) checked(msg planMsg) {
 	}
 }
 
-func prepare(path string) (*plan, error) {
+// prepareScan reads the config again each time, so the user can correct it meanwhile.
+func prepareScan() (*plan, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	if len(cfg.Scan.Roots) == 0 {
+		return nil, fmt.Errorf(`%s names no folder to scan. Add one below [scan], such as roots = ["~/"]`, cfg.Path)
+	}
+	if _, err := index.Snapshots(cfg.DataDir); err != nil {
+		return nil, err
+	}
+	req, err := walk.Check(walk.Request{Roots: cfg.Scan.Roots, Exclude: cfg.Scan.Exclude,
+		OneFilesystem: cfg.Scan.OneFilesystem, DataDir: cfg.DataDir})
+	if err != nil {
+		return nil, fmt.Errorf("%w. Correct roots or exclude below [scan] in %s", err, cfg.Path)
+	}
+	return &plan{scan: &req}, nil
+}
+
+func prepareImport(path string) (*plan, error) {
 	if path == "" {
 		return nil, errors.New("enter the path of a gdu export first")
 	}
@@ -90,16 +131,31 @@ func prepare(path string) (*plan, error) {
 	if _, err := index.Snapshots(cfg.DataDir); err != nil {
 		return nil, err
 	}
-	return &plan{gduimport.Request{Path: path, DataDir: cfg.DataDir}, st.Size(), st.ModTime()}, nil
+	into, err := os.Stat(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	return &plan{export: gduimport.Request{Path: path, DataDir: cfg.DataDir}, into: into, size: st.Size(), modified: st.ModTime()}, nil
+}
+
+// sameTarget fails if data_dir is no longer the folder that the user confirmed.
+func (p *plan) sameTarget() error {
+	now, err := os.Stat(p.export.DataDir)
+	if err == nil && !os.SameFile(now, p.into) {
+		err = errors.New("data_dir was replaced after the check, so nothing was imported; check again")
+	}
+	return err
 }
 
 func (m *model) typeKey(msg tea.KeyPressMsg) tea.Cmd {
 	f := &m.form
 	switch msg.String() {
 	case "enter":
-		return f.check()
+		path := f.path
+		return f.check(func() (*plan, error) { return prepareImport(path) })
 	case "esc":
-		return m.show(homePage)
+		f.reset()
+		f.importing = false
 	case "backspace":
 		_, n := utf8.DecodeLastRuneInString(f.path)
 		f.edit(f.path[:len(f.path)-n])
@@ -113,33 +169,41 @@ func (m *model) typeKey(msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-// importKey handles the keys of a plan, a running import and a finished one.
-func (m *model) importKey(key string) (done bool, cmd tea.Cmd) {
-	switch j := m.job; {
-	case j == nil && key == "y":
-		return true, m.start(m.form.plan.Request)
-	case j == nil && key == "esc":
-		m.form.plan = nil
+// newKey handles the keys of the choice between scan and import, of a plan, and of a job.
+func (m *model) newKey(key string) (done bool, cmd tea.Cmd) {
+	switch j, f := m.job, &m.form; {
+	case j == nil && f.plan != nil && key == "y":
+		return true, m.start(*f.plan)
+	case j == nil && f.plan != nil && key == "esc":
+		f.reset()
+	case j == nil && f.plan == nil && key == "s":
+		return true, f.check(prepareScan)
+	case j == nil && f.plan == nil && key == "i":
+		f.reset()
+		f.importing = true
 	case j != nil && !j.finished && key == "x":
 		j.stop()
 	case j != nil && j.finished && key == "n":
-		m.job, m.form.plan = nil, nil
+		m.job = nil
 	case j != nil && j.finished && j.err == nil && key == "o":
 		return true, m.openScan(j.res.Path)
 	default:
 		return false, nil
 	}
+	m.scroll = 0
 	return true, nil
 }
 
-// job is an import started here. res and err may only be read once done is closed.
+// job is a scan or import started here. res, missing and err may only be read once done is
+// closed.
 type job struct {
-	gduimport.Request
-	cancel context.CancelFunc
-	latest chan index.Progress // holds only the newest snapshot
-	done   chan struct{}
-	res    gduimport.Result
-	err    error
+	plan
+	cancel  context.CancelFunc
+	latest  chan index.Progress // holds only the newest snapshot
+	done    chan struct{}
+	res     index.Built
+	missing map[index.Reason]int64 // as in the new index, nil if unknown
+	err     error
 
 	// The rest belongs to the UI loop.
 	progress index.Progress
@@ -152,15 +216,15 @@ type (
 		job *job
 		index.Progress
 	}
-	importedMsg struct{ job *job }
+	endedMsg struct{ job *job }
 )
 
-func (m *model) start(req gduimport.Request) tea.Cmd {
+func (m *model) start(p plan) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &job{Request: req, cancel: cancel, latest: make(chan index.Progress, 1), done: make(chan struct{})}
+	j := &job{plan: p, cancel: cancel, latest: make(chan index.Progress, 1), done: make(chan struct{})}
 	m.job, m.form = j, form{path: m.form.path, request: m.form.request + 1}
 	m.scroll = 0
-	importer := m.importer
+	scanner, importer := m.scanner, m.importer
 	// This isn't a tea.Cmd because those may never run if the program ends right now, and
 	// then waiting for done would take forever.
 	go func() {
@@ -168,10 +232,24 @@ func (m *model) start(req gduimport.Request) tea.Cmd {
 		defer cancel()
 		defer func() {
 			if r := recover(); r != nil {
-				j.err = fmt.Errorf("the import crashed: %v", r)
+				j.err = fmt.Errorf("the %s crashed: %v", p.noun(), r)
 			}
 		}()
-		j.res, j.err = importer(ctx, req, j.report)
+		if p.scan == nil {
+			if j.err = p.sameTarget(); j.err != nil {
+				return
+			}
+			j.res, j.err = importer(ctx, p.export, j.report)
+			return
+		}
+		j.res, j.err = scanner(ctx, *p.scan, j.report)
+		if j.err != nil {
+			return
+		}
+		if r, err := index.Open(j.res.Path); err == nil {
+			j.missing = r.Summary().Missing
+			_ = r.Close() // it was only read
+		}
 	}()
 	return j.next
 }
@@ -185,18 +263,18 @@ func (j *job) report(p index.Progress) {
 	j.latest <- p
 }
 
-// next waits for one event. Update asks again after each progressMsg, so the importedMsg
+// next waits for one event. Update asks again after each progressMsg, so the endedMsg
 // comes last and only once.
 func (j *job) next() tea.Msg {
 	select {
 	case p := <-j.latest:
 		return progressMsg{j, p}
 	case <-j.done:
-		return importedMsg{j}
+		return endedMsg{j}
 	}
 }
 
-// stop asks the import to stop, unless it is known to be past that point.
+// stop asks the job to stop, unless it is known to be past that point.
 func (j *job) stop() {
 	if !j.finalizing() {
 		j.stopping = true
@@ -206,29 +284,64 @@ func (j *job) stop() {
 
 func (j *job) finalizing() bool { return j.progress.Phase == index.Finalizing }
 
-// outcome says how a finished import ended.
+// title is the noun at the start of a sentence.
+func (j *job) title() string {
+	if j.scan != nil {
+		return "Scan"
+	}
+	return "Import"
+}
+
+// outcome says how a finished job ended.
 func (j *job) outcome() []string {
 	switch {
 	case j.err == nil:
 		lines := []string{
-			fmt.Sprintf("Import finished: %s in %s, %s allocated, in %s.", count(j.res.Files, "file"),
+			fmt.Sprintf("%s finished: %s in %s, %s allocated, in %s.", j.title(), count(j.res.Files, "file"),
 				count(j.res.Dirs, "folder"), size(j.res.Allocated), j.res.Elapsed.Round(time.Millisecond)),
 			"Index: " + clean(j.res.Path),
 		}
-		if j.res.Warnings > 0 {
-			lines = append(lines, unreadable(j.res.Warnings))
-		}
+		lines = append(lines, j.gaps()...)
 		if j.stopping {
-			lines = append(lines, "The request to stop came too late, so the import completed.")
+			lines = append(lines, "The request to stop came too late, so the "+j.noun()+" completed.")
 		}
 		return lines
 	case errors.Is(j.err, context.Canceled):
-		lines := []string{"Import stopped. The earlier scans are unchanged."}
-		// Import joins a second error if it couldn't remove the unfinished index.
+		lines := []string{j.title() + " stopped. The earlier scans are unchanged."}
+		// index.Build joins a second error if it couldn't remove the unfinished index.
 		if errs, ok := j.err.(interface{ Unwrap() []error }); ok && len(errs.Unwrap()) > 1 {
 			lines = append(lines, "The unfinished index was not fully removed: "+errText(j.err))
 		}
 		return lines
 	}
-	return []string{"Import failed: " + errText(j.err), "The earlier scans are unchanged."}
+	return []string{j.title() + " failed: " + errText(j.err), "The earlier scans are unchanged."}
+}
+
+// gaps says what a finished job left out.
+func (j *job) gaps() (lines []string) {
+	n := j.res.Warnings
+	if j.scan == nil {
+		if n > 0 {
+			lines = append(lines, "Missing: the contents of "+count(n, "folder")+" that gdu could not read.")
+		}
+		return lines
+	}
+	if n > 0 {
+		lines = append(lines, count(n, "folder")+" could not be read, so some or all of the contents are missing:")
+		for _, folder := range j.res.Unreadable {
+			lines = append(lines, "  "+clean(folder))
+		}
+		if more := n - int64(len(j.res.Unreadable)); more > 0 {
+			lines = append(lines, "  and "+humanize.Comma(more)+" more")
+		}
+	}
+	if j.missing == nil {
+		return append(lines, "The new index can't be read, so it is unknown which folders were skipped.")
+	}
+	for _, r := range slices.Sorted(maps.Keys(j.missing)) {
+		if r != index.Unreadable { // listed above
+			lines = append(lines, "Skipped: "+count(j.missing[r], "folder")+" "+missingText(r)+".")
+		}
+	}
+	return lines
 }

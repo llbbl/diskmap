@@ -206,6 +206,7 @@ func TestWriter_ErrorStopsEverySender(t *testing.T) {
 		"folder 99 was not sent before it": func(w *Writer) error { return w.AddFile(File{Dir: 99, Name: "f"}) },
 		"must be greater than its parent":  func(w *Writer) error { return w.AddDir(Dir{ID: 1, Parent: 1, Name: "d"}) },
 		"parent 8 was not sent before it":  func(w *Writer) error { return w.AddDir(Dir{ID: 9, Parent: 8, Name: "d"}) },
+		"skipped folder 7 was not sent":    func(w *Writer) error { return w.AddSkip(7, Unreadable) },
 	} {
 		t.Run(want, func(t *testing.T) {
 			dir := t.TempDir()
