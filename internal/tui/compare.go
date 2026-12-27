@@ -259,6 +259,9 @@ func (m *model) scrollIn(key string, skip *int, lines int) bool {
 	hidden := max(0, lines-2*m.half()-1)
 	*skip = min(*skip, hidden)
 	switch {
+	case key == "home" || key == "g" || key == "pgup":
+		*skip = 0 // the cursor may be on the first block already
+		return false
 	case (key == "down" || key == "j") && *skip < hidden:
 		*skip++
 	case (key == "up" || key == "k") && *skip > 0:

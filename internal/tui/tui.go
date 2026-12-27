@@ -128,7 +128,7 @@ type model struct {
 	open     *tree          // the selected scan, which only the user replaces
 	report   *reports       // on the open scan, nil until the user wants to see it
 	preview  *preview       // nil unless Reports shows one
-	saving   *preview       // whose plan is being saved, also after its page was left
+	saving   *preview       // whose plan is being saved, until the page has shown how that ended
 	closing  sync.WaitGroup // reports, comparisons and previews
 
 	checking  bool

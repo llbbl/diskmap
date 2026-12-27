@@ -544,6 +544,23 @@ func TestRun_SaysHowTheSaveEnded(t *testing.T) {
 			}
 			save()
 		}, "Problem: the plan was not saved"},
+		"saved behind the help": {func(a *app, save tea.Cmd) { a.press("?"); a.settle(save) }, moves.Saved},
+		"saved behind a question": {func(a *app, save tea.Cmd) {
+			a.asking = true
+			a.settle(save)
+			a.asking = false
+		}, moves.Saved},
+		"saved, another page": {func(a *app, save tea.Cmd) {
+			msg := save()
+			a.press("2")
+			a.send(msg)
+			a.shows(moves.Saved)
+		}, moves.Saved},
+		"stopped after a failure": {func(a *app, _ tea.Cmd) {
+			a.preview.ended = &savedMsg{err: errors.New("earlier")}
+			a.preview.saving = false
+			a.send(key("s"))
+		}, "Stopped: the plan was not saved"},
 		"already on the screen": {func(a *app, save tea.Cmd) { a.settle(save) }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -586,6 +603,23 @@ func TestPreview_DoesNotSaveForAReplacedIndex(t *testing.T) {
 	a.shows("the plan was not saved: ", "deleted or replaced", "Press r")
 	if got := plans(t, dataDir); len(got) != 0 {
 		t.Errorf("files %q", got)
+	}
+}
+
+func TestPreview_TopOfATallBlock(t *testing.T) {
+	a, _, _ := setupPlan(t, "Documents/old")
+	a.press("p")
+	a.preview.plan.RulesChanged = true
+	a.send(tea.WindowSizeMsg{Width: 40, Height: 10})
+	for _, key := range []string{"g", "home", "pgup"} {
+		a.press("g", "down", "down")
+		if a.preview.at != 0 || a.preview.skip == 0 {
+			t.Fatalf("block %d, skip %d", a.preview.at, a.preview.skip)
+		}
+		a.press(key)
+		if a.preview.at != 0 || a.preview.skip != 0 {
+			t.Errorf("%s: block %d, skip %d", key, a.preview.at, a.preview.skip)
+		}
 	}
 }
 

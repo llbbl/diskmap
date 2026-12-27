@@ -126,6 +126,9 @@ func (m *model) savePlan() tea.Cmd {
 	if v.saving || v.saved != "" {
 		return nil
 	}
+	v.running.Lock() // free, because an earlier save ended before its reply came
+	v.ended = nil
+	v.running.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancel, v.saving, v.saveErr, m.saving = cancel, true, nil, v
 	// Save updates the destinations while the page still shows them, so it gets its own.
@@ -148,14 +151,15 @@ func (m *model) savePlan() tea.Cmd {
 }
 
 func (m *model) savedPlan(msg savedMsg) {
-	if m.saving == msg.preview {
+	v := m.preview
+	seen := msg.preview == v && m.page == reportsPage && !m.help && !m.asking && !m.leaving
+	if m.saving == msg.preview && (seen || errors.Is(msg.err, context.Canceled)) {
 		m.saving = nil
 	}
-	v := m.preview
+	if !seen && msg.path != "" {
+		m.notice = moves.Saved + clean(msg.path)
+	}
 	if msg.preview != v {
-		if msg.path != "" {
-			m.notice = moves.Saved + clean(msg.path)
-		}
 		return
 	}
 	v.saving, v.saved, v.saveErr = false, msg.path, msg.err
