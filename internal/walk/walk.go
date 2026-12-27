@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
 )
 
@@ -290,6 +292,11 @@ func (k *walker) lost(d folder, err error, partly bool) {
 		k.send(k.w.AddSkip(d.num, index.Vanished))
 		return
 	}
+	if protected(d.root, d.path, err) {
+		k.send(k.w.AddSkip(d.num, index.Protected))
+		k.c.Protected.Add(1)
+		return
+	}
 	k.send(k.w.AddSkip(d.num, index.Unreadable))
 	k.c.Warnings.Add(1)
 	k.mu.Lock()
@@ -297,4 +304,25 @@ func (k *walker) lost(d folder, err error, partly bool) {
 	if len(k.unreadable) < maxUnreadable {
 		k.unreadable = append(k.unreadable, fmt.Sprintf("%q: %v", d.path, err))
 	}
+}
+
+// systemFolders belong to macOS. Some folders in them can't be read even with Full Disk Access.
+var systemFolders = []string{"/private", "/System", "/Library", "/Volumes/.timemachine", "/.DocumentRevisions-V100",
+	"/.Spotlight-V100", "/.TemporaryItems", "/.Trashes", "/.fseventsd"}
+
+// protected reports whether err is no surprise, because path is in a system folder that keeps users
+// out. It is a surprise if the user asked to scan that system folder.
+func protected(root, path string, err error) bool {
+	if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
+		return false
+	}
+	short := func(path string) string {
+		if rest, ok := strings.CutPrefix(path+"/", index.DataVolume+"/"); ok {
+			return filepath.Clean("/" + rest)
+		}
+		return path
+	}
+	return slices.ContainsFunc(systemFolders, func(dir string) bool {
+		return config.Within(dir, short(path)) && !config.Within(dir, short(root))
+	})
 }

@@ -73,6 +73,8 @@ and times are read. No file is opened, so nothing in cloud storage gets download
 - `scan.exclude` always applies. Symlinks are recorded but not followed. Other drives are left out unless
   `one_filesystem = false`.
 - The index records which folders could not be read or were left out, so missing contents don't look deleted.
+- macOS keeps some of its own folders closed, even with Full Disk Access. They are only counted, not listed as a problem,
+  unless you scan such a system folder itself.
 - Ctrl-C stops safely and keeps earlier indexes. macOS can ask for access to a folder during a scan. The scan, and
   stopping it, waits for your answer. Full Disk Access avoids that; `diskmap doctor` checks it.
 - An index from this version can't be opened by an earlier diskmap. Older indexes still open here.
@@ -200,7 +202,7 @@ Largest increases: 1 folder
   version don't, so a folder is only compared with one of those if its files have the same names in both.
 - If a file with several hard links changed while it was scanned, its folder is unknown too, because the index has more than
   one size for it.
-- What both scans left out for the same reason, such as an excluded folder, isn't listed.
+- What both scans left out for the same reason, such as an excluded folder or one protected by macOS, isn't listed.
 - The overall change comes from the totals of the scanned folders. A file with several hard links is in the size of each
   row that has one, so rows can add up to more, and so can the totals of what was added or removed. diskmap warns if all
   rows together don't add up to the overall change.

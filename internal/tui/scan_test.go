@@ -324,9 +324,9 @@ func TestHome_Coverage(t *testing.T) {
 		"complete scan": {index.Summary{Source: "walk", Scope: &index.Scope{OneFilesystem: true}, Missing: map[index.Reason]int64{}},
 			[]string{"Filesystems  stays on the filesystem of each root", "Excluded     nothing", "Missing      nothing, every folder was read"}},
 		"partial scan": {index.Summary{Source: "walk", Scope: &index.Scope{Exclude: []string{"/a", "/b"}},
-			Missing: map[index.Reason]int64{index.Vanished: 1, index.Virtual: 3, "later": 1}},
+			Missing: map[index.Reason]int64{index.Protected: 2, index.Vanished: 1, index.Virtual: 3, "later": 1}},
 			[]string{"Filesystems  also enters other filesystems mounted below a root", "Excluded     /a", "             /b",
-				"Missing      contents of 1 folder later", "             contents of 1 folder disappeared during the scan",
+				"Missing      contents of 1 folder later", "             contents of 2 folders protected by macOS", "             contents of 1 folder disappeared during the scan",
 				"             contents of 3 folders on a virtual filesystem"}},
 	} {
 		if got := coverage(tc.s); !slices.Equal(got, tc.want) {

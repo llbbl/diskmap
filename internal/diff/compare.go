@@ -206,16 +206,19 @@ func (k *comparer) both(path string, a, b int64) {
 	}
 	o, n := &k.old.nodes[a], &k.new.nodes[b]
 	row := &Row{Path: path, State: Unknown, Old: o.total, New: n.total, OldMissing: o.reason, NewMissing: n.reason}
+	same := bothLeftOut(o.reason, n.reason)
 	// Nothing below it can be compared, so one row says it all.
 	if o.reason != "" && len(o.children) == 0 || n.reason != "" && len(n.children) == 0 {
-		// Both scans left it out on purpose, which says nothing about a change.
-		if o.reason == n.reason && o.reason != index.Unreadable && o.reason != index.Vanished && row.Old == 0 && row.New == 0 {
+		if same && row.Old == row.New {
 			return
 		}
 		k.rows = append(k.rows, row)
 		return
 	}
 	row.FilesOnly, row.Old, row.New = true, o.own, n.own
+	if same && row.Old == row.New {
+		row.OldMissing, row.NewMissing = "", ""
+	}
 	if o.reason == "" && n.reason == "" && o.own != n.own {
 		row.OldMissing, row.NewMissing = k.lackFiles(path, a, b)
 	}
@@ -256,6 +259,18 @@ func (k *comparer) both(path string, a, b int64) {
 		}
 		left, right = left[i:], right[j:]
 	}
+}
+
+// bothLeftOut reports whether two scans lack the contents of a folder for a lasting reason, which
+// says nothing about a change. Earlier versions called protected folders unreadable.
+func bothLeftOut(before, after index.Reason) bool {
+	switch before {
+	case "", index.Vanished:
+		return false
+	case index.Unreadable:
+		return after == index.Protected
+	}
+	return after == before || before == index.Protected && after == index.Unreadable
 }
 
 // named counts the folders at the start of ids that have this name.

@@ -296,6 +296,11 @@ func TestOpen_OnlyLooksAreCompared(t *testing.T) {
 			after:  []item{skipped("/r/a", index.Excluded), skipped("/r/m", index.OtherFilesystem), skipped("/r/b", index.Placeholder)},
 			want:   []string{"unknown /r/b 0>0 [excluded|placeholder]"},
 		},
+		"protected in both, or unreadable in an earlier version": {
+			before: []item{skipped("/r/a", index.Protected), skipped("/r/b", index.Unreadable), file("/r/c/x", 1), skipped("/r/c", index.Unreadable), file("/r/d/x", 1), skipped("/r/e", index.Unreadable)},
+			after:  []item{skipped("/r/a", index.Protected), skipped("/r/b", index.Protected), file("/r/c/x", 1), skipped("/r/c", index.Protected), skipped("/r/d", index.Protected), skipped("/r/e", index.Unreadable)},
+			want:   []string{"unknown /r/d 1>0 [|protected]", "unknown /r/e 0>0 [unreadable|unreadable]"},
+		},
 		"another file in an index that doesn't say what it lacks": {
 			old:    scan{source: "gdu", unknown: true},
 			before: []item{file("/r/d/a", 1), file("/r/e/a", 1)}, after: []item{file("/r/d/b", 100), file("/r/e/a", 7)},

@@ -6,6 +6,7 @@ type Reason string
 
 const (
 	Unreadable      Reason = "unreadable"       // an error hid some or all of the contents
+	Protected       Reason = "protected"        // the same, in a system folder that keeps users out
 	Vanished        Reason = "vanished"         // it was gone when its turn came
 	Excluded        Reason = "excluded"         // the user asked to leave it out
 	ExcludedFiles   Reason = "excluded-files"   // only files directly in it, which Scope.Exclude names
