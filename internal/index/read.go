@@ -96,19 +96,25 @@ type Reader struct {
 // OpenFile is like Open, but returns ErrReplaced unless file is at path. Any will do if it is nil.
 func OpenFile(path string, file fs.FileInfo) (*Reader, error) {
 	r, err := Open(path)
-	switch {
-	case file == nil:
-		return r, err
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, ErrReplaced
-	case err != nil:
-		return nil, err
-	}
-	// SQLite opens the path after r.file was read, so look at it again.
-	if !os.SameFile(file, r.file) || r.Replaced() {
+	// This comes after opening, because SQLite opens the path itself. An error can be about what
+	// replaced the file, such as a link.
+	if replaced := CheckFile(path, file); replaced != nil && err != nil {
+		return nil, replaced
+	} else if err == nil && (replaced != nil || file != nil && !os.SameFile(file, r.file)) {
 		return nil, errors.Join(ErrReplaced, r.Close())
 	}
-	return r, nil
+	return r, err
+}
+
+// CheckFile returns ErrReplaced unless file is at path, or is nil. It doesn't follow a link.
+func CheckFile(path string, file fs.FileInfo) error {
+	if file == nil {
+		return nil
+	}
+	if st, err := os.Lstat(path); err != nil || !os.SameFile(st, file) {
+		return ErrReplaced
+	}
+	return nil
 }
 
 // Open opens the index at path, which must be the index itself: a link such as current.db

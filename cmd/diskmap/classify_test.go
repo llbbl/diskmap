@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -175,33 +176,83 @@ func TestClassify_StoppedSaysSoWhateverTheError(t *testing.T) {
 	}
 }
 
-func TestClassifyNew_LeavesAnotherIndexAtItsPathAlone(t *testing.T) {
+func TestClassifyNew_LeavesWhatReplacedTheIndexAlone(t *testing.T) {
+	for name, replace := range map[string]func(path, other string) error{
+		"another index": func(path, other string) error { return os.Rename(other, path) },
+		"a link to an older index": func(path, other string) error {
+			return errors.Join(os.Remove(path), os.Symlink(other, path))
+		},
+		"a link to nothing": func(path, other string) error {
+			return errors.Join(os.Remove(path), os.Symlink(other+".gone", path))
+		},
+		"nothing": func(path, _ string) error { return os.Remove(path) },
+	} {
+		for _, stopped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stopped %v", name, stopped), func(t *testing.T) {
+				data := t.TempDir()
+				setup(t, data, "")
+				other := indexed(t, data, scanEnd, nil)
+				if err := classifyIndex(t.Context(), nil, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := config.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Rules.StaleDays = 1000
+				w, err := index.Create(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := w.AddDir(index.Dir{ID: 1, Name: "/r"}); err != nil {
+					t.Fatal(err)
+				}
+				res, err := w.Finish(index.Scan{Source: "walk", Roots: []string{"/r"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := replace(res.Path, other); err != nil {
+					t.Fatal(err)
+				}
+				sums := func() map[string]string {
+					files := map[string]string{}
+					for _, path := range []string{other, res.Path} {
+						data, err := os.ReadFile(path)
+						files[path] = fmt.Sprint(string(data), err)
+					}
+					return files
+				}
+				before := sums()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if stopped {
+					cancel()
+				}
+				err = classifyNew(ctx, "scan", cfg, res, io.Discard)
+				if !errors.Is(err, index.ErrReplaced) || strings.Contains(err.Error(), "diskmap classify") {
+					t.Errorf("err = %v", err)
+				}
+				if !maps.Equal(sums(), before) {
+					t.Error("another index changed")
+				}
+			})
+		}
+	}
+}
+
+// A link that the user names is followed.
+func TestClassify_FollowsALink(t *testing.T) {
 	data := t.TempDir()
 	setup(t, data, "")
-	cfg, err := config.Load()
-	if err != nil {
+	path := indexed(t, data, scanEnd, nil)
+	link := filepath.Join(t.TempDir(), "link.db")
+	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	w, err := index.Create(data)
-	if err != nil {
+	if err := classifyIndex(t.Context(), []string{link}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.AddDir(index.Dir{ID: 1, Name: "/r"}); err != nil {
-		t.Fatal(err)
-	}
-	res, err := w.Finish(index.Scan{Source: "walk", Roots: []string{"/r"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(indexed(t, t.TempDir(), scanEnd, nil), res.Path); err != nil {
-		t.Fatal(err)
-	}
-	before := contents(t, data)
-	err = classifyNew(t.Context(), "scan", cfg, res, io.Discard)
-	if !errors.Is(err, index.ErrReplaced) || strings.Contains(err.Error(), "run: ") {
-		t.Errorf("err = %v", err)
-	}
-	if !maps.Equal(contents(t, data), before) {
-		t.Error("the other index changed")
+	if _, err := classification(t, data); err != nil {
+		t.Error(err)
 	}
 }

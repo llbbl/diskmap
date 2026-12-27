@@ -246,15 +246,20 @@ func classifyNew(ctx context.Context, noun string, cfg *config.Config, res index
 	if ctx.Err() != nil {
 		_, _ = fmt.Fprintln(out, "The request to stop came too late, so the "+noun+" completed.")
 	}
-	if err := runClassify(ctx, cfg, res.Path, res.File, out); errors.Is(err, index.ErrReplaced) {
-		return fmt.Errorf("the %s finished, but was not classified: %w", noun, err)
-	} else if err != nil {
-		if ctx.Err() != nil {
-			err = fmt.Errorf("stopped: %w", err)
-		}
-		return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: %s", err, classify.Command(res.Path))
+	err := runClassify(ctx, cfg, res.Path, res.File, out)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if replaced := index.CheckFile(res.Path, res.File); replaced != nil {
+		err = replaced // whatever failed, trying again would change another index
+	}
+	if errors.Is(err, index.ErrReplaced) {
+		return fmt.Errorf("the %s finished, but was not classified: %w", noun, err)
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("stopped: %w", err)
+	}
+	return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: %s", err, classify.Command(res.Path))
 }
 
 // runClassify classifies the index at path, but only if it is file, unless that is nil.

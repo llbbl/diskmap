@@ -613,7 +613,7 @@ func TestReports_EveryLineCanBeReached(t *testing.T) {
 }
 
 // overwrite puts a copy of another index at path, as a file of its own.
-func overwrite(t *testing.T, path, other string) []byte {
+func overwrite(t *testing.T, path, other string) {
 	t.Helper()
 	data, err := os.ReadFile(other)
 	if err != nil {
@@ -626,36 +626,73 @@ func overwrite(t *testing.T, path, other string) []byte {
 	if err := os.Rename(copied, path); err != nil {
 		t.Fatal(err)
 	}
-	return data
 }
 
-func TestJob_LeavesAnotherIndexAtItsPathAlone(t *testing.T) {
-	a, dataDir := setup(t)
-	other := add(t, dataDir, sample()).Path
-	classified(t, other)
-	body := fmt.Sprintf("data_dir = %q\n[rules]\nstale_days = 1000\n", dataDir)
-	if err := os.WriteFile(os.Getenv("DISKMAP_CONFIG"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var path string
-	var data []byte
-	a.classifier = func(ctx context.Context, req classify.Request, progress func(classify.Progress)) (classify.Result, error) {
-		path = req.Path
-		data = overwrite(t, path, other)
-		return classify.Run(ctx, req, progress)
-	}
-	a.plan(homeExport(gduFile("x", 1, 1)))
-	a.settle(a.send(key("y")))
-	if got, err := os.ReadFile(path); err != nil || !slices.Equal(got, data) {
-		t.Errorf("the other index changed, err = %v", err)
-	}
-	a.shows("Import finished: 1 file", "Not classified: the index was deleted or replaced", "4 lists the scans")
-	a.hides("diskmap classify")
-	a.hides("o open it")
-	opening := a.opening
-	a.press("o")
-	if a.opening != opening {
-		t.Error("o opened the other index as the new one")
+// replaceBy puts something else at the path of an index.
+var replaceBy = map[string]func(t *testing.T, path, other string){
+	"another index": func(t *testing.T, path, other string) { overwrite(t, path, other) },
+	"a link to an older index": func(t *testing.T, path, other string) {
+		link := filepath.Join(t.TempDir(), "link")
+		if err := errors.Join(os.Symlink(other, link), os.Rename(link, path)); err != nil {
+			t.Fatal(err)
+		}
+	},
+	"a link to nothing": func(t *testing.T, path, other string) {
+		if err := errors.Join(os.Remove(path), os.Symlink(other+".gone", path)); err != nil {
+			t.Fatal(err)
+		}
+	},
+	"nothing": func(t *testing.T, path, _ string) {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	},
+}
+
+func TestJob_LeavesWhatReplacedItsIndexAlone(t *testing.T) {
+	for name, replace := range replaceBy {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, other failure %v", name, fails), func(t *testing.T) {
+				a, dataDir := setup(t)
+				other := add(t, dataDir, sample()).Path
+				classified(t, other)
+				before, err := os.ReadFile(other)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := fmt.Sprintf("data_dir = %q\n[rules]\nstale_days = 1000\n", dataDir)
+				if err := os.WriteFile(os.Getenv("DISKMAP_CONFIG"), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var path string
+				a.classifier = func(ctx context.Context, req classify.Request, progress func(classify.Progress)) (classify.Result, error) {
+					path = req.Path
+					replace(t, path, other)
+					if fails {
+						return classify.Result{}, errors.New("no space left")
+					}
+					return classify.Run(ctx, req, progress)
+				}
+				a.plan(homeExport(gduFile("x", 1, 1)))
+				a.settle(a.send(key("y")))
+				if after, err := os.ReadFile(other); err != nil || !slices.Equal(after, before) {
+					t.Errorf("the older index changed, err = %v", err)
+				}
+				if name == "another index" {
+					if after, err := os.ReadFile(path); err != nil || !slices.Equal(after, before) {
+						t.Errorf("the other index changed, err = %v", err)
+					}
+				}
+				a.shows("Import finished: 1 file", "Not classified: the index was deleted or replaced", "4 lists the scans")
+				a.hides("diskmap classify")
+				a.hides("o open it")
+				opening := a.opening
+				a.press("o")
+				if a.opening != opening {
+					t.Error("o opened what replaced the new index")
+				}
+			})
+		}
 	}
 }
 

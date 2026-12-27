@@ -243,7 +243,12 @@ func (m *model) start(p plan) tea.Cmd {
 			return
 		}
 		j.late = ctx.Err() != nil
-		if j.pending = j.classify(ctx, classifier); j.pending != nil && ctx.Err() != nil {
+		if j.pending = j.classify(ctx, classifier); j.pending == nil {
+			return
+		}
+		if replaced := index.CheckFile(j.res.Path, j.res.File); replaced != nil {
+			j.pending = replaced // whatever failed, trying again would change another index
+		} else if ctx.Err() != nil {
 			j.pending = fmt.Errorf("stopped: %w", j.pending)
 		}
 	}()
