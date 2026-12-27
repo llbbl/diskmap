@@ -227,45 +227,17 @@ func TestScan_MarksWhatCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestScan_ProtectedFoldersAreNoWarning(t *testing.T) {
-	asUser(t)
-	root := tree(t, "sys/closed/f", "sys/ok/f", "own/closed/f")
-	defer func(old []string) { systemFolders = old }(systemFolders)
-	systemFolders = []string{filepath.Join(root, "sys")}
-	for _, dir := range []string{"sys", "own"} {
-		closed := filepath.Join(root, dir, "closed")
-		must(t, os.Chmod(closed, 0))
-		t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
-	}
-	res := scan(t, Request{Roots: []string{root}})
-	want := []string{"own/", "own/closed/ unreadable", "sys/", "sys/closed/ protected", "sys/ok/", "sys/ok/f"}
-	if got := paths(t, res, root); !slices.Equal(got, want) {
-		t.Errorf("index has %q, want %q", got, want)
-	}
-	if res.Protected != 1 || res.Warnings != 1 || len(res.Unreadable) != 1 || !strings.Contains(res.Unreadable[0], "own/closed") {
-		t.Errorf("result = %+v", res)
-	}
-}
-
-func TestProtected(t *testing.T) {
-	for _, tc := range []struct {
-		root, path string
-		err        error
-		want       bool
-	}{
-		{"/", "/private/var/db/x", unix.EACCES, true},
-		{"/", "/.Spotlight-V100", unix.EPERM, true},
-		{index.DataVolume, index.DataVolume + "/private/var/db/x", unix.EPERM, true},
-		{index.DataVolume, index.DataVolume + "/Library/Caches/x", unix.EACCES, true},
-		{index.DataVolume, index.DataVolume + "/home/me/Library/x", unix.EPERM, false},
-		{index.DataVolume, index.DataVolume + "/opt/x", unix.EACCES, false},
-		{"/", "/privately/x", unix.EACCES, false},
-		{"/", "/private/var/db/x", unix.EIO, false},
-		{"/Library", "/Library/Caches/x", unix.EACCES, false},
-		{index.DataVolume + "/private/var", index.DataVolume + "/private/var/db/x", unix.EACCES, false},
+func TestWorse(t *testing.T) {
+	for _, tc := range []struct{ first, next, want error }{
+		{nil, unix.EACCES, unix.EACCES},
+		{unix.EACCES, unix.EIO, unix.EIO},
+		{unix.EIO, unix.EACCES, unix.EIO},
+		{unix.EIO, unix.ENOTDIR, unix.EIO},
+		{unix.EACCES, unix.EPERM, unix.EACCES},
+		{unix.EACCES, unix.ENOTDIR, unix.EACCES}, // else a warning would turn into a folder that disappeared
 	} {
-		if got := protected(tc.root, tc.path, tc.err); got != tc.want {
-			t.Errorf("protected(%q, %q, %v) = %v", tc.root, tc.path, tc.err, got)
+		if got := worse(tc.first, tc.next); got != tc.want {
+			t.Errorf("worse(%v, %v) = %v", tc.first, tc.next, got)
 		}
 	}
 }

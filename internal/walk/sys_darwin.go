@@ -3,6 +3,7 @@ package walk
 import (
 	"bytes"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -79,3 +80,24 @@ func virtual(path string, _ bool) bool {
 
 // placeholder reports whether listing a folder would first download it from a cloud service.
 func placeholder(st *unix.Stat_t) bool { return st.Flags&unix.SF_DATALESS != 0 }
+
+// systemFolders belong to macOS. Some folders in them can't be read even with Full Disk Access.
+var systemFolders = []string{"/private", "/System", "/Library", "/Volumes/.timemachine", "/.DocumentRevisions-V100",
+	"/.Spotlight-V100", "/.TemporaryItems", "/.Trashes", "/.fseventsd"}
+
+// protected reports whether err is no surprise, because path is in a system folder that keeps users
+// out. It is a surprise if the user asked to scan that system folder.
+func protected(root, path string, err error) bool {
+	if !denied(err) {
+		return false
+	}
+	short := func(path string) string {
+		if rest, ok := strings.CutPrefix(path+"/", dataVolume+"/"); ok {
+			return filepath.Clean("/" + rest)
+		}
+		return path
+	}
+	return slices.ContainsFunc(systemFolders, func(dir string) bool {
+		return config.Within(dir, short(path)) && !config.Within(dir, short(root))
+	})
+}

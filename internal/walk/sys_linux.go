@@ -32,3 +32,5 @@ func virtual(path string, root bool) bool {
 }
 
 func placeholder(*unix.Stat_t) bool { return false }
+
+func protected(_, _ string, _ error) bool { return false }
