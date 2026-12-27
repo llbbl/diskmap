@@ -331,14 +331,11 @@ func (w *Writer) publish() error {
 	if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(w.path))
+	unlock, err := lockDir(filepath.Dir(w.path))
 	if err != nil {
 		return err
 	}
-	defer func() { _ = dir.Close() }() // also releases the lock
-	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
-		return fmt.Errorf("lock data_dir: %w", err)
-	}
+	defer unlock()
 	// The link is relative, so it still works if the drive mounts somewhere else.
 	link := w.path + ".link"
 	if err := os.Symlink(filepath.Base(w.path), link); err != nil {

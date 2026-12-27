@@ -22,6 +22,7 @@ type Config struct {
 		// OneFilesystem is true unless the config says otherwise.
 		OneFilesystem bool `toml:"one_filesystem"`
 	} `toml:"scan"`
+	Rules        Rules                  `toml:"rules"`
 	Destinations map[string]Destination `toml:"destinations"`
 }
 
@@ -57,8 +58,12 @@ func Load() (*Config, error) {
 	}
 	cfg := &Config{Path: path}
 	cfg.Scan.OneFilesystem = true
+	cfg.Rules = defaultRules()
 	if _, err := toml.DecodeFile(path, cfg); err != nil {
 		return nil, fmt.Errorf("load config %s: %w", path, err)
+	}
+	if err := cfg.Rules.check(); err != nil {
+		return nil, fmt.Errorf("config %s, rules: %w", path, err)
 	}
 	if cfg.DataDir, err = expand(cfg.DataDir); err != nil {
 		return nil, fmt.Errorf("config data_dir: %w", err)

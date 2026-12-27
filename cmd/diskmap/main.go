@@ -9,11 +9,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/term"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
@@ -24,6 +27,7 @@ import (
 )
 
 const (
+	usageClassify    = "diskmap classify [index]"
 	usageDoctor      = "diskmap doctor"
 	usageImport      = "diskmap import <gdu.json>"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
@@ -33,18 +37,25 @@ const (
 
 func main() {
 	commands := map[string]func([]string) error{
-		"doctor":       checkSetup,
-		"import":       func(args []string) error { return importGDU(args, os.Stdout) },
+		"classify": func(args []string) error {
+			return stoppable(func(ctx context.Context) error { return classifyIndex(ctx, args, os.Stdout) })
+		},
+		"doctor": checkSetup,
+		"import": func(args []string) error {
+			return stoppable(func(ctx context.Context) error { return importGDU(ctx, args, os.Stdout) })
+		},
 		"rust-targets": rustTargets,
-		"scan":         scan,
-		"tui":          openViewer,
+		"scan": func(args []string) error {
+			return stoppable(func(ctx context.Context) error { return scanFolders(ctx, args, os.Stdout) })
+		},
+		"tui": openViewer,
 	}
 	var run func([]string) error
 	if len(os.Args) > 1 {
 		run = commands[os.Args[1]]
 	}
 	if run == nil {
-		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n", usageDoctor, usageImport, usageRustTargets, usageScan, usageTUI)
+		fmt.Fprintf(os.Stderr, "usage: %s\n       %s\n       %s\n       %s\n       %s\n       %s\n", usageClassify, usageDoctor, usageImport, usageRustTargets, usageScan, usageTUI)
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {
@@ -80,7 +91,7 @@ func checkSetup(args []string) error {
 	return nil
 }
 
-func importGDU(args []string, out io.Writer) error {
+func importGDU(ctx context.Context, args []string, out io.Writer) error {
 	flags := newFlags("import", usageImport)
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -92,15 +103,27 @@ func importGDU(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res, err := gduimport.Import(context.Background(), gduimport.Request{Path: flags.Arg(0), DataDir: cfg.DataDir}, nil)
+	res, err := gduimport.Import(ctx, gduimport.Request{Path: flags.Arg(0), DataDir: cfg.DataDir}, nil)
 	if err != nil {
-		return err
+		return buildError("import", err)
 	}
 	printBuilt(out, res)
 	if res.Warnings > 0 {
 		_, _ = fmt.Fprintf(out, "gdu could not read %d folders, so their contents are missing.\n", res.Warnings)
 	}
-	return nil
+	return classifyNew(ctx, "import", cfg, res.Path, out)
+}
+
+// buildError explains why a scan or import made no index.
+func buildError(noun string, err error) error {
+	if !errors.Is(err, context.Canceled) {
+		return err
+	}
+	// Build joins a second error if it couldn't remove the unfinished index.
+	if errs, ok := err.(interface{ Unwrap() []error }); ok && len(errs.Unwrap()) > 1 {
+		return fmt.Errorf("%s stopped, but the unfinished index was not fully removed: %w", noun, err)
+	}
+	return errors.New(noun + " stopped. The unfinished index was removed and earlier ones are unchanged")
 }
 
 func printBuilt(out io.Writer, res index.Built) {
@@ -108,12 +131,12 @@ func printBuilt(out io.Writer, res index.Built) {
 		res.Files, res.Dirs, float64(res.Allocated)/(1<<30), res.Elapsed.Round(time.Millisecond), res.Path)
 }
 
-// scan stops safely on the first Ctrl-C. After that the default handling is back, so a second
-// one ends the program at once.
-func scan(args []string) error {
+// stoppable cancels run on the first Ctrl-C. After that the default handling is back, so a
+// second one ends the program at once.
+func stoppable(run func(context.Context) error) error {
 	signals := []os.Signal{syscall.SIGTERM}
 	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGHUP} {
-		if !signal.Ignored(s) { // nohup ignores SIGHUP so that the scan outlives the terminal
+		if !signal.Ignored(s) { // nohup ignores SIGHUP so that the program outlives the terminal
 			signals = append(signals, s)
 		}
 	}
@@ -124,7 +147,7 @@ func scan(args []string) error {
 		stop()
 		fmt.Fprintln(os.Stderr, "Stopping safely. Press Ctrl-C again to quit at once, which can leave an unfinished index behind.")
 	})()
-	return scanFolders(ctx, args, os.Stdout)
+	return run(ctx)
 }
 
 func scanFolders(ctx context.Context, args []string, out io.Writer) error {
@@ -145,15 +168,8 @@ func scanFolders(ctx context.Context, args []string, out io.Writer) error {
 	}
 	res, err := walk.Scan(ctx, walk.Request{Roots: roots, Exclude: cfg.Scan.Exclude,
 		OneFilesystem: cfg.Scan.OneFilesystem, DataDir: cfg.DataDir}, nil)
-	if errors.Is(err, context.Canceled) {
-		// Build joins a second error if it couldn't remove the unfinished index.
-		if errs, ok := err.(interface{ Unwrap() []error }); ok && len(errs.Unwrap()) > 1 {
-			return fmt.Errorf("scan stopped, but the unfinished index was not fully removed: %w", err)
-		}
-		return errors.New("scan stopped. The unfinished index was removed and earlier ones are unchanged")
-	}
 	if err != nil {
-		return err
+		return buildError("scan", err)
 	}
 	printBuilt(out, res)
 	if res.Warnings > 0 {
@@ -165,9 +181,82 @@ func scanFolders(ctx context.Context, args []string, out io.Writer) error {
 			_, _ = fmt.Fprintf(out, "  and %d more\n", more)
 		}
 	}
-	if ctx.Err() != nil {
-		_, _ = fmt.Fprintln(out, "The request to stop came too late, so the scan completed.")
+	return classifyNew(ctx, "scan", cfg, res.Path, out)
+}
+
+func classifyIndex(ctx context.Context, args []string, out io.Writer) error {
+	flags := newFlags("classify", usageClassify)
+	if err := flags.Parse(args); err != nil {
+		return err
 	}
+	if flags.NArg() > 1 {
+		return errors.New("usage: " + usageClassify)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	// Links are resolved only here, so a scan that ends meanwhile doesn't change which index it is.
+	var path string
+	if flags.NArg() == 1 {
+		path, err = filepath.EvalSymlinks(flags.Arg(0))
+	} else {
+		path, err = currentIndex(cfg.DataDir)
+	}
+	if err != nil {
+		return err
+	}
+	if err := runClassify(ctx, cfg, path, out); err != nil && ctx.Err() != nil {
+		// SQLite can report a stopped transaction as one that was already rolled back.
+		return fmt.Errorf("classification stopped, and the index is unchanged: %w", err)
+	} else if err != nil {
+		return fmt.Errorf("not classified, and nothing was changed: %w", err)
+	}
+	_, _ = fmt.Fprintln(out, path)
+	return nil
+}
+
+func currentIndex(dataDir string) (string, error) {
+	snapshots, err := index.Snapshots(dataDir)
+	if err != nil {
+		return "", err
+	}
+	for _, s := range snapshots {
+		if s.Current {
+			return s.Path, nil
+		}
+	}
+	return "", errors.New("there is no current index. Make one with \"" + usageScan + "\"")
+}
+
+// classifyNew classifies an index that was just published, which stays usable if this fails.
+func classifyNew(ctx context.Context, noun string, cfg *config.Config, path string, out io.Writer) error {
+	if ctx.Err() != nil {
+		_, _ = fmt.Fprintln(out, "The request to stop came too late, so the "+noun+" completed.")
+	}
+	if err := runClassify(ctx, cfg, path, out); err != nil {
+		if ctx.Err() != nil {
+			err = fmt.Errorf("stopped: %w", err)
+		}
+		return fmt.Errorf("the new index is available, but its classification is pending: %w\nTo try again, run: diskmap classify '%s'",
+			err, strings.ReplaceAll(path, "'", `'\''`))
+	}
+	return nil
+}
+
+func runClassify(ctx context.Context, cfg *config.Config, path string, out io.Writer) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	res, err := classify.Run(ctx, classify.Request{Path: path, Home: home, Rules: cfg.Rules, Now: time.Now()}, nil)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "Classified in %s: %d projects (%d idle for more than %d days, %d with unknown activity), "+
+		"%d build folders (%d without a known project), %d tool caches, %d user data folders, %d to review by hand\n",
+		res.Elapsed.Round(time.Millisecond), res.Projects, res.Stale, res.Rules.StaleDays, res.Unknown,
+		res.Tags[index.BuildOutput], res.Unowned, res.Tags[index.ToolCache], res.Tags[index.UserData], res.Tags[index.ManualReview])
 	return nil
 }
 

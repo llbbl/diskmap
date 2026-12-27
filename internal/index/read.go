@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // Open returns one of these, or an error that matches fs.ErrNotExist if the file is gone.
@@ -68,11 +71,14 @@ type Summary struct {
 	Missing map[Reason]int64
 }
 
-// Reader reads one finished index and never changes it. It is safe for concurrent use.
+// Reader reads one finished index. It is safe for concurrent use.
 type Reader struct {
-	db      *sql.DB
-	summary Summary
-	reason  string // SQL for a folder's Entry.Missing
+	db             *sql.DB
+	summary        Summary
+	reason         string // SQL for a folder's Entry.Missing
+	path           string
+	file           fs.FileInfo     // identifies the file that was at path
+	classification *Classification // nil if there is none
 }
 
 // Open opens the index at path, which must be the index itself: a link such as current.db
@@ -100,18 +106,44 @@ func open(path string) (*Reader, error) {
 	}
 	_ = f.Close()
 
-	// A finished index never changes, so "immutable" is safe. It keeps SQLite from locking
-	// the file or creating others next to it, and memory-only sorting avoids temporary files.
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path,
+	// A finished file never changes, it only gets replaced, so "immutable" is safe. It keeps
+	// SQLite from locking the file or creating others next to it, and memory-only sorting
+	// avoids temporary files.
+	connector, err := sqlite.NewConnector((&url.URL{Scheme: "file", Path: path,
 		RawQuery: "mode=ro&immutable=1&_pragma=temp_store(memory)"}).String())
 	if err != nil {
 		return nil, err
 	}
-	r := &Reader{db: db}
-	if err := r.load(); err != nil {
+	// Another connection would open whatever file has replaced this one by then.
+	db := sql.OpenDB(lasting{connector})
+	db.SetMaxOpenConns(1)
+	r := &Reader{db: db, path: path, file: st}
+	if err = r.load(); err == nil {
+		err = r.loadClassification()
+	}
+	if err != nil {
 		return nil, errors.Join(fmt.Errorf("%s: %w", path, err), db.Close())
 	}
 	return r, nil
+}
+
+// lasting opens connections that stay in use after a cancelled query. The driver's own ones
+// report that they are no longer valid, and then database/sql opens the path again.
+type lasting struct{ driver.Connector }
+
+func (l lasting) Connect(ctx context.Context) (driver.Conn, error) {
+	c, err := l.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q, ok := c.(driver.QueryerContext)
+	if !ok {
+		return nil, errors.Join(errors.New("the SQLite driver can't cancel queries"), c.Close())
+	}
+	return struct {
+		driver.Conn
+		driver.QueryerContext
+	}{c, q}, nil
 }
 
 func (r *Reader) load() error {
