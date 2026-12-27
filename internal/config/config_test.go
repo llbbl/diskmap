@@ -1,8 +1,10 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -166,5 +168,40 @@ func TestLoad_ExampleShowsTheDefaultRules(t *testing.T) {
 	t.Setenv("DISKMAP_CONFIG", "../../config.example.toml")
 	if cfg, err := Load(); err != nil || cfg.Rules != defaultRules() {
 		t.Errorf("rules = %+v, %v", cfg, err)
+	}
+}
+
+func TestLoad_Mirror(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "c.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	write(t, path, "[destinations.nas]\nroot = '~/nas'\n[destinations.nas.mirror]\n'~/a/' = '~/nas/A'\n'/b' = '~/nas'")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.Destinations["nas"].Mirror, map[string]string{home + "/a": home + "/nas/A", "/b": home + "/nas"}; !maps.Equal(got, want) {
+		t.Errorf("mirror = %v, want %v", got, want)
+	}
+	write(t, path, "[destinations.nas]\nroot = '/nas'\nmirror.'/a' = '/nas/a'")
+	if cfg, err := Load(); err != nil || cfg.Destinations["nas"].Mirror["/a"] != "/nas/a" {
+		t.Errorf("dotted keys: %+v, %v", cfg, err)
+	}
+	write(t, path, "[destinations.nas]\nmirror = {'/a' = '/nas'}")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "root is not set") {
+		t.Errorf("without root: %v", err)
+	}
+	for _, bad := range []string{
+		"root = '/nas'\nmirror = 'text'", "root = '/nas'\nmirror = 1", "root = '/nas'\nmirror = ['/a']", "root = '/nas'\nmirror = {'/a' = 1}",
+		"root = '/nas'\n[[destinations.nas.mirror]]\n'/a' = '/nas/a'",
+		"root = '/nas'\nmirror = {'/a' = '/other'}", "root = '/nas'\nmirror = {'/a' = '/nas/../b'}", "mirror = {'/a' = '/nas'}",
+		"root = '/nas'\nmirror = {'a' = '/nas/a'}", "root = '/nas'\nmirror = {'/a' = 'a'}", "root = '/nas'\nmirror = {'' = '/nas/a'}",
+		"root = '/nas'\nmirror = {'/a' = ''}", "root = '/nas'\nmirror = {'~/a' = '/nas/a', '~/a/' = '/nas/b'}",
+	} {
+		write(t, path, "[destinations.nas]\n"+bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }

@@ -2,9 +2,7 @@ package doctor
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -12,7 +10,11 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/llbbl/diskmap/internal/mount"
 )
+
+var volume = mount.Lookup
 
 // system returns the probes that ask macOS.
 func system() Probes {
@@ -43,55 +45,6 @@ func list(dir string) error {
 func writable(path string) error {
 	const writeOK = 2 // W_OK, which package syscall doesn't define
 	return syscall.Access(path, writeOK)
-}
-
-func volume(path string) (Volume, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return Volume{}, err
-	}
-	parent, err := os.Stat(filepath.Dir(path))
-	if err != nil {
-		return Volume{}, err
-	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return Volume{}, err
-	}
-	const local = 0x1000 // MNT_LOCAL, which package syscall doesn't define
-	v := Volume{
-		Mounted:    info.IsDir() && device(info) != device(parent),
-		MountPoint: text(st.Mntonname[:]),
-		FileSystem: text(st.Fstypename[:]),
-		Local:      st.Flags&local != 0,
-		Free:       st.Bavail * uint64(st.Bsize),
-		Total:      st.Blocks * uint64(st.Bsize),
-	}
-	if v.Mounted {
-		v.UUID = volumeUUID(path)
-	}
-	return v, nil
-}
-
-// volumeUUID returns the UUID of the volume mounted at root, or "" if it reports none.
-func volumeUUID(root string) string {
-	name, err := syscall.BytePtrFromString(root)
-	if err != nil {
-		return ""
-	}
-	// struct attrlist from sys/attr.h, asking for ATTR_VOL_INFO and ATTR_VOL_UUID.
-	attrs := struct {
-		count, _                       uint16
-		common, volume, dir, file, ext uint32
-	}{count: 5, volume: 0x80000000 | 0x00040000}
-	var reply [4 + 16]byte // the reply's length, then the UUID
-	_, _, errno := syscall.Syscall6(syscall.SYS_GETATTRLIST, uintptr(unsafe.Pointer(name)),
-		uintptr(unsafe.Pointer(&attrs)), uintptr(unsafe.Pointer(&reply[0])), uintptr(len(reply)), 0, 0)
-	id := reply[4:]
-	if errno != 0 || binary.NativeEndian.Uint32(reply[:4]) != uint32(len(reply)) || bytes.Equal(id, make([]byte, 16)) {
-		return ""
-	}
-	return fmt.Sprintf("%X-%X-%X-%X-%X", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 }
 
 func resolve(path string) (Location, error) {
@@ -151,16 +104,4 @@ func openPrivacyDatabase() error {
 
 func device(info os.FileInfo) int32 {
 	return info.Sys().(*syscall.Stat_t).Dev
-}
-
-// text converts a C string from a system struct.
-func text(c []int8) string {
-	var b []byte
-	for _, x := range c {
-		if x == 0 {
-			break
-		}
-		b = append(b, byte(x))
-	}
-	return string(b)
 }

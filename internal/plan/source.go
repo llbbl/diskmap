@@ -1,0 +1,341 @@
+package plan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/report"
+	"github.com/llbbl/diskmap/internal/walk"
+)
+
+// Tests replace these to imitate other volumes and cloud storage.
+var (
+	fstatat     = unix.Fstatat
+	placeholder = walk.Placeholder
+	alias       = walk.Alias
+	lstat       = func(path string, st *unix.Stat_t) error {
+		return walk.Retry(func() error { return unix.Lstat(path, st) })
+	}
+)
+
+func kindOf(st *unix.Stat_t) uint32 { return uint32(st.Mode) & unix.S_IFMT }
+
+var errCloud = errors.New("it is in a cloud folder that was not downloaded")
+
+// resolve follows path from the top and returns where it leads. It returns errCloud before it
+// would look into a cloud placeholder, because that would download it.
+func resolve(path string) (at string, st unix.Stat_t, err error) {
+	at = "/"
+	rest := strings.Split(path, "/")
+	err = lstat(at, &st)
+	for links := 0; err == nil && len(rest) > 0; {
+		name := rest[0]
+		rest = rest[1:]
+		switch {
+		case name == "" || name == ".":
+			continue
+		case name == "..":
+			at = filepath.Dir(at)
+			err = lstat(at, &st)
+			continue
+		case kindOf(&st) != unix.S_IFDIR:
+			return at, st, unix.ENOTDIR
+		case placeholder(&st):
+			return at, st, errCloud
+		}
+		next := filepath.Join(at, name)
+		if err = lstat(next, &st); err != nil {
+			break
+		}
+		if kindOf(&st) != unix.S_IFLNK {
+			at = next
+			continue
+		}
+		if links++; links > 255 {
+			return at, st, unix.ELOOP
+		}
+		var to string
+		if to, err = os.Readlink(next); err != nil {
+			break
+		}
+		if filepath.IsAbs(to) {
+			at = "/"
+		}
+		rest = append(strings.Split(to, "/"), rest...)
+		err = lstat(at, &st)
+	}
+	return at, st, err
+}
+
+// source is a folder that is where the index has it.
+type source struct {
+	path  string // the short one, if macOS has two
+	files bool   // only the regular files directly in it
+	id    fileID
+	// above has every folder it is in, each with the path from there. Its own is empty.
+	above map[fileID]string
+}
+
+// overlaps reports whether both cover some of the same files.
+func (s source) overlaps(o source) bool {
+	_, inside := o.above[s.id]
+	_, around := s.above[o.id]
+	return s.id == o.id || inside && !s.files || around && !o.files
+}
+
+type place struct {
+	id  fileID
+	rel string // from there to the source
+}
+
+// locate checks every folder on the way. The other path of the same folder comes second, because
+// finding it looks at the whole path at once.
+func (p *planner) locate(path string, files bool) (source, error) {
+	s := source{path: path, files: files, above: map[fileID]string{}}
+	if !filepath.IsAbs(path) {
+		return s, errors.New("the index has relative paths")
+	}
+	places, top, err := p.descend(path)
+	if err != nil {
+		return s, err
+	}
+	if other := alias(path); other != "" {
+		more, otherTop, err := p.descend(other)
+		if err != nil {
+			return s, err
+		}
+		// Only one of the two paths crosses from the system volume to the data volume.
+		top = top && otherTop
+		if config.Within(index.DataVolume, path) {
+			s.path = other
+			places, more = more, places
+		}
+		places = append(places, more...)
+	}
+	if top {
+		return s, errors.New("it is the top folder of a volume")
+	}
+	for _, at := range places {
+		if _, ok := s.above[at.id]; !ok { // the short path comes first
+			s.above[at.id] = at.rel
+		}
+		if at.rel == "" {
+			s.id = at.id
+		}
+	}
+	return s, nil
+}
+
+// descend checks path from the top, so that nothing below a cloud placeholder is touched. It also
+// returns whether path is the top folder of a volume.
+func (p *planner) descend(path string) (places []place, top bool, err error) {
+	for at := "/"; ; {
+		var st unix.Stat_t
+		if err := lstat(at, &st); walk.Gone(err) {
+			return nil, false, errors.New("it is gone")
+		} else if err != nil {
+			return nil, false, fmt.Errorf("%s can't be checked: %w", at, err)
+		}
+		switch {
+		case kindOf(&st) == unix.S_IFLNK:
+			return nil, false, fmt.Errorf("%s is a symlink", at)
+		case kindOf(&st) != unix.S_IFDIR:
+			return nil, false, fmt.Errorf("%s is no longer a folder", at)
+		case placeholder(&st):
+			return nil, false, fmt.Errorf("%s is in the cloud, and a check would download it", at)
+		}
+		id, rel := idOf(&st), strings.Trim(strings.TrimPrefix(path, at), "/")
+		if what, ok := p.protected[id]; ok && rel == "" {
+			return nil, false, errors.New("it is " + what)
+		} else if ok {
+			return nil, false, errors.New("it is inside " + what)
+		}
+		top = len(places) == 0 || places[len(places)-1].id.dev != id.dev
+		places = append(places, place{id, rel})
+		if rel == "" {
+			return places, top, nil
+		}
+		name, _, _ := strings.Cut(rel, "/")
+		at = filepath.Join(at, name)
+	}
+}
+
+// tree is what a source holds now. A file with several hard links counts once in the sizes.
+type tree struct {
+	files, folders, links int64
+	logical, allocated    int64
+	needs                 int64 // the room to plan for
+	newest                time.Time
+	large                 int  // files that the report asked Spotlight about
+	hardLinked            bool // some files are hard links to each other
+	other                 int  // left out, because only regular files are covered
+	names                 []string
+}
+
+type folder struct {
+	rel string
+	id  fileID
+}
+
+type inspection struct {
+	*planner
+	from  source
+	found tree
+	queue []folder
+	links map[fileID]*hardLink
+}
+
+type hardLink struct {
+	rel           string
+	found, exists uint64
+}
+
+// inspect lists a source. It returns an error if anything in it can't or must not be moved.
+func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
+	i := &inspection{planner: p, from: from, queue: []folder{{"", from.id}}, links: map[fileID]*hardLink{}}
+	for len(i.queue) > 0 {
+		d := i.queue[len(i.queue)-1]
+		i.queue = i.queue[:len(i.queue)-1]
+		if err := i.read(ctx, d); err != nil {
+			return tree{}, err
+		}
+	}
+	outside := ""
+	for _, l := range i.links {
+		if l.found < l.exists && (outside == "" || l.rel < outside) {
+			outside = l.rel
+		}
+		i.found.hardLinked = i.found.hardLinked || l.found > 1
+	}
+	if outside != "" {
+		return tree{}, fmt.Errorf("%s has another hard link outside of it", outside)
+	}
+	if i.found.files == 0 {
+		return tree{}, errors.New("it has no files any more")
+	}
+	return i.found, nil
+}
+
+func (i *inspection) read(ctx context.Context, d folder) error {
+	path := filepath.Join(i.from.path, d.rel)
+	dir, err := walk.OpenDir(path)
+	if err != nil {
+		return fmt.Errorf("%s can't be read: %w", path, err)
+	}
+	defer func() { _ = dir.Close() }()
+	var opened unix.Stat_t
+	if err := walk.Retry(func() error { return unix.Fstat(int(dir.Fd()), &opened) }); err != nil {
+		return fmt.Errorf("%s can't be read: %w", path, err)
+	}
+	if idOf(&opened) != d.id {
+		return fmt.Errorf("%s was replaced during the check", path)
+	}
+	for {
+		names, err := dir.Readdirnames(1024)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("%s can't be read: %w", path, err)
+		}
+		for _, name := range names {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			rel := filepath.Join(d.rel, name)
+			var st unix.Stat_t
+			if err := walk.Retry(func() error { return fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) }); err != nil {
+				return fmt.Errorf("%s can't be checked: %w", rel, err)
+			}
+			if err := i.item(rel, &st); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			return nil
+		}
+	}
+}
+
+func (i *inspection) item(rel string, st *unix.Stat_t) error {
+	kind, id := kindOf(st), idOf(st)
+	if i.from.files && kind != unix.S_IFREG {
+		if kind != unix.S_IFDIR {
+			i.found.other++
+		}
+		return nil
+	}
+	if what, ok := i.protected[id]; ok {
+		return errors.New("it contains " + what)
+	}
+	if len(i.routes[id]) > 0 {
+		return fmt.Errorf("the config has a mirror of its own for %s", rel)
+	}
+	switch {
+	case placeholder(st):
+		return fmt.Errorf("%s is in the cloud, and a move would download it", rel)
+	case id.dev != i.from.id.dev:
+		return fmt.Errorf("%s is on another filesystem", rel)
+	}
+	switch kind {
+	case unix.S_IFDIR:
+		i.found.folders++
+		i.queue = append(i.queue, folder{rel, id})
+		return nil
+	case unix.S_IFREG:
+		i.found.files++
+	case unix.S_IFLNK:
+		i.found.links++
+	default:
+		return fmt.Errorf("%s is a socket, pipe or device", rel)
+	}
+	if i.from.files {
+		i.found.names = append(i.found.names, rel)
+	}
+
+	sec, _ := st.Mtim.Unix()
+	at := time.Unix(sec, 0)
+	if sec == 0 {
+		return fmt.Errorf("%s has no usable time", rel)
+	}
+	if !i.report.Older(at, i.report.Rules.NASAfterDays) {
+		return fmt.Errorf("%s was modified on %s, which is too recent", rel, at.Format("2006-01-02"))
+	}
+	if at.After(i.found.newest) || i.found.newest.IsZero() {
+		i.found.newest = at
+	}
+	if st.Size > report.LargeFile {
+		i.found.large++
+	}
+	// The target may not keep hard links, or store sparse and compressed files as compactly.
+	i.found.needs = sum(i.found.needs, max(st.Size, st.Blocks*512))
+	if st.Nlink > 1 {
+		l := i.links[id]
+		if l == nil {
+			l = &hardLink{rel: rel, exists: uint64(st.Nlink)}
+			i.links[id] = l
+		}
+		if l.found++; l.found > 1 {
+			return nil
+		}
+	}
+	i.found.logical = sum(i.found.logical, st.Size)
+	i.found.allocated = sum(i.found.allocated, st.Blocks*512)
+	return nil
+}
+
+// sum adds two sizes. A sparse file can claim any size, and an overflow would look like enough room.
+func sum(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}

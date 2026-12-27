@@ -171,6 +171,25 @@ User data that may be unused: 1 folder, 12 GiB
 - Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the
   report says so and shows the command that applies the new ones.
 
+### Plan
+Preview which unused user data could go to archive storage. This never moves, changes or removes your files:
+
+```sh
+diskmap plan               # the current index
+diskmap plan --all         # also every folder that is left for you to decide
+diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json in data_dir
+```
+
+- Set where folders go with `[destinations.<name>.mirror]` in the config. The closest mirrored folder wins, and the path
+  below it stays the same. A folder that contains another mirrored folder is left for you to decide.
+- Only unused user data from the report whose last use is known is planned. Each folder is checked again on the disk, without
+  opening a file. One that changed, holds something in `scan.exclude`, is partly in the cloud, or has something
+  at its target already is listed for you to decide, with the reason.
+- A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
+  Destinations of the same total size are counted together, because they could share their space.
+- If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
+- diskmap can't apply a plan yet.
+
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:
 

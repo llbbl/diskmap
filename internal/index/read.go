@@ -47,7 +47,7 @@ func NameTime(path string) time.Time {
 // Snapshots lists the finished indexes in dataDir, newest first. None is current if
 // current.db is missing or doesn't lead to one of them.
 func Snapshots(dataDir string) ([]Snapshot, error) {
-	if err := checkDataDir(dataDir); err != nil {
+	if err := CheckDataDir(dataDir); err != nil {
 		return nil, err
 	}
 	entries, err := os.ReadDir(dataDir)

@@ -1,0 +1,441 @@
+// Package plan works out which unused user data could be moved to archive storage, and where to.
+// It only looks: nothing is written until Save, and that writes nothing but the plan itself.
+package plan
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"math"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/mount"
+	"github.com/llbbl/diskmap/internal/report"
+	"github.com/llbbl/diskmap/internal/walk"
+)
+
+const (
+	format = 1
+	// Margin is the free space that must be left on a destination.
+	Margin = 1 << 30
+)
+
+// Request says what to plan from.
+type Request struct {
+	Index    string // the index itself, not a link to it
+	Home     string // the user's home folder
+	Config   *config.Config
+	LastUsed report.LastUsed                         // nil if the system has no such dates
+	Volume   func(root string) (mount.Volume, error) // nil for mount.Lookup
+}
+
+// Plan is what could be moved. The fields without a JSON name are only for the preview.
+type Plan struct {
+	Format       int            `json:"format"`
+	ID           string         `json:"id"`
+	Created      time.Time      `json:"created"`
+	Index        string         `json:"index"`
+	ScanEnded    time.Time      `json:"scan_ended"`
+	Destinations []*Destination `json:"destinations"` // only those of entries
+	Entries      []Entry        `json:"entries"`
+
+	Undecided    []Candidate `json:"-"`
+	Unjudged     int         `json:"-"` // large folders with missing contents or times, which the report can't name
+	About        string      `json:"-"` // what the ages refer to
+	RulesChanged bool        `json:"-"` // the config has other rules than the index, which apply
+
+	lookup func(root string) (mount.Volume, error)
+}
+
+// Destination is a drive or share that entries would go to.
+type Destination struct {
+	Name       string `json:"name"`
+	Root       string `json:"root"`
+	VolumeUUID string `json:"volume_uuid,omitempty"` // if known
+
+	Problem string `json:"-"` // why nothing is known about the volume, empty if all is well
+	Free    int64  `json:"-"`
+	Need    int64  `json:"-"` // for its entries, without Margin
+	Short   bool   `json:"-"` // the entries don't fit
+
+	expected string // the UUID in the config
+	volume   mount.Volume
+}
+
+// Kind says what an entry covers.
+type Kind string
+
+const (
+	Folder Kind = "folder" // with everything below it
+	Files  Kind = "files"  // only the regular files directly in the folder
+)
+
+// Entry is one move. Its numbers are from the disk, not from the index.
+type Entry struct {
+	ID              string    `json:"id"` // the same in every plan with this move
+	Source          string    `json:"source"`
+	DestinationName string    `json:"destination_name"`
+	Destination     string    `json:"destination"`
+	Kind            Kind      `json:"kind"`
+	Files           int64     `json:"files"`
+	Folders         int64     `json:"folders"` // below the source
+	Links           int64     `json:"links"`   // symlinks
+	Logical         int64     `json:"logical_bytes"`
+	Allocated       int64     `json:"allocated_bytes"`
+	Newest          time.Time `json:"newest"`
+	Reason          string    `json:"reason"`
+	Warnings        []string  `json:"warnings"`
+
+	IdleDays int64 `json:"-"`
+	Needs    int64 `json:"-"` // the room to plan for, at least that of the sizes above
+
+	from  source
+	names []string // of the files, if Kind is Files
+}
+
+// Candidate is a row of the report that a person has to decide on.
+type Candidate struct {
+	report.Row
+	Why string
+}
+
+type fileID struct{ dev, ino uint64 }
+
+func idOf(st *unix.Stat_t) fileID { return fileID{uint64(st.Dev), st.Ino} }
+
+type route struct{ name, target string }
+
+type planner struct {
+	Request
+	*Plan
+	report    *report.Report
+	protected map[fileID]string       // what may not be moved, and why
+	routes    map[fileID][]route      // by mirrored folder
+	known     map[string]*Destination // by name
+}
+
+// Make checks the rows of unused user data on the disk and returns what could be moved. It
+// changes nothing, reads no file contents and follows no links in the folders it checks.
+func Make(ctx context.Context, req Request) (*Plan, error) {
+	return wait(ctx, func() (*Plan, error) { return prepare(ctx, req) })
+}
+
+// wait returns soon after ctx is cancelled. A call to a lost network share can't be interrupted, so
+// work can be left behind and must only read.
+func wait[T any](ctx context.Context, work func() (T, error)) (value T, err error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		value, err := work()
+		done <- result{value, err}
+	}()
+	select {
+	case r := <-done:
+		if ctx.Err() == nil {
+			return r.value, r.err
+		}
+		return value, ctx.Err()
+	case <-ctx.Done():
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
+	return value, ctx.Err()
+}
+
+func prepare(ctx context.Context, req Request) (*Plan, error) {
+	if req.Volume == nil {
+		req.Volume = mount.Lookup
+	}
+	r, err := report.Open(ctx, report.Request{Path: req.Index, Home: req.Home, Rules: req.Config.Rules, LastUsed: req.LastUsed})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }() // it was only read
+	path, err := filepath.Abs(req.Index)
+	if err != nil {
+		return nil, err
+	}
+	p := &planner{Request: req, report: r, protected: map[fileID]string{}, routes: map[fileID][]route{}, known: map[string]*Destination{},
+		Plan: &Plan{Format: format, ID: rand.Text(), Created: time.Now(), Index: path, ScanEnded: r.Summary.FinishedAt,
+			Destinations: []*Destination{}, Entries: []Entry{}, About: r.About(), RulesChanged: r.RulesChanged,
+			Unjudged: r.Undecided, lookup: req.Volume}}
+	if err := p.loadConfig(); err != nil {
+		return nil, err
+	}
+	for offset := 0; ; offset += index.MaxPage {
+		rows, err := r.Page(ctx, report.Unused, offset, index.MaxPage)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if err := p.add(ctx, &row); ctx.Err() != nil {
+				return nil, ctx.Err()
+			} else if err != nil {
+				p.Undecided = append(p.Undecided, Candidate{Row: row, Why: err.Error()})
+			}
+		}
+		if len(rows) < index.MaxPage {
+			break
+		}
+	}
+	// A drive can go away or be swapped during the checks.
+	if err := p.refresh(ctx); err != nil {
+		return nil, err
+	}
+	return p.Plan, nil
+}
+
+// loadConfig finds out which folders the paths in the config lead to.
+func (p *planner) loadConfig() error {
+	for _, path := range p.Config.Scan.Exclude {
+		found, err := lookalikes(path)
+		if err != nil {
+			return fmt.Errorf("excluded path: %w", err)
+		}
+		for _, path := range found {
+			if err := p.protect(path, path+", which the config excludes"); err != nil {
+				return err
+			}
+		}
+	}
+	for _, own := range []struct{ path, what string }{
+		{p.Config.Path, "the config file"},
+		{filepath.Dir(p.Config.Path), "the folder of the config file"},
+		{p.Config.DataDir, "data_dir"},
+	} {
+		if own.path == "" {
+			continue
+		}
+		if err := p.protect(own.path, own.what); err != nil {
+			return err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.Config.Destinations)) {
+		mirror := p.Config.Destinations[name].Mirror
+		for _, from := range slices.Sorted(maps.Keys(mirror)) {
+			_, st, err := resolve(from)
+			if walk.Gone(err) || errors.Is(err, errCloud) {
+				continue // so nothing in it can be moved
+			}
+			if err != nil {
+				return fmt.Errorf("mirrored folder %s: %w", from, err)
+			}
+			p.routes[idOf(&st)] = append(p.routes[idOf(&st)], route{name, mirror[from]})
+		}
+	}
+	return nil
+}
+
+// protect keeps path, and what it leads to if it is a link, out of every entry. What is below a
+// cloud placeholder needs no protection, because a placeholder is never part of an entry.
+func (p *planner) protect(path, what string) error {
+	dir, st, err := resolve(filepath.Dir(path))
+	if err == nil && placeholder(&st) {
+		err = errCloud
+	}
+	if err == nil {
+		err = lstat(filepath.Join(dir, filepath.Base(path)), &st)
+	}
+	if err == nil {
+		p.protected[idOf(&st)] = what
+		_, st, err = resolve(path)
+	}
+	if err == nil {
+		p.protected[idOf(&st)] = what
+	} else if !walk.Gone(err) && !errors.Is(err, errCloud) {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// add makes an entry of a row, and gives the row its short path. An error says why it can't.
+func (p *planner) add(ctx context.Context, row *report.Row) error {
+	if row.Unknown != "" {
+		return errors.New("last use unknown: " + report.Reason(row.Unknown))
+	}
+	const invalid = "its path or target is not valid UTF-8, so a plan can't store it"
+	if !utf8.ValidString(row.Path) {
+		return errors.New(invalid)
+	}
+	from, err := p.locate(row.Path, row.FilesOnly)
+	if err != nil {
+		return err
+	}
+	row.Path = from.path
+	to, err := p.route(from)
+	if err != nil {
+		return err
+	}
+	if !utf8.ValidString(to.target) {
+		return errors.New(invalid)
+	}
+	if config.Within(from.path, to.target) || config.Within(to.target, from.path) {
+		return fmt.Errorf("it and its target %s are inside each other", to.target)
+	}
+	found, err := p.inspect(ctx, from)
+	if err != nil {
+		return err
+	}
+	if found.large != row.LastUse.Files {
+		return errors.New("files over 100 MB were added or removed since the scan")
+	}
+	live := *row
+	live.Newest = found.newest
+	e := Entry{Source: from.path, DestinationName: to.name, Destination: to.target, Kind: Folder,
+		Files: found.files, Folders: found.folders, Links: found.links, Logical: found.logical, Allocated: found.allocated,
+		Newest: found.newest, IdleDays: max(0, p.report.AsOf.Unix()-found.newest.Unix()) / (24 * 60 * 60),
+		Reason: live.ExplainUse(), Needs: found.needs, Warnings: p.warnings(found), from: from, names: found.names}
+	if row.FilesOnly {
+		e.Kind = Files
+	}
+	e.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(string(e.Kind)+"\x00"+e.Source+"\x00"+e.Destination)))[:16]
+	for _, other := range p.Entries {
+		if from.overlaps(other.from) {
+			return fmt.Errorf("it overlaps with %s", other.Source)
+		}
+		if e.collides(other) {
+			return fmt.Errorf("its target %s collides with that of %s", e.Destination, other.Source)
+		}
+	}
+	d := p.destination(to.name)
+	if d.Problem == "" {
+		if d.volume.Device == from.id.dev {
+			return fmt.Errorf("it is already on the volume of %s", d.Name)
+		}
+		if err := checkTarget(ctx, d, e); err != nil {
+			return err
+		}
+	}
+	if !slices.Contains(p.Destinations, d) {
+		p.Destinations = append(p.Destinations, d)
+	}
+	d.Need = sum(d.Need, e.Needs)
+	p.Entries = append(p.Entries, e)
+	return nil
+}
+
+func (p *planner) warnings(found tree) []string {
+	warnings := []string{}
+	if found.hardLinked {
+		warnings = append(warnings, "some files are hard links to each other, which not every drive can store")
+	}
+	if found.other > 0 {
+		warnings = append(warnings, "links and special files directly in this folder are not included")
+	}
+	if p.report.BelowHome {
+		warnings = append(warnings, "the scan started below your home folder, so a project above the scanned folder could own this")
+	}
+	return warnings
+}
+
+// route finds the closest mirrored folder and returns the target below its mirror.
+func (p *planner) route(from source) (route, error) {
+	var best []route
+	rel := ""
+	for id, below := range from.above {
+		found := p.routes[id]
+		switch {
+		case len(found) == 0 || best != nil && len(below) > len(rel):
+		case best != nil && len(below) == len(rel):
+			best = slices.Concat(best, found)
+		default:
+			best, rel = found, below
+		}
+	}
+	switch len(best) {
+	case 0:
+		return route{}, errors.New("no mirror in the config covers it")
+	case 1:
+		return route{best[0].name, filepath.Join(best[0].target, rel)}, nil
+	}
+	var targets []string
+	for _, r := range best {
+		targets = append(targets, filepath.Join(r.target, rel))
+	}
+	slices.Sort(targets)
+	return route{}, fmt.Errorf("the config mirrors it to several places: %s", strings.Join(targets, ", "))
+}
+
+// destination looks up a volume, once for all rows.
+func (p *planner) destination(name string) *Destination {
+	if d := p.known[name]; d != nil {
+		return d
+	}
+	conf := p.Config.Destinations[name]
+	d := &Destination{Name: name, Root: conf.Root, expected: conf.VolumeUUID}
+	p.known[name] = d
+	v, err := p.lookup(d.Root)
+	d.update(v, err)
+	return d
+}
+
+// update takes what a lookup found. A problem stays, because the targets were not all checked.
+func (d *Destination) update(v mount.Volume, err error) {
+	known := d.volume.Total != 0
+	switch {
+	case d.Problem != "":
+	case errors.Is(err, fs.ErrNotExist):
+		d.Problem = "it is not connected"
+	case err != nil:
+		d.Problem = "it can't be checked: " + err.Error()
+	case !v.Mounted:
+		d.Problem = "only a plain folder is there, not a connected drive or share"
+	case d.expected != "" && v.UUID == "":
+		d.Problem = "it reports no UUID, so it can't be compared with volume_uuid"
+	case d.expected != "" && !strings.EqualFold(d.expected, v.UUID):
+		d.Problem = "another volume is connected there, with the UUID " + v.UUID
+	case known && (v.Device != d.volume.Device || v.UUID != d.volume.UUID || v.Total != d.volume.Total):
+		d.Problem = "another volume was connected there during the check"
+	case v.Total == 0:
+		d.Problem = "it doesn't report how much space it has"
+	default:
+		d.VolumeUUID, d.volume, d.Free = v.UUID, v, int64(min(v.Free, math.MaxInt64))
+	}
+}
+
+// refresh looks up all volumes again and finds out what doesn't fit.
+func (p *Plan) refresh(ctx context.Context) error {
+	type found struct {
+		volume mount.Volume
+		err    error
+	}
+	all, err := wait(ctx, func() ([]found, error) {
+		var all []found
+		for _, d := range p.Destinations {
+			v, err := p.lookup(d.Root)
+			all = append(all, found{v, err})
+		}
+		return all, nil
+	})
+	if err != nil {
+		return err
+	}
+	// Volumes of one APFS container, and shares of one pool, share their free space. All that shows
+	// is the same total size, and a false match only asks for too much room.
+	need := map[uint64]int64{}
+	for i, d := range p.Destinations {
+		d.update(all[i].volume, all[i].err)
+		need[d.volume.Total] = sum(need[d.volume.Total], d.Need)
+	}
+	for _, d := range p.Destinations {
+		d.Short = d.Problem == "" && need[d.volume.Total] > d.Free-Margin
+	}
+	return nil
+}

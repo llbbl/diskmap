@@ -18,7 +18,7 @@ import (
 // Checks touch the disk as it is now, so they stay small. The limits on all files and on the
 // time are for a whole Report.
 const (
-	largeFile  = 100_000_000 // only files with more bytes are checked
+	LargeFile  = 100_000_000 // only files with more bytes are checked for their last use
 	maxRowFile = 50          // the largest files of one row, which are one batch
 	maxFiles   = 500
 	maxWait    = 10 * time.Second
@@ -97,7 +97,7 @@ func (r *Report) checkUse(ctx context.Context, end int) error {
 			r.rows[Unused] = slices.Delete(r.rows[Unused], r.checked, r.checked+1)
 			continue
 		}
-		row.Explanation = explainUse(row)
+		row.Explanation = row.ExplainUse()
 		r.checked++
 	}
 	return ctx.Err()
@@ -220,7 +220,8 @@ func lookUp(ctx context.Context, lastUsed LastUsed, recent func(time.Time) bool,
 	return dates, modified, nil
 }
 
-func explainUse(row *Row) string {
+// ExplainUse is the explanation of a row of Unused. It names Newest as the time of the newest file.
+func (row Row) ExplainUse() string {
 	use := row.LastUse
 	says := ""
 	if use.Dated > 0 {

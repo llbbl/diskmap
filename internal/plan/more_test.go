@@ -1,0 +1,621 @@
+package plan
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/mount"
+	"github.com/llbbl/diskmap/internal/report"
+	"github.com/llbbl/diskmap/internal/walk"
+)
+
+func TestMake_ClosestMirrorWins(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Documents/work/new", 1, 1)
+	w.file(w.home+"/Documents/work/a b/done", big, 800)
+	w.mirror(w.home+"/Documents/work", w.drive+"/Work")
+	w.mirror(w.home, w.drive+"/Home")
+	w.cfg.Destinations["far"] = config.Destination{Root: w.drive, Mirror: map[string]string{w.home: w.drive + "/Far"}}
+	p := w.make()
+	got := strings.Split(w.moves(p), ", ")
+	slices.Sort(got)
+	if want := []string{"folder Documents/old > Docs/old", "folder Documents/work/a b > Work/a b"}; !slices.Equal(got, want) {
+		t.Errorf("entries %q, undecided %q", got, w.why(p))
+	}
+}
+
+func TestMake_BothPathForms(t *testing.T) {
+	w := newWorld(t)
+	long := walk.Alias(w.home)
+	if long == "" {
+		t.Skip("this system has one path for each file")
+	}
+	w.cfg.Destinations["nas"].Mirror[long+"/Documents"] = w.drive + "/Docs"
+	delete(w.cfg.Destinations["nas"].Mirror, w.home+"/Documents")
+	for _, root := range []string{w.home, long} {
+		p, err := Make(t.Context(), w.request(w.scan(root)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := w.moves(p); got != "folder Documents/old > Docs/old" {
+			t.Errorf("%s: entries %q, undecided %q", root, got, w.why(p))
+		}
+	}
+}
+
+func TestMake_UnknownEvidence(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Documents/small/x", 1, 800)
+	req := w.request(w.scan(w.home))
+	req.LastUsed = nil
+	p, err := Make(t.Context(), req)
+	if err != nil || len(p.Entries) != 0 || len(p.Undecided) != 2 || !strings.Contains(w.why(p), "last use unknown: "+report.Reason(report.NoSpotlight)) {
+		t.Errorf("%v, %+v", err, p)
+	}
+}
+
+func TestMake_InvalidUTF8(t *testing.T) {
+	p := planner{Plan: &Plan{}}
+	if err := p.add(t.Context(), &report.Row{Path: "/a/\xff"}); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMake_Destination(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*world)
+		want   string // in Problem, or "short"
+	}{
+		"missing":       {func(w *world) { w.check(os.Remove(w.drive)) }, "not connected"},
+		"leftover":      {func(w *world) { w.volume.Mounted = false }, "plain folder"},
+		"wrong volume":  {func(w *world) { w.uuid("U-2") }, "another volume"},
+		"no UUID":       {func(w *world) { w.uuid("U-1"); w.volume.UUID = "" }, "no UUID"},
+		"no size":       {func(w *world) { w.volume.Total = 0 }, "how much space"},
+		"no room":       {func(w *world) { w.volume.Free = gib + uint64(w.needs()) - 1 }, "short"},
+		"right volume":  {func(w *world) { w.uuid("u-1") }, ""},
+		"exactly fits":  {func(w *world) { w.volume.Free = gib + uint64(w.needs()) }, ""},
+		"unusual space": {func(w *world) { w.volume.Free = 1 << 63 }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			tc.change(w)
+			p := w.make()
+			if len(p.Entries) != 1 || len(p.Destinations) != 1 {
+				t.Fatalf("no preview: %q", w.why(p))
+			}
+			d, before := p.Destinations[0], snapshot(t, filepath.Dir(w.home))
+			if d.Short != (tc.want == "short") || (tc.want == "" || tc.want == "short") != (d.Problem == "") || tc.want != "short" && !strings.Contains(d.Problem, tc.want) {
+				t.Errorf("%+v, want %q", d, tc.want)
+			}
+			path, err := p.Save(t.Context(), w.data)
+			if (err == nil) != (tc.want == "") {
+				t.Errorf("Save = %q, %v", path, err)
+			}
+			if after := snapshot(t, filepath.Dir(w.home)); err != nil && !maps.Equal(before, after) {
+				t.Error("a failed Save changed something")
+			}
+		})
+	}
+}
+
+func (w *world) uuid(uuid string) {
+	d := w.cfg.Destinations["nas"]
+	d.VolumeUUID = uuid
+	w.cfg.Destinations["nas"] = d
+}
+
+func TestMake_RoomIsSharedOnOneVolume(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Videos/new", 1, 1)
+	w.file(w.home+"/Videos/a/film", big, 800)
+	w.cfg.Destinations["b"] = config.Destination{Root: w.drive, Mirror: map[string]string{w.home + "/Videos": w.drive + "/V"}}
+	w.volume.Free = gib + 2*big
+	p := w.make()
+	if len(p.Entries) != 2 || len(p.Destinations) != 2 || !p.Destinations[0].Short || !p.Destinations[1].Short {
+		t.Errorf("%q, %+v, %q", w.moves(p), p.Destinations, w.why(p))
+	}
+}
+
+func TestMake_TargetsDontCollide(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Videos/new", 1, 1)
+	w.file(w.home+"/Videos/Old/film", 2*big, 800)
+	w.mirror(w.home+"/Videos", w.drive+"/Docs")
+	if p := w.make(); len(p.Entries) != 1 || len(p.Undecided) != 1 || !strings.Contains(w.why(p), "collides with that of ") {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+func TestMake_ChangesNothing(t *testing.T) {
+	w := newWorld(t)
+	path := w.scan(w.home)
+	before := snapshot(t, filepath.Dir(w.home))
+	p, err := Make(t.Context(), w.request(path))
+	if err != nil || len(p.Entries) != 1 {
+		t.Fatalf("%v, %+v", err, p)
+	}
+	if after := snapshot(t, filepath.Dir(w.home)); !maps.Equal(before, after) {
+		t.Errorf("before %v\nafter  %v", before, after)
+	}
+}
+
+func TestMake_Cancelled(t *testing.T) {
+	w := newWorld(t)
+	path := w.scan(w.home)
+	ctx, cancel := context.WithCancel(t.Context())
+	w.during = cancel
+	if p, err := Make(ctx, w.request(path)); p != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("%v, %v", p, err)
+	}
+
+	// A lost network share can block a call for good.
+	ctx, cancel = context.WithCancel(t.Context())
+	release, asked := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	req := w.request(path)
+	req.Volume = func(string) (mount.Volume, error) {
+		close(asked)
+		<-release // it is never asked again
+		return mount.Volume{}, os.ErrNotExist
+	}
+	go func() {
+		<-asked
+		cancel()
+	}()
+	if p, err := Make(ctx, req); p != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("%v, %v", p, err)
+	}
+}
+
+func TestSave(t *testing.T) {
+	w := newWorld(t)
+	p := w.make()
+	path, err := p.Save(t.Context(), w.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := filepath.Match(w.data+"/plans/plan-*-*.*.json", path); !ok {
+		t.Errorf("path %s", path)
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.Mode() != 0o600 {
+		t.Errorf("%v, %v", st, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"created", "destinations", "entries", "format", "id", "index", "scan_ended"}) {
+		t.Errorf("keys %q", keys)
+	}
+	if got["format"] != 1.0 || got["id"] == "" || got["index"] != p.Index {
+		t.Errorf("plan %s", data)
+	}
+	if ended, err := time.Parse(time.RFC3339, got["scan_ended"].(string)); err != nil || time.Since(ended) > time.Hour {
+		t.Errorf("scan_ended %v, %v", ended, err)
+	}
+	d := got["destinations"].([]any)[0].(map[string]any)
+	if want := map[string]any{"name": "nas", "root": w.drive, "volume_uuid": "U-1"}; !maps.Equal(d, want) {
+		t.Errorf("destination %v", d)
+	}
+	e := got["entries"].([]any)[0].(map[string]any)
+	if n := len(e["warnings"].([]any)); n != 0 {
+		t.Errorf("%d warnings", n)
+	}
+	delete(e, "warnings")
+	for key, want := range map[string]any{"id": p.Entries[0].ID, "source": w.old, "destination": w.drive + "/Docs/old", "destination_name": "nas",
+		"kind": "folder", "files": 2.0, "folders": 1.0, "links": 0.0, "logical_bytes": float64(big + 10), "allocated_bytes": float64(p.Entries[0].Allocated),
+		"newest": p.Entries[0].Newest.Format(time.RFC3339), "reason": p.Entries[0].Reason} {
+		if e[key] != want {
+			t.Errorf("%s = %v, want %v", key, e[key], want)
+		}
+		delete(e, key)
+	}
+	if len(e) != 0 {
+		t.Errorf("also has %v", e)
+	}
+
+	before := snapshot(t, w.data)
+	if path, err := p.Save(t.Context(), w.data); path != "" || !errors.Is(err, os.ErrExist) {
+		t.Errorf("a second Save returned %q, %v", path, err)
+	}
+	after := snapshot(t, w.data)
+	delete(before, w.data+"/plans")
+	delete(after, w.data+"/plans") // its time changed
+	if !maps.Equal(before, after) {
+		t.Errorf("before %v\nafter  %v", before, after)
+	}
+}
+
+func TestSave_FailsCleanly(t *testing.T) {
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, tc := range map[string]struct {
+		ctx    context.Context
+		change func(w *world, p *Plan)
+	}{
+		"no data_dir":    {t.Context(), func(w *world, _ *Plan) { w.data += "/none" }},
+		"data_dir unset": {t.Context(), func(w *world, _ *Plan) { w.data = "" }},
+		"cancelled":      {cancelled, func(*world, *Plan) {}},
+		"no entries":     {t.Context(), func(_ *world, p *Plan) { p.Entries = nil }},
+		"index path":     {t.Context(), func(_ *world, p *Plan) { p.Index = "/\xff" }},
+		"read-only": {t.Context(), func(w *world, _ *Plan) {
+			w.check(os.Chmod(w.data, 0o500))
+			w.t.Cleanup(func() { _ = os.Chmod(w.data, 0o700) })
+		}},
+		"plans is a file":  {t.Context(), func(w *world, _ *Plan) { w.file(w.data+"/plans", 1, 1) }},
+		"plans is a link":  {t.Context(), func(w *world, _ *Plan) { w.check(os.Symlink(w.home, w.data+"/plans")) }},
+		"year not in JSON": {t.Context(), func(_ *world, p *Plan) { p.Created = time.Date(99999, 1, 1, 0, 0, 0, 0, time.UTC) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			p, base := w.make(), filepath.Dir(w.home)
+			tc.change(w, p)
+			before := snapshot(t, base)
+			if path, err := p.Save(tc.ctx, w.data); err == nil || path != "" {
+				t.Errorf("Save = %q, %v", path, err)
+			}
+			if after := snapshot(t, base); !maps.Equal(before, after) {
+				t.Errorf("before %v\nafter  %v", before, after)
+			}
+		})
+	}
+}
+
+// A rename that fails is the last step, after the folder and the file were made.
+func TestSave_RemovesWhatItMade(t *testing.T) {
+	w := newWorld(t)
+	p := w.make()
+	w.mkdir(filepath.Join(w.data, "plans", p.Created.Format(nameLayout)))
+	if _, err := p.Save(t.Context(), w.data); !errors.Is(err, os.ErrExist) {
+		t.Errorf("err = %v", err)
+	}
+	if names, err := list(w.data + "/plans"); err != nil || len(names) != 1 {
+		t.Errorf("%q, %v", names, err)
+	}
+}
+
+func TestOverlapsAndCollides(t *testing.T) {
+	at := func(files bool, ids ...uint64) source {
+		s := source{files: files, above: map[fileID]string{}}
+		for _, ino := range ids {
+			s.id = fileID{1, ino}
+			s.above[s.id] = ""
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		a, b source
+		want bool
+	}{
+		{at(false, 1, 2), at(false, 1, 3), false},
+		{at(false, 1, 2), at(false, 1, 2, 3), true},
+		{at(true, 1, 2), at(false, 1, 2, 3), false},
+		{at(true, 1, 2), at(true, 1, 2), true},
+		{at(true, 1, 2), at(false, 1, 2), true},
+		{at(false, 1), at(true, 1, 2), true},
+	} {
+		if tc.a.overlaps(tc.b) != tc.want || tc.b.overlaps(tc.a) != tc.want {
+			t.Errorf("%+v and %+v: want %v", tc.a, tc.b, tc.want)
+		}
+	}
+	folder := func(path string) Entry { return Entry{Kind: Folder, Destination: path} }
+	files := func(path string, names ...string) Entry { return Entry{Kind: Files, Destination: path, names: names} }
+	for _, tc := range []struct {
+		a, b Entry
+		want bool
+	}{
+		{folder("/d/a"), folder("/d/b"), false},
+		{folder("/d/a"), folder("/d/ab"), false},
+		{folder("/d/a"), folder("/d/A"), true},
+		{folder("/d/a"), folder("/d/a/b"), true},
+		{folder("/d/" + composed), folder("/d/" + decomposed + "/b"), true},
+		{files("/d/a", "x"), folder("/d/a/b"), false},
+		{files("/d/a", "B"), folder("/d/a/b/c"), true},
+		{files("/d/a", "x"), files("/d/a", "y"), true},
+		{folder("/d"), files("/d/a", "y"), true},
+	} {
+		if tc.a.collides(tc.b) != tc.want || tc.b.collides(tc.a) != tc.want {
+			t.Errorf("%+v and %+v: want %v", tc.a, tc.b, tc.want)
+		}
+	}
+}
+
+func TestSameName(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"a", "A", true},
+		{composed, decomposed, true},
+		{"CAF\u00c9", decomposed, true},
+		{"\u1ec7", "e\u0323\u0302", true},                              // two accents
+		{"\u1eb9\u0302", "\u1ec7", true},                               // one of them separate
+		{"\ud55c\uae00", "\u1112\u1161\u11ab\u1100\u1173\u11af", true}, // Korean
+		{"\u30ac", "\u30ab\u3099", true},                               // Japanese
+		{"cafe", composed, false},
+		{"cafe", decomposed, false},
+		{composed, "caf\u00e8", false},
+		{"\u65e5\u672c", "\u4e2d\u56fd", false},
+		{composed + "s", composed, false},
+	} {
+		if sameName(tc.a, tc.b) != tc.want || sameName(tc.b, tc.a) != tc.want {
+			t.Errorf("%+q and %+q: want %v", tc.a, tc.b, tc.want)
+		}
+	}
+}
+
+// Not every filesystem finds a file by the other form of its name.
+func TestLookalikes(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/"+decomposed+"/x", 1, 1)
+	for path, want := range map[string]int{
+		w.home + "/" + composed + "/X": 1,
+		w.home + "/none/x":             0,
+		w.home + "/new/x":              0,
+		index.DataVolume + "/none/x":   0,
+	} {
+		found, err := lookalikes(path)
+		if err != nil || len(found) != want {
+			t.Errorf("%+q: %+q, %v", path, found, err)
+		}
+	}
+}
+
+func TestMake_MirrorOfTheWholeDisk(t *testing.T) {
+	w := newWorld(t)
+	clear(w.cfg.Destinations["nas"].Mirror)
+	w.mirror("/", w.drive+"/mac")
+	if p := w.make(); len(p.Entries) != 1 || p.Entries[0].Destination != w.drive+"/mac"+w.old {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+func TestMake_ShortNames(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Documents/x/film", big, 800)
+	w.mirror(w.home+"/Documents/x", w.drive+"/X")
+	if p := w.make(); !strings.Contains(w.moves(p), "folder Documents/x > X") {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+// On macOS, some folders at the top of the disk are on another volume than it, but only by their short path.
+func TestLocate_Firmlink(t *testing.T) {
+	w := newWorld(t)
+	if walk.Alias(w.old) == "" {
+		t.Skip("this system has one path for each file")
+	}
+	w.elsewhere(w.old, 1)
+	p := planner{Plan: &Plan{}}
+	if _, err := p.locate(w.old, false); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestMake_DriveChangesDuringTheCheck(t *testing.T) {
+	for name, change := range map[string]func(*mount.Volume) error{
+		"gone":     func(*mount.Volume) error { return os.ErrNotExist },
+		"leftover": func(v *mount.Volume) error { v.Mounted = false; return nil },
+		"device":   func(v *mount.Volume) error { v.Device++; return nil },
+		"UUID":     func(v *mount.Volume) error { v.UUID = "U-2"; return nil },
+		"size":     func(v *mount.Volume) error { v.Total++; return nil },
+	} {
+		for _, late := range []bool{false, true} {
+			w := newWorld(t)
+			path := w.scan(w.home)
+			req, calls, after := w.request(path), 0, 1
+			if late {
+				after = 2 // both lookups of Make find the right drive
+			}
+			req.Volume = func(string) (v mount.Volume, err error) {
+				v = w.volume
+				if calls++; calls > after {
+					err = change(&v)
+				}
+				return v, err
+			}
+			p, err := Make(t.Context(), req)
+			w.check(err)
+			if len(p.Entries) != 1 || (p.Destinations[0].Problem == "") != late {
+				t.Errorf("%s: %+v, %q", name, p.Destinations, w.why(p))
+			}
+			if saved, err := p.Save(t.Context(), w.data); err == nil || p.Destinations[0].Problem == "" {
+				t.Errorf("%s, late %v: saved %q", name, late, saved)
+			}
+		}
+	}
+}
+
+func TestMake_UsesTheNewestFreeSpace(t *testing.T) {
+	w := newWorld(t)
+	p := w.make()
+	w.volume.Free = gib
+	if saved, err := p.Save(t.Context(), w.data); err == nil || !strings.Contains(err.Error(), "enough room") {
+		t.Errorf("saved %q, %v", saved, err)
+	}
+}
+
+// Two volumes of one APFS container have different devices and the same free space.
+func TestMake_RoomIsSharedInOneContainer(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Videos/new", 1, 1)
+	w.file(w.home+"/Videos/a/film", big, 800)
+	other := w.drive + "2"
+	w.mkdir(other)
+	w.elsewhere(other, 2000)
+	w.cfg.Destinations["b"] = config.Destination{Root: other, Mirror: map[string]string{w.home + "/Videos": other + "/V"}}
+	req := w.request(w.scan(w.home))
+	req.Volume = func(root string) (mount.Volume, error) {
+		v := w.volume
+		v.Free = gib + 2*big
+		if root == other {
+			v.Device += 1000
+			v.UUID = "U-2"
+		}
+		return v, nil
+	}
+	p, err := Make(t.Context(), req)
+	w.check(err)
+	if len(p.Entries) != 2 || len(p.Destinations) != 2 || !p.Destinations[0].Short || !p.Destinations[1].Short {
+		t.Errorf("%q, %+v, %q", w.moves(p), p.Destinations, w.why(p))
+	}
+}
+
+func TestMake_NeedsRoomForEachFile(t *testing.T) {
+	w := newWorld(t)
+	for i := range 50 {
+		w.file(fmt.Sprintf("%s/tiny/%d", w.old, i), 1, 800)
+	}
+	w.check(os.Link(w.old+"/video", w.old+"/again"))
+	e := w.make().Entries[0]
+	want := w.needs()
+	if e.Needs != want || want <= 2*big+50 || e.Logical != big+10+50 {
+		t.Errorf("needs %d, want %d, logical %d", e.Needs, want, e.Logical)
+	}
+	if sum(1<<62, 1<<62) != 1<<63-1 || sum(1, 2) != 3 {
+		t.Error("sum overflows")
+	}
+}
+
+func TestSave_RulesChanged(t *testing.T) {
+	w := newWorld(t)
+	path := w.scan(w.home)
+	w.cfg.Rules.NASAfterDays++
+	p, err := Make(t.Context(), w.request(path))
+	w.check(err)
+	if _, err := p.Save(t.Context(), w.data); err == nil || !strings.Contains(err.Error(), "run: diskmap classify '"+p.Index+"'") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMake_ReasonHasTheLiveTime(t *testing.T) {
+	w := newWorld(t)
+	w.during = func() { w.file(w.old+"/sub/later", 1, 400) }
+	e := w.make().Entries[0]
+	if e.IdleDays != 400 || !strings.Contains(e.Reason, "Newest file "+e.Newest.Format("2006-01-02")+".") {
+		t.Errorf("%d days, newest %s: %s", e.IdleDays, e.Newest, e.Reason)
+	}
+}
+
+func TestMake_CountsUndecidedFolders(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Documents/half/film", big, 800)
+	w.file(w.home+"/Documents/half/closed/x", 1, 800)
+	w.check(os.Chmod(w.home+"/Documents/half/closed", 0))
+	t.Cleanup(func() { _ = os.Chmod(w.home+"/Documents/half/closed", 0o700) })
+	if p := w.make(); p.Unjudged != 1 {
+		t.Errorf("%d, %q", p.Unjudged, w.why(p))
+	}
+}
+
+func TestMake_StaysOutOfThePlaceholder(t *testing.T) {
+	w := newWorld(t)
+	cloud := w.home + "/Cloud"
+	w.file(cloud+"/a/conf.toml", 1, 1)
+	w.check(os.Symlink("Cloud/a", w.home+"/link"))
+	w.cfg.Path = w.home + "/link/conf.toml"
+	w.cfg.DataDir = cloud + "/a"
+	w.cfg.Scan.Exclude = []string{cloud + "/a/b", w.home + "/link/x", w.home + "/link"}
+	w.mirror(cloud+"/a", w.drive+"/Cloud")
+	var top unix.Stat_t
+	w.check(lstat(cloud, &top))
+	real := lstat
+	placeholder = func(st *unix.Stat_t) bool { return st.Ino == top.Ino }
+	t.Cleanup(func() { placeholder, alias = walk.Placeholder, walk.Alias })
+	alias = func(path string) string {
+		if config.Within(cloud, path) {
+			t.Errorf("looked for another path of %s", path)
+		}
+		return walk.Alias(path)
+	}
+	lstat = func(path string, st *unix.Stat_t) error {
+		if path != cloud && config.Within(cloud, path) || path == w.home+"/link/x" {
+			t.Errorf("looked at %s", path)
+		}
+		return real(path, st)
+	}
+	if p := w.make(); w.moves(p) != "folder Documents/old > Docs/old" {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+	p := planner{Plan: &Plan{}}
+	if _, err := p.locate(cloud+"/a", false); err == nil || !strings.Contains(err.Error(), "Cloud is in the cloud") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestResolve(t *testing.T) {
+	w := newWorld(t)
+	w.check(os.Symlink("../Documents/old/sub", w.home+"/Documents/up"))
+	w.check(os.Symlink(w.home+"/Documents/up/..", w.home+"/abs"))
+	w.check(os.Symlink("loop", w.home+"/loop"))
+	for path, want := range map[string]string{
+		"/":                            "/",
+		w.old:                          w.old,
+		w.home + "/Documents/up/small": w.old + "/sub/small",
+		w.home + "/abs/video":          w.old + "/video",
+	} {
+		if at, st, err := resolve(path); err != nil || at != want || st.Ino == 0 {
+			t.Errorf("%s: %s, %v", path, at, err)
+		}
+	}
+	for path, want := range map[string]error{w.home + "/loop": unix.ELOOP, w.home + "/none/x": unix.ENOENT, w.home + "/new/x": unix.ENOTDIR} {
+		if at, _, err := resolve(path); !errors.Is(err, want) {
+			t.Errorf("%s: %s, %v", path, at, err)
+		}
+	}
+}
+
+func TestCheckTarget_ManyNames(t *testing.T) {
+	w := newWorld(t)
+	var names []string
+	for i := range 4000 {
+		w.file(fmt.Sprintf("%s/V/%s %d", w.drive, composed, i), 1, 1)
+		names = append(names, fmt.Sprintf("%s %d", composed, i+4000))
+	}
+	for _, same := range namesOf(names) {
+		if len(same) > 1 {
+			t.Fatalf("%d names have the same key", len(same))
+		}
+	}
+	e := Entry{Kind: Files, Destination: w.drive + "/V", names: names}
+	d := &Destination{Root: w.drive, volume: w.volume}
+	start := time.Now()
+	if err := checkTarget(t.Context(), d, e); err != nil || time.Since(start) > 5*time.Second {
+		t.Errorf("%v after %s", err, time.Since(start))
+	}
+	e.names = append(e.names, strings.ToUpper(decomposed)+" 7")
+	if err := checkTarget(t.Context(), d, e); err == nil {
+		t.Error("missed the same name in another form")
+	}
+}
+
+// Names that could be the same must have the same key, or they are never compared.
+func TestNames_FindsWhatSameNameFinds(t *testing.T) {
+	all := []string{"a", "A", "K", "\u212a", "s", "\u017f", "\u03b1\u0345", "\u1fb3", composed, decomposed, "CAF\u00c9", "cafe", "\u1ec7", "e\u0323\u0302",
+		"\ud55c", "\u1112\u1161\u11ab", "\u30ac", "\u30ab\u3099", "\xff", "\xfe", ""}
+	for _, a := range all {
+		for _, b := range all {
+			if _, found := namesOf([]string{a}).find(b); found != sameName(a, b) || strings.EqualFold(a, b) && !found {
+				t.Errorf("%+q and %+q: found %v", a, b, found)
+			}
+		}
+	}
+}

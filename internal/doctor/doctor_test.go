@@ -428,3 +428,13 @@ func write(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 }
+
+func TestFindings_MirrorWithoutRoot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.toml")
+	write(t, path, "[destinations.nas.mirror]\n'/a' = '/nas/a'")
+	t.Setenv("DISKMAP_CONFIG", path)
+	got := findings(Probes{Timeout: time.Minute})
+	if len(got) != 1 || got[0].Level != Fail || !strings.Contains(got[0].Message, "destinations.nas.mirror: root is not set") {
+		t.Errorf("findings %+v", got)
+	}
+}

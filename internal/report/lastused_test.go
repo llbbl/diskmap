@@ -20,7 +20,7 @@ import (
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
-const big = largeFile + 1
+const big = LargeFile + 1
 
 // live creates sparse files, all last changed 400 days ago, in a home folder of their own.
 // Their index says that each takes up 1 GiB more than the one after it.
@@ -213,10 +213,10 @@ func TestPage_ShowsDatesInLocalTime(t *testing.T) {
 }
 
 func TestPage_AsksOnlyAboutLargeFiles(t *testing.T) {
-	path := build(t, now, []string{"/"}, file(home+"/a/exact", largeFile, 400), file(home+"/a/x", 2*gib, 1), file(home+"/b/exact", largeFile, 400),
+	path := build(t, now, []string{"/"}, file(home+"/a/exact", LargeFile, 400), file(home+"/a/x", 2*gib, 1), file(home+"/b/exact", LargeFile, 400),
 		file(home+"/b/c/small", gib/16, 400))
 	small := rules
-	small.MinUnusedSize = largeFile
+	small.MinUnusedSize = LargeFile
 	classified(t, path, small)
 	r := open(t, path, func(context.Context, []string) ([]time.Time, error) {
 		t.Error("asked")

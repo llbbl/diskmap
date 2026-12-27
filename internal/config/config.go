@@ -4,8 +4,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -32,6 +34,8 @@ type Destination struct {
 	RustTargets string `toml:"rust_targets"`
 	// VolumeUUID is optional and identifies the volume expected at Root.
 	VolumeUUID string `toml:"volume_uuid"`
+	// Mirror maps folders to where their contents are archived, each inside Root.
+	Mirror map[string]string `toml:"mirror"`
 }
 
 // Path returns the config file to use. The first variable that is set wins even
@@ -59,7 +63,8 @@ func Load() (*Config, error) {
 	cfg := &Config{Path: path}
 	cfg.Scan.OneFilesystem = true
 	cfg.Rules = defaultRules()
-	if _, err := toml.DecodeFile(path, cfg); err != nil {
+	md, err := toml.DecodeFile(path, cfg)
+	if err != nil {
 		return nil, fmt.Errorf("load config %s: %w", path, err)
 	}
 	if err := cfg.Rules.check(); err != nil {
@@ -85,6 +90,13 @@ func Load() (*Config, error) {
 		if d.RustTargets, err = expand(d.RustTargets); err != nil {
 			return nil, fmt.Errorf("config destinations.%s.rust_targets: %w", name, err)
 		}
+		// The decoder ignores any other value instead of a table. Dotted keys make a table without a type.
+		if key := []string{"destinations", name, "mirror"}; md.IsDefined(key...) && !slices.Contains([]string{"Hash", ""}, md.Type(key...)) {
+			return nil, fmt.Errorf("config destinations.%s.mirror: must be a table of folders", name)
+		}
+		if d.Mirror, err = d.expandMirror(); err != nil {
+			return nil, fmt.Errorf("config destinations.%s.mirror: %w", name, err)
+		}
 		cfg.Destinations[name] = d
 	}
 	return cfg, nil
@@ -107,6 +119,32 @@ func (c *Config) RustTargets() (Destination, error) {
 		return Destination{}, fmt.Errorf("config: exactly one destination must set rust_targets, found %d", len(found))
 	}
 	return found[0], nil
+}
+
+func (d Destination) expandMirror() (map[string]string, error) {
+	if len(d.Mirror) > 0 && d.Root == "" {
+		return nil, errors.New("root is not set for this destination")
+	}
+	mirror := map[string]string{}
+	for _, key := range slices.Sorted(maps.Keys(d.Mirror)) {
+		source, err := expand(key)
+		if err != nil {
+			return nil, err
+		}
+		target, err := expand(d.Mirror[key])
+		switch {
+		case err != nil:
+			return nil, err
+		case source == "" || target == "":
+			return nil, errors.New("a folder is empty")
+		case !Within(d.Root, target):
+			return nil, fmt.Errorf("%s must be inside root", target)
+		case mirror[source] != "":
+			return nil, fmt.Errorf("%s is listed twice", source)
+		}
+		mirror[source] = target
+	}
+	return mirror, nil
 }
 
 // Within reports whether path is dir or below it, comparing whole path components.
