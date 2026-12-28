@@ -180,7 +180,8 @@ func (p *planner) locate(path string, files bool) (source, error) {
 		}
 	}
 	for _, r := range p.ways {
-		if slices.Equal(r.keys, keys) {
+		// Moving only the files of a folder leaves the folder and its links in place.
+		if !files && slices.Equal(r.keys, keys) {
 			return s, errors.New("it is " + r.what)
 		}
 	}

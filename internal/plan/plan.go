@@ -296,8 +296,8 @@ func (p *planner) protectAll(paths []string, verb string, target bool) error {
 	return nil
 }
 
-// protect keeps path, what it leads to and what it is read through out of every entry. What is below a
-// cloud placeholder needs no protection, because a placeholder is never part of an entry.
+// protect keeps path, what it leads to and what it is read through out of every entry. It doesn't look
+// below a cloud placeholder, which would download it, so where a path leads from there is not kept.
 func (p *planner) protect(path string, why keep) error {
 	dir, st, err := resolve(filepath.Dir(path))
 	var way []string

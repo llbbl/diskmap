@@ -826,7 +826,7 @@ func TestMake_Protected(t *testing.T) {
 			w.file(w.home+"/kept/x", 1, 1)
 			w.check(os.Symlink("Documents/old/../../kept/x", w.home+"/link"))
 			return w.home + "/link"
-		}, nil, "it is "},
+		}, nil, "it is something on the way to "},
 		"by a link that leaves the folder above by ..": {func(w *world) string {
 			w.file(w.home+"/kept/x", 1, 1)
 			w.check(os.Symlink("Documents/../kept/x", w.home+"/link"))
@@ -918,6 +918,20 @@ func TestMake_LinkOnTheWayToProtectedIsNoFolder(t *testing.T) {
 	w.cfg.Destinations["nas"] = config.Destination{Root: link + "/drive", Mirror: map[string]string{w.home + "/Documents": link + "/drive/Docs"}}
 	w.cfg.Protect.Paths = []string{link + "/kept"}
 	if p := w.make(); len(p.Entries) != 1 {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+// Only the files in the folder move, so a folder that a protected path leaves by ".." stays.
+func TestMake_FilesOnlyOnTheWayToProtected(t *testing.T) {
+	w := newWorld(t)
+	w.mirror(w.home+"/Videos", w.drive+"/Videos")
+	w.file(w.home+"/Videos/film", big, 800)
+	w.file(w.home+"/Videos/app/go.mod", 5, 1)
+	w.file(w.home+"/kept/x", 1, 1)
+	w.check(os.Symlink("Videos/../kept/x", w.home+"/link"))
+	w.cfg.Protect.Paths = []string{w.home + "/link"}
+	if p := w.make(); !strings.Contains(w.moves(p), "files Videos > Videos") {
 		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
 	}
 }
