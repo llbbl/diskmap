@@ -25,6 +25,26 @@ test *args:
 test-race *args:
     @just --justfile {{ quote(justfile()) }} _go test -race -count=1 -timeout 5m "$@"
 
+# Run the tests with only a sample of the longest tables of internal/apply
+test-short *args:
+    @just --justfile {{ quote(justfile()) }} _go test -short -count=1 -timeout 5m "$@"
+
+# Run one area of internal/apply: check, run, earlier or remove, for example `just test-apply earlier -race`
+test-apply area *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case $1 in
+    check) prefix=TestCheck_ ;;
+    run) prefix=TestRun_ ;;
+    earlier) prefix=TestEarlier_ ;;
+    remove) prefix=TestRemove_ ;;
+    *)
+        echo "The area must be check, run, earlier or remove, not \"$1\"." >&2
+        exit 1
+        ;;
+    esac
+    just --justfile {{ quote(justfile()) }} _go test -count=1 -timeout 5m -run "^$prefix" "${@:2}" ./internal/apply
+
 # Run go vet
 vet *args:
     @just --justfile {{ quote(justfile()) }} _go vet "$@"

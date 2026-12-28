@@ -149,6 +149,12 @@ func (a *attack) step(name string) {
 	}
 }
 
+func (a *attack) request() Request {
+	req := a.world.request()
+	req.step = a.step
+	return req
+}
+
 func newAttack(t *testing.T, kind plan.Kind) *attack {
 	t.Helper()
 	a := &attack{world: copied(t, kind), last: "b", recorded: map[string]uint64{}, mine: map[string]string{}, removed: map[string]bool{}, taken: map[string]bool{},
@@ -167,8 +173,6 @@ func newAttack(t *testing.T, kind plan.Kind) *attack {
 	}
 	must(t, os.CopyFS(a.base+"/fake", os.DirFS(a.drive)))
 	rewrite(t, a.base+"/fake/0/"+a.last)
-	hook = a.step // the fixture puts both back
-	transferHook = func(step, path string) { a.step(step + " " + path) }
 	return a
 }
 

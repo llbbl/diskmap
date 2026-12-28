@@ -37,6 +37,9 @@ func must(t *testing.T, errs ...error) {
 	}
 }
 
+// hook gets the steps of every job from newJob.
+var hook = func(step, path string) {}
+
 func write(path, content string) error { return os.WriteFile(path, []byte(content), 0o644) }
 
 // newJob returns a job with an empty source and root on the same volume, which seems to have a lot of room.
@@ -57,7 +60,7 @@ func newJob(t *testing.T, kind plan.Kind) Job {
 	var st unix.Stat_t
 	must(t, unix.Lstat(base+"/root", &st))
 	return Job{ID: "MOVE1", Source: base + "/source", Kind: kind, Root: base + "/root", Dev: uint64(st.Dev), Ino: st.Ino,
-		Target: base + "/root/archive/old/source"}
+		Target: base + "/root/archive/old/source", Hook: func(step, path string) { hook(step, path) }}
 }
 
 // strictRename refuses folders that aren't writable, as older versions of macOS do.
