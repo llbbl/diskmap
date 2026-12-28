@@ -80,11 +80,11 @@ const (
 	ManualReview TagKind = "review"
 )
 
-// UserFiles is the rule of a user data folder that also has other things below it. Only the
-// files directly inside it are user data; its other folders have tags of their own.
-const UserFiles = "files"
+// OwnFiles is the rule of a user data or cache folder that also has other things below it. The tag
+// covers only the files directly inside it; its other folders have tags of their own.
+const OwnFiles = "files"
 
-// Tag classifies a folder with everything below it, unless its rule is UserFiles.
+// Tag classifies a folder with everything below it, unless its rule is OwnFiles.
 type Tag struct {
 	Dir     int64
 	Kind    TagKind
@@ -421,7 +421,7 @@ const tagTotals = `
 	FROM (SELECT dir_id, sum(allocated) AS allocated, max(mtime) AS newest_mtime
 		FROM (SELECT dir_id, max(f.allocated) AS allocated, max(mtime) AS mtime,
 				ino IS NOT NULL AND nlink IS NOT 1 AS linked
-			FROM dir_tags JOIN files f USING (dir_id) WHERE kind = ? AND rule = ?
+			FROM dir_tags JOIN files f USING (dir_id) WHERE rule = ?
 			GROUP BY dir_id, linked, IIF(linked, dev, 0), IIF(linked, ino, f.rowid))
 		GROUP BY dir_id) own
 	WHERE own.dir_id = dir_tags.dir_id`
@@ -494,7 +494,7 @@ func writeClassification(ctx context.Context, path, scan string, c Classificatio
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, tagTotals, string(UserData), UserFiles); err != nil {
+	if _, err := tx.ExecContext(ctx, tagTotals, OwnFiles); err != nil {
 		return err
 	}
 	return tx.Commit()

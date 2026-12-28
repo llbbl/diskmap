@@ -89,7 +89,7 @@ var otherCache = &rule{kind: index.ToolCache, name: "other"}
 // place is what is known about a path before looking at the index.
 type place struct {
 	rule  *rule
-	flags flags // homeDir, aboveHome, library, programs or cacheParent
+	flags flags // homeDir, aboveHome, library, programs, cacheParent or cacheFiles
 }
 
 const dataVolume = index.DataVolume
@@ -118,10 +118,10 @@ func places(home string) map[string]place {
 		for _, home := range []string{home, filepath.Join(dataVolume, home)} {
 			add(filepath.Join(home, "Library"), place{flags: library})
 			add(filepath.Join(home, "Library/Caches"), place{flags: cacheParent})
-			add(filepath.Join(home, "Library/Caches/pypoetry"), place{flags: cacheParent})
+			add(filepath.Join(home, "Library/Caches/pypoetry"), place{flags: cacheParent | cacheFiles})
 			add(filepath.Join(home, "Applications"), place{flags: programs})
 			add(filepath.Join(home, ".cache"), place{flags: cacheParent})
-			add(filepath.Join(home, ".cache/pypoetry"), place{flags: cacheParent})
+			add(filepath.Join(home, ".cache/pypoetry"), place{flags: cacheParent | cacheFiles})
 			add(filepath.Join(home, "Library/Application Support"),
 				place{rule: &rule{kind: index.ManualReview, name: "application-support"}})
 			for path, name := range cachePaths {

@@ -17,7 +17,7 @@ CREATE TABLE projects (
 	unknown TEXT, -- one of the Unknown constants: why there is no last_activity
 	CHECK ((last_activity IS NULL) = (unknown IS NOT NULL))
 );
--- No tagged folder is inside another one, except below a user folder with the rule 'files'.
+-- No tagged folder is inside another one, except below one with the rule 'files'.
 CREATE TABLE dir_tags (
 	dir_id INTEGER PRIMARY KEY,
 	kind TEXT NOT NULL, -- one of the TagKind constants

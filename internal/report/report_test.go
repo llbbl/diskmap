@@ -446,6 +446,24 @@ func TestOpen_Unclassified(t *testing.T) {
 	}
 }
 
+func TestOpen_FilesInThePoetryCache(t *testing.T) {
+	poetry := home + "/.cache/pypoetry"
+	r := of(t, file(poetry+"/artifacts/x", 2*gib, 500), file(poetry+"/virtualenvs/x", 3*gib, 500), file(poetry+"/x", gib, 500), file(poetry+"/y", 5, 500))
+	rows := page(t, r, Caches)
+	same(t, "caches", lines(rows), fmt.Sprintf("%s/virtualenvs %d", poetry, 3*gib), fmt.Sprintf("%s/artifacts %d", poetry, 2*gib), fmt.Sprintf("%s %d", poetry, gib+5))
+	for _, row := range rows {
+		if row.FilesOnly != (row.Path == poetry) {
+			t.Errorf("%+v", row)
+		}
+	}
+	if total := r.Total(Caches, 0); total.Allocated != 6*gib+5 {
+		t.Errorf("total = %v", total)
+	}
+	if total := r.Total(Unused, 0); total.Rows != 0 {
+		t.Errorf("unused = %v", total)
+	}
+}
+
 func TestPage_NoOverlapAndNoWrites(t *testing.T) {
 	var items []item
 	for i := range 7 {

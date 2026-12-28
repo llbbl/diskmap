@@ -269,9 +269,9 @@ func TestRun_HomeFolder(t *testing.T) {
 		home + "/go/pkg/mod/x/go.mod@1", home + "/go/bin/x@1",
 		home + "/.go/pkg/mod/x/go.mod@1", home + "/.go/src/app/go.mod@1", home + "/.go/src/app/node_modules/x@1",
 		home + "/.bun/install/cache/x/package.json@1", home + "/.nuget/packages/x@1", home + "/.gradle/caches/x@1", home + "/.cache/uv/x@1",
-		home + "/.cache/pypoetry/virtualenvs/x/pyvenv.cfg@1", home + "/.cache/pypoetry/artifacts/x@1",
+		home + "/.cache/pypoetry/virtualenvs/x/pyvenv.cfg@1", home + "/.cache/pypoetry/artifacts/x@1", home + "/.cache/pypoetry/loose@1",
 		home + "/Library/Caches/pypoetry/virtualenvs/venv/pyvenv.cfg@1", home + "/Library/Caches/pypoetry/virtualenvs/venv/x/pyproject.toml@1",
-		home + "/Library/Caches/pypoetry/cache/x@1", home + "/Library/Caches/pypoetry/artifacts/x@1",
+		home + "/Library/Caches/pypoetry/cache/x@1", home + "/Library/Caches/pypoetry/artifacts/x@1", home + "/Library/Caches/pypoetry/loose@1",
 		home + "/Library/Caches/go-build/x@1", home + "/Library/Caches/app/node_modules/x@1",
 		home + "/Library/pnpm/store/x@1", home + "/Library/Preferences/x@1",
 		home + "/Library/Application Support/editor/package.json@1", home + "/Library/Application Support/editor/node_modules/x@1",
@@ -285,6 +285,7 @@ func TestRun_HomeFolder(t *testing.T) {
 		home + "/.cache/go-build: cache go-build",
 		home + "/.cache/pypoetry/artifacts: cache other",
 		home + "/.cache/pypoetry/virtualenvs: cache poetry-envs",
+		home + "/.cache/pypoetry: cache files",
 		home + "/.cache/some: cache other",
 		home + "/.cache/uv: cache uv",
 		home + "/.cache: user files",
@@ -303,6 +304,7 @@ func TestRun_HomeFolder(t *testing.T) {
 		home + "/Library/Caches/pypoetry/artifacts: cache other",
 		home + "/Library/Caches/pypoetry/cache: cache other",
 		home + "/Library/Caches/pypoetry/virtualenvs: cache poetry-envs",
+		home + "/Library/Caches/pypoetry: cache files",
 		home + "/Library/pnpm/store: cache pnpm",
 		home + "/Work/empty: user folder",
 		home + "/Work/notes: user folder (incomplete)",
@@ -352,6 +354,9 @@ func TestRun_RootsInsideSomething(t *testing.T) {
 		"cache folder of Poetry": {
 			roots: []string{home + "/.cache/pypoetry"}, entries: []string{home + "/.cache/pypoetry/cache/x@1", home + "/.cache/pypoetry/virtualenvs/x@1"},
 			tags: []string{home + "/.cache/pypoetry/cache: cache other", home + "/.cache/pypoetry/virtualenvs: cache poetry-envs"}},
+		"only files in the cache folder of Poetry": {
+			roots: []string{home}, entries: []string{home + "/.cache/pypoetry/x@1", home + "/Library/Caches/pypoetry/pyproject.toml@1"},
+			tags: []string{home + "/.cache/pypoetry: cache files", home + "/Library/Caches/pypoetry: cache files"}},
 		"below the environments of Poetry": {
 			roots: []string{home + "/.cache/pypoetry/virtualenvs/x"}, entries: []string{home + "/.cache/pypoetry/virtualenvs/x/pyproject.toml@1"},
 			tags: []string{home + "/.cache/pypoetry/virtualenvs/x: cache poetry-envs"}},

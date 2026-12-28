@@ -112,7 +112,7 @@ func Run(ctx context.Context, req Request, progress func(Progress)) (Result, err
 	return res, nil
 }
 
-type flags uint32
+type flags uint64
 
 const (
 	exists flags = 1 << iota
@@ -123,6 +123,7 @@ const (
 	library   // ~/Library or below it
 	programs  // a folder with installed programs, such as ~/.vscode, /usr or an app, or below it
 	cacheParent
+	cacheFiles // the files directly in it are a cache too
 	inHome
 	gitDir
 	gitLogs
@@ -440,7 +441,7 @@ func (c *classifier) rollUp(n *node) {
 	if n.has(inside) {
 		return
 	}
-	if n.has(tagged | project | library | mixed) {
+	if n.has(tagged | project | library | mixed | cacheFiles) {
 		p.flags |= mixed
 	}
 	if !n.has(tagged) {
@@ -464,6 +465,11 @@ func (c *classifier) collect() (projects []index.Project, tags []index.Tag) {
 			tags = append(tags, tag)
 		case n.has(project):
 			projects = append(projects, c.project(id))
+		case n.has(cacheFiles):
+			if n.has(hasFiles) {
+				tag.Kind, tag.Rule, tag.Incomplete = index.ToolCache, index.OwnFiles, !c.recorded || n.has(missing)
+				tags = append(tags, tag)
+			}
 		case n.owner != 0 || !n.has(inHome) || n.has(library|inGit):
 		case p.has(covered):
 			n.flags |= covered
@@ -472,7 +478,7 @@ func (c *classifier) collect() (projects []index.Project, tags []index.Tag) {
 			tag.Kind, tag.Rule = index.UserData, "folder"
 			tags = append(tags, tag)
 		case n.has(hasFiles):
-			tag.Kind, tag.Rule, tag.Incomplete = index.UserData, index.UserFiles, !c.recorded || n.has(missing)
+			tag.Kind, tag.Rule, tag.Incomplete = index.UserData, index.OwnFiles, !c.recorded || n.has(missing)
 			tags = append(tags, tag)
 		}
 	}
