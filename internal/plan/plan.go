@@ -41,6 +41,9 @@ type Request struct {
 	LastUsed report.LastUsed                         // nil if the system has no such dates
 	Volume   func(root string) (mount.Volume, error) // nil for mount.Lookup
 
+	// Freed is what the caller removes before it copies, by the total size of the volume. It counts as free.
+	Freed map[uint64]int64
+
 	only *Entry // the only one to look for, or nil for all
 }
 
@@ -62,6 +65,7 @@ type Plan struct {
 
 	lookup func(root string) (mount.Volume, error)
 	file   fs.FileInfo // of the index that the plan was made from
+	freed  map[uint64]int64
 }
 
 // Destination is a drive or share that entries would go to.
@@ -218,7 +222,7 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 	p := &planner{Request: req, report: r, protected: map[fileID]keep{}, routes: map[fileID][]route{}, known: map[string]*Destination{},
 		Plan: &Plan{Format: format, ID: rand.Text(), Created: time.Now(), Index: path, ScanID: r.Summary.ID, ScanEnded: r.Summary.FinishedAt,
 			Destinations: []*Destination{}, Entries: []Entry{}, About: r.About(), RulesChanged: r.RulesChanged,
-			Unjudged: r.Undecided, lookup: req.Volume, file: r.File()}}
+			Unjudged: r.Undecided, lookup: req.Volume, file: r.File(), freed: req.Freed}}
 	if err := p.loadConfig(); err != nil {
 		return nil, err
 	}
@@ -508,14 +512,15 @@ func (p *Plan) refresh(ctx context.Context) error {
 		return err
 	}
 	// Volumes of one APFS container, and shares of one pool, share their free space. All that shows
-	// is the same total size, and a false match only asks for too much room.
+	// is the same total size. A false match asks for too much room, or lets what is freed on one drive hide that
+	// another is short, and then the check before the copy stops the run, because that has no Freed.
 	need := map[uint64]int64{}
 	for i, d := range p.Destinations {
 		d.update(all[i].volume, all[i].err)
 		need[d.volume.Total] = sum(need[d.volume.Total], d.Need)
 	}
 	for _, d := range p.Destinations {
-		d.Short = d.Problem == "" && need[d.volume.Total] > d.Free-Margin
+		d.Short = d.Problem == "" && need[d.volume.Total] > sum(d.Free, p.freed[d.volume.Total])-Margin
 	}
 	return nil
 }

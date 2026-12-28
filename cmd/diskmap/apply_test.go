@@ -238,7 +238,7 @@ func TestApply_OriginalGone(t *testing.T) {
 		var out strings.Builder
 		err := applyPlan(t.Context(), append([]string{path}, args...), longAgo, volume, &out)
 		if all := out.String() + fmt.Sprint(err); strings.Contains(all, "still there") || strings.Contains(all, "Nothing was deleted") ||
-			strings.Contains(all, "\ndiskmap didn't change or delete any original.\n") != says {
+			strings.Contains(all, "\ndiskmap didn't change or delete any original.\n") != says || strings.HasPrefix(all, "Warning: the staged copy of ") != (err != nil) {
 			t.Errorf("printed\n%s", all)
 		}
 		return err
@@ -330,7 +330,7 @@ func TestApply_Copies(t *testing.T) {
 	}
 	interrupted(t, base, file.Hash, file.Entries()[0])
 	printed, err := try()
-	expect(printed+fmt.Sprint(err), err, true, "Interrupted before. The next run cleans up or finishes these first:\n", "the plan no longer holds:\n  ~/Documents/")
+	expect(printed+fmt.Sprint(err), err, true, "Interrupted before. A run finishes these, or cleans them up if the plan holds:\n", "the plan no longer holds:\n  ~/Documents/")
 	printed, err = try("--approve", file.Code)
 	expect(printed+fmt.Sprint(err), err, true, "Nothing was copied.\nNot copied:\n  ~/Documents/", "\n"+originalsUntouched+"\nthe plan no longer holds:\n  ~/Documents/")
 	if err := os.Rename(second+"2", second); err != nil {

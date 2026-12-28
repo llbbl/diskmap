@@ -799,7 +799,7 @@ func Discard(j Job) (err error) {
 
 // byHand is for a staging folder that Discard doesn't recognize, which can also be its own after a power loss.
 func byHand(err error) error {
-	return fmt.Errorf("%w. If nothing in that folder is yours, you can delete it by hand", err)
+	return fmt.Errorf("%w. You can delete that folder by hand if nothing in it is yours and you don't need this copy any more", err)
 }
 
 // unpublished returns an error if single files of the move are at the target already.

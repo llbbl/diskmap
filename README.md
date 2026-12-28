@@ -255,8 +255,10 @@ diskmap apply <plan> --approve <code>   # copy
   extended attributes aren't compared again, and a `.DS_Store` can be missing, or new at the target, because of Finder.
   If anything else differs, the run stops, changes nothing and names what is left. Keep that until you know that an
   intact copy of each file exists, because you can have removed the originals since.
-- What another plan file left unfinished is cleaned up or finished if possible, or else stays, with a warning. It only stops
-  a run that needs the same target.
+- What an interrupted run left in the staging folder is only removed by a run of the same plan file, once the originals have
+  passed its check. That compares their names, kinds, sizes and times, but doesn't read them.
+- What another plan file left unfinished is finished if a part of it is at its target already, or else it stays, with a
+  warning. It only stops a run that needs the same target.
 - Folders that have to be made above a target are private to you. Names, times, links, hard links and extended attributes must
   arrive. Permissions and owners are kept if the destination allows it.
 
