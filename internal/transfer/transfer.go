@@ -621,10 +621,6 @@ func (s *staged) publishFolder(to *os.File, name string, waiting bool) error {
 		if err := free(to, name); err != nil {
 			return err
 		}
-		// A folder that isn't writable can't get another parent.
-		if err := s.chmod(s.dir, data, func(mode uint32) uint32 { return mode | 0o200 }); err != nil {
-			return err
-		}
 		hook("publish", name)
 		if err := move(s.dir, data, to, name); err != nil {
 			return err
@@ -643,8 +639,8 @@ func (s *staged) publishFolder(to *os.File, name string, waiting bool) error {
 			return err
 		}
 	}
-	// An earlier try may have been stopped before this.
-	if err := s.chmod(to, name, func(mode uint32) uint32 {
+	// The staged folder was writable. An earlier try may have been stopped before this.
+	if err := chmod(to, name, s.dev, func(mode uint32) uint32 {
 		if was := mode & 0o777 &^ 0o200; mode&0o200 != 0 && (was == s.mode&0o777 || was == narrowed(s.mode)&0o777) {
 			return mode &^ 0o200
 		}
@@ -656,8 +652,8 @@ func (s *staged) publishFolder(to *os.File, name string, waiting bool) error {
 }
 
 // chmod changes the permissions of a folder in dir if change returns others.
-func (s *staged) chmod(dir *os.File, name string, change func(uint32) uint32) error {
-	f, err := openFolder(dir, name, s.dev)
+func chmod(dir *os.File, name string, dev uint64, change func(uint32) uint32) error {
+	f, err := openFolder(dir, name, dev)
 	if err != nil {
 		return err
 	}

@@ -52,10 +52,23 @@ func newJob(t *testing.T, kind plan.Kind) Job {
 		})
 	})
 	replace(t, &lookup, func(string) (mount.Volume, error) { return mount.Volume{Free: 1 << 50}, nil })
+	replace(t, &rename, strictRename)
 	var st unix.Stat_t
 	must(t, unix.Lstat(base+"/root", &st))
 	return Job{ID: "MOVE1", Source: base + "/source", Kind: kind, Root: base + "/root", Dev: uint64(st.Dev), Ino: st.Ino,
 		Target: base + "/root/archive/old/source"}
+}
+
+// strictRename refuses folders that aren't writable, as older versions of macOS do.
+func strictRename(from int, name string, to int, newName string) error {
+	var st unix.Stat_t
+	if err := unix.Fstatat(from, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if kindOf(&st) == unix.S_IFDIR && st.Mode&0o200 == 0 {
+		return unix.EACCES
+	}
+	return renameNew(from, name, to, newName)
 }
 
 func (j Job) entry() string { return j.Root + "/" + stagingName + "/" + j.ID }
@@ -226,7 +239,9 @@ func TestCopyAndPublish_KeepsEverything(t *testing.T) {
 	checkFiles(t, j, files, len(before))
 	// The large file has three names, and each counts. The last number is what only this system has.
 	recorded(t, j, files, 9, 3*3_200_000+3+1+9+(5<<20+3)+15+15+map[string]int64{"darwin": 1 + 3, "linux": 13}[runtime.GOOS])
-	equal(t, "staged copy", plain, snapshot(t, j.entry()+"/data", false))
+	staged := snapshot(t, j.entry()+"/data", false)
+	staged["."] = strings.Replace(staged["."], "40755 ", "40555 ", 1) // it stays writable until Publish
+	equal(t, "staged copy", plain, staged)
 
 	must(t, Publish(j))
 	equal(t, "published copy", plain, snapshot(t, j.Target, false))
@@ -318,7 +333,7 @@ func TestCopyAndPublish_SingleFiles(t *testing.T) {
 		if calls++; calls == 2 {
 			return unix.EIO
 		}
-		return renameNew(from, name, to, newName)
+		return strictRename(from, name, to, newName)
 	})
 	if err := Publish(j); !errors.Is(err, unix.EIO) {
 		t.Fatalf("interrupted Publish: %v", err)
@@ -1102,7 +1117,7 @@ func TestDiscard_AfterPartOfPublish(t *testing.T) {
 		if calls++; calls == 2 {
 			return unix.EIO
 		}
-		return renameNew(from, name, to, newName)
+		return strictRename(from, name, to, newName)
 	})
 	if err := Publish(j); !errors.Is(err, unix.EIO) {
 		t.Fatal(err)
@@ -1164,7 +1179,7 @@ func TestPublish_ReadOnlyAfterInterruption(t *testing.T) {
 	must(t, err)
 	func() {
 		replace(t, &rename, func(from int, name string, to int, newName string) error {
-			return errors.Join(renameNew(from, name, to, newName), unix.EIO)
+			return errors.Join(strictRename(from, name, to, newName), unix.EIO)
 		})
 		if err := Publish(j); !errors.Is(err, unix.EIO) || !exists(j.Target) {
 			t.Fatal(err)
@@ -1190,7 +1205,7 @@ func (j Job) trace(t *testing.T) func(do error) string {
 	t.Cleanup(func() { hook = func(string, string) {} })
 	replace(t, &rename, func(from int, name string, to int, newName string) error {
 		log = append(log, "rename "+name+" "+newName)
-		return renameNew(from, name, to, newName)
+		return strictRename(from, name, to, newName)
 	})
 	real := flushOne
 	replace(t, &flushOne, func(f *os.File, drive bool) error {
@@ -1236,7 +1251,7 @@ func TestFlushes_Folder(t *testing.T) {
 		"opened a", "flush @/partial/a", "copied a",
 		"opened dir/b", "flush @/partial/dir/b", "copied dir/b", "copied dir/hard", "flush @/partial/dir", "copied dir",
 		"copied link", "opened z", "flush @/partial/z", "copied z",
-		"flush @/partial", "flush @/partial", "drive @", "flushed", "checked", "rename partial data", "drive @")
+		"flush @/partial", "flush @/partial", "drive @", "flushed", "checked", "rename partial data", "flush @/data", "drive @")
 	inOrder(t, "Publish", log(Publish(j)),
 		"flush .", "flush archive", "publish source", "rename data source", "flush archive/old/source", "flush @", "drive archive/old")
 	inOrder(t, "second Publish", log(Publish(j)),
@@ -1252,7 +1267,7 @@ func TestFlushes_SingleFiles(t *testing.T) {
 	inOrder(t, "Copy", log(err),
 		"listed", "flush @/marker.new", "rename marker.new marker", "flush @", "flush .diskmap-staging", "drive .",
 		"opened a", "flush @/partial/a", "copied a", "opened b", "flush @/partial/b", "copied b",
-		"flush @/partial", "drive @", "flushed", "checked", "rename partial data", "drive @")
+		"flush @/partial", "drive @", "flushed", "checked", "rename partial data", "flush @/data", "drive @")
 	inOrder(t, "Discard", log(Discard(j)),
 		"rename data partial", "drive @", "removed partial/a", "removed partial/b", "removed partial", "drive @", "drive .diskmap-staging")
 	_, err = Copy(t.Context(), j)

@@ -367,10 +367,14 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 			files = append(files, n.file())
 		}
 	})
+	// Some systems don't rename a folder that isn't writable. Publish restores the permissions.
+	if err := chmod(entry, partial, j.Dev, func(mode uint32) uint32 { return mode | 0o200 }); err != nil {
+		return nil, err
+	}
 	if err := move(entry, partial, entry, data); err != nil {
 		return nil, err
 	}
-	return files, flush(entry)
+	return files, flush(top, entry)
 }
 
 func (n *node) file() moves.File {
