@@ -1270,16 +1270,82 @@ func TestDiscard_AsksFirst(t *testing.T) {
 	}
 }
 
-func TestWaiting(t *testing.T) {
-	j := newJob(t, plan.Folder)
-	for name, want := range map[string]bool{marker: false, partial: true, data: true} {
-		path := j.entry() + "/" + name
-		must(t, os.MkdirAll(path, 0o700))
-		if got, err := Waiting(j); err != nil || got != want {
-			t.Errorf("%s: %t, %v", name, got, err)
+func TestInspect(t *testing.T) {
+	both(t, func(t *testing.T, j Job) {
+		// is checks where everything is, except for the paths in but.
+		is := func(what string, at Place, but map[string]Place) {
+			t.Helper()
+			before := snapshot(t, j.Root, true)
+			old := flushOne
+			flushOne = func(*os.File, bool) error { return errors.New("Inspect only reads") }
+			where, err := Inspect(j)
+			flushOne = old
+			must(t, err)
+			equal(t, what, before, snapshot(t, j.Root, true))
+			paths := []string{"a", "z"} // a files entry has neither links nor folders
+			if j.Kind == plan.Folder {
+				paths = append(paths, ".", "dir", "dir/b", "link")
+			}
+			for _, path := range paths {
+				want, other := but[path]
+				if !other {
+					want = at
+				}
+				if where[path] != want {
+					t.Errorf("%s: %q is at %d, want %d", what, path, where[path], want)
+				}
+			}
 		}
-		must(t, os.Remove(path))
-	}
+		refuses := func(what, want string) {
+			t.Helper()
+			if where, err := Inspect(j); !errors.As(err, new(Changed)) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %v, %v", what, where, err)
+			}
+		}
+		away := j.Root + "/away"
+		z := j.entry() + "/data/z"
+		must(t, os.Chmod(j.entry()+"/data", 0))
+		_, err := Inspect(j)
+		must(t, os.Chmod(j.entry()+"/data", 0o700))
+		if !errors.Is(err, fs.ErrPermission) || errors.As(err, new(Changed)) {
+			t.Errorf("not readable: %v", err)
+		}
+		gone := j
+		gone.Ino++
+		if _, err := Inspect(gone); err == nil || errors.As(err, new(Changed)) {
+			t.Errorf("another drive: %v", err)
+		}
+		is("nothing published", Staged, nil)
+		must(t, os.Symlink("elsewhere", j.Root+"/archive"))
+		is("something else on the way", Staged, nil)
+		must(t, os.Rename(z, away))
+		if j.Kind == plan.Files {
+			refuses("a part gone, and a link on the way", "the way to")
+		} else { // a folder is published as one, so what is gone from it isn't at the target
+			is("a part gone, and a link on the way", Staged, map[string]Place{"z": Nowhere})
+		}
+		must(t, os.Remove(j.Root+"/archive"))
+		is("a staged file gone", Staged, map[string]Place{"z": Nowhere})
+		must(t, write(z, "last"))
+		refuses("a staged file replaced", "\"data/z\"")
+		must(t, os.Rename(away, z), write(j.entry()+"/mine", ""))
+		refuses("an unknown file", "\"mine\"")
+		must(t, os.Remove(j.entry()+"/mine"), os.Rename(j.entry()+"/data", j.entry()+"/partial"))
+		refuses("a copy that is being discarded", "not complete")
+		must(t, os.Rename(j.entry()+"/partial", j.entry()+"/data"))
+		if j.Kind == plan.Files {
+			must(t, os.MkdirAll(j.Target, 0o755), os.Rename(j.entry()+"/data/a", j.Target+"/a"))
+			is("a part published", Staged, map[string]Place{"a": Published})
+		}
+		must(t, Publish(j))
+		is("published", Published, nil)
+		must(t, os.Rename(j.Target+"/z", away), write(j.Target+"/z", "last"))
+		is("a published file replaced", Published, map[string]Place{"z": Nowhere})
+		must(t, os.RemoveAll(away), os.Rename(j.Target, away), os.CopyFS(j.Target, os.DirFS(away)))
+		is("the target is a copy", Nowhere, nil)
+		must(t, os.RemoveAll(j.Target))
+		is("no target", Nowhere, nil)
+	})
 }
 
 // Without its drive, the root is an empty folder with another identity.
@@ -1641,7 +1707,17 @@ func TestDiscard_TargetUnknown(t *testing.T) {
 	if err := Discard(j); err == nil || !exists(j.entry()+"/data/a") {
 		t.Errorf("Discard can't know if z was published: %v", err)
 	}
-	must(t, os.Remove(j.Root+"/archive"))
+	must(t, os.Remove(j.Root+"/archive"), os.MkdirAll(j.Target, 0o755))
+	refuse := errors.New("refused")
+	j.Discarding = func() error { return refuse }
+	old := flushOne
+	flushOne = func(*os.File, bool) error { return errors.New("nothing is flushed before it asks") }
+	err = Discard(j)
+	flushOne = old
+	if !errors.Is(err, refuse) {
+		t.Errorf("err = %v", err)
+	}
+	j.Discarding = nil
 	j.discarded(t)
 }
 

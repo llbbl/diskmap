@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	_ "unsafe" // for go:linkname
@@ -661,6 +663,15 @@ func TestRun_TargetTaken(t *testing.T) {
 			t.Errorf("the record has %v", got)
 		}
 	})
+	t.Run("empty folder after a crash", func(t *testing.T) {
+		w := newWorld(t, plan.Folder)
+		w.crashes("verified")
+		must(t, os.MkdirAll(w.drive+"/Docs/old", 0o755))
+		_, err := w.check()
+		w.fails(err, "something is already at its target")
+		_, err = w.run(t.Context())
+		w.fails(err, "something is already at its target")
+	})
 	t.Run("one of several files", func(t *testing.T) {
 		w := newWorld(t, plan.Files)
 		foreign := w.drive + "/Videos/notes"
@@ -813,16 +824,17 @@ func TestRun_LeavesOtherDestinationsAlone(t *testing.T) {
 	}
 }
 
-// A leftover with something unknown in it stops the run, and stays as it is.
+// A leftover of another plan with something unknown in it stays as it is, and doesn't stop the run.
 func TestRun_LeftoverWithUnknownFile(t *testing.T) {
 	w := newWorld(t)
 	staging := w.begin(w.drive, "U-1")
 	w.file(staging+"/partial/mine", 1, 1)
+	left := snapshot(t, staging)
 	res, err := w.run(t.Context())
-	w.fails(err, staging, "doesn't belong to the move")
-	if len(res.Copied) != 0 || !exists(staging+"/partial/mine") || w.states()["copying"] != 1 {
-		t.Errorf("%+v, %v", res, w.states())
+	if err != nil || len(res.Copied) != 2 || w.states()["copying"] != 1 {
+		t.Errorf("%+v, %v, the record has %v", res, err, w.states())
 	}
+	equal(t, "the leftover", left, snapshot(t, staging))
 }
 
 func TestRun_CopyChangedSince(t *testing.T) {
@@ -1023,10 +1035,10 @@ func TestRun_MarkerLinesLost(t *testing.T) {
 			staging := must1(filepath.Glob(w.drive + "/.diskmap-staging/*"))[0]
 			lines := bytes.SplitAfter(must1(os.ReadFile(staging+"/marker")), []byte("\n"))
 			must(t, os.WriteFile(staging+"/marker", bytes.Join(lines[:3], nil), 0o600))
-			archive := snapshot(t, w.drive)
-			_, err := w.run(t.Context())
-			w.fails(err, staging, "by hand")
-			equal(t, "files on the drive", archive, snapshot(t, w.drive))
+			w.refused(staging, "by hand")
+			if _, err := w.check(); step == "published" && strings.Contains(err.Error(), "plan --save") {
+				t.Errorf("err = %v, but this plan counts what is there", err)
+			}
 			must(t, filepath.WalkDir(staging, func(path string, d fs.DirEntry, err error) error {
 				if err == nil && d.IsDir() {
 					err = os.Chmod(path, 0o700)
@@ -1176,70 +1188,311 @@ func rewrite(t *testing.T, path string) {
 		os.Chtimes(path, st.ModTime(), st.ModTime()))
 }
 
+// swap puts another file with the same content, size and time in place of one that file or a copy of it made.
+func swap(t *testing.T, path string) {
+	t.Helper()
+	st := must1(os.Stat(path))
+	must(t, os.WriteFile(path+".new", []byte("x"), 0o600), os.Truncate(path+".new", st.Size()),
+		os.Chtimes(path+".new", st.ModTime(), st.ModTime()), os.Rename(path+".new", path))
+}
+
+// cutMarker ends the marker of a copy early, as a power loss can.
+func cutMarker(t *testing.T, staged string) {
+	t.Helper()
+	marker := filepath.Dir(staged) + "/marker"
+	must(t, os.WriteFile(marker, bytes.Join(bytes.SplitAfter(must1(os.ReadFile(marker)), []byte("\n"))[:3], nil), 0o600))
+}
+
+// lose removes the originals of what is staged at "published clip", so that nothing else has their content.
+func (w *world) lose() {
+	w.t.Helper()
+	must(w.t, os.Remove(w.videos+"/notes"), os.Remove(w.videos+"/notes again"))
+	w.originals = snapshot(w.t, w.home)
+}
+
 // changes are what can happen to a copy that is partly at its target, with what a run says about each.
 var changes = map[string]struct {
+	kind plan.Kind
 	step string
 	do   func(t *testing.T, target, staged string)
 	want string
 }{
-	"staged file rewritten":     {"published clip", func(t *testing.T, _, staged string) { rewrite(t, staged+"/notes") }, `"notes" in the staging folder has other content`},
-	"staged file cut":           {"published clip", func(t *testing.T, _, staged string) { must(t, os.Truncate(staged+"/notes", 1)) }, `"notes" in the staging folder is not what was copied`},
-	"published file cut":        {"published clip", func(t *testing.T, target, _ string) { must(t, os.Truncate(target+"/clip", 1)) }, `"clip" at the target is not what was copied`},
-	"published name of a link":  {"published notes", func(t *testing.T, target, _ string) { rewrite(t, target+"/notes") }, `"notes again" in the staging folder has other content`},
-	"published file gone":       {"published clip", func(t *testing.T, target, _ string) { must(t, os.Remove(target+"/clip")) }, `"clip" is neither at the target nor in the staging folder`},
-	"staged file gone":          {"published clip", func(t *testing.T, _, staged string) { must(t, os.Remove(staged+"/notes")) }, `"notes" is neither at the target nor in the staging folder`},
-	"something else in the way": {"published clip", func(t *testing.T, target, _ string) { must(t, os.WriteFile(target+"/notes", nil, 0o600)) }, `something else is at the target as "notes"`},
+	"staged file rewritten":     {plan.Files, "published clip", func(t *testing.T, _, staged string) { rewrite(t, staged+"/notes") }, `"notes" in the staging folder has other content`},
+	"staged file cut":           {plan.Files, "published clip", func(t *testing.T, _, staged string) { must(t, os.Truncate(staged+"/notes", 1)) }, `"notes" in the staging folder is not what was copied`},
+	"published file cut":        {plan.Files, "published clip", func(t *testing.T, target, _ string) { must(t, os.Truncate(target+"/clip", 1)) }, `"clip" at the target is not what was copied`},
+	"published name of a link":  {plan.Files, "published notes", func(t *testing.T, target, _ string) { rewrite(t, target+"/notes") }, `"notes again" in the staging folder has other content`},
+	"published file gone":       {plan.Files, "published clip", func(t *testing.T, target, _ string) { must(t, os.Remove(target+"/clip")) }, `"clip" is neither at the target nor in the staging folder`},
+	"staged file gone":          {plan.Files, "published clip", func(t *testing.T, _, staged string) { must(t, os.Remove(staged+"/notes")) }, `"notes" is neither at the target nor in the staging folder`},
+	"something else in the way": {plan.Files, "published clip", func(t *testing.T, target, _ string) { must(t, os.WriteFile(target+"/notes", nil, 0o600)) }, `something else is at the target as "notes"`},
+	"all published files gone": {plan.Files, "published clip", func(t *testing.T, target, _ string) {
+		must(t, os.Remove(target+"/clip"), os.Remove(target+"/.DS_Store"))
+	}, `"clip" is neither at the target nor in the staging folder`},
+	"published file replaced": {plan.Files, "published clip", func(t *testing.T, target, _ string) { swap(t, target+"/clip") }, `"clip" at the target is not what was copied`},
+	"published file replaced, Finder file gone": {plan.Files, "published clip", func(t *testing.T, target, _ string) {
+		swap(t, target+"/clip")
+		must(t, os.Remove(target+"/.DS_Store"))
+	}, `"clip" at the target is not what was copied`},
+	"staged file replaced":        {plan.Files, "published clip", func(t *testing.T, _, staged string) { swap(t, staged+"/notes") }, `"data/notes" doesn't belong to the move`},
+	"replaced, nothing staged":    {plan.Files, "published", func(t *testing.T, target, _ string) { swap(t, target+"/clip") }, `"clip" at the target is not what was copied`},
+	"unknown file in the staging": {plan.Files, "published clip", func(t *testing.T, _, staged string) { must(t, os.WriteFile(staged+"/mine", nil, 0o600)) }, `"data/mine" doesn't belong to the move`},
+	"published file gone, and from the marker": {plan.Files, "published clip", func(t *testing.T, target, staged string) {
+		marker := filepath.Dir(staged) + "/marker"
+		lines := slices.DeleteFunc(bytes.SplitAfter(must1(os.ReadFile(marker)), []byte("\n")), func(line []byte) bool { return bytes.Contains(line, []byte(`"clip"`)) })
+		must(t, os.Remove(target+"/clip"), os.Remove(target+"/.DS_Store"), os.WriteFile(marker, bytes.Join(lines, nil), 0o600))
+	}, `"clip" is neither at the target nor in the staging folder`},
+	"marker gone":                         {plan.Files, "published clip", func(t *testing.T, _, staged string) { must(t, os.Remove(filepath.Dir(staged)+"/marker")) }, `"data" doesn't belong to the move`},
+	"marker cut short":                    {plan.Files, "published clip", func(t *testing.T, _, staged string) { cutMarker(t, staged) }, "the marker of the staging folder is damaged"},
+	"nothing published, marker cut short": {plan.Files, "verified", func(t *testing.T, _, staged string) { cutMarker(t, staged) }, "the marker of the staging folder is damaged"},
+	"marker cut short, complete files":    {plan.Files, "published", func(t *testing.T, _, staged string) { cutMarker(t, staged) }, "the marker of the staging folder is damaged"},
+	"marker cut short, complete folder":   {plan.Folder, "published old", func(t *testing.T, _, staged string) { cutMarker(t, staged) }, "the marker of the staging folder is damaged"},
+	"link on the way to the target": {plan.Files, "published clip", func(t *testing.T, target, _ string) {
+		must(t, os.Rename(target, target+" away"), os.Symlink(target+" away", target))
+	}, `the way to "Videos"`},
+	"nothing published, unknown file": {plan.Folder, "verified", func(t *testing.T, _, staged string) {
+		must(t, os.WriteFile(staged+"/sub/mine", nil, 0o600))
+	}, `"data/sub/mine" doesn't belong to the move`},
+	"nothing published, staged file gone and another at the target": {plan.Files, "verified", func(t *testing.T, target, staged string) {
+		must(t, os.Remove(staged+"/notes"), os.Mkdir(target, 0o755), os.WriteFile(target+"/notes", nil, 0o600))
+	}, `"notes" at the target is not what was copied`},
+	"file gone from a staged folder": {plan.Folder, "verified", func(t *testing.T, _, staged string) {
+		must(t, os.Remove(staged+"/sub/small"))
+	}, `"sub/small" is neither at the target nor in the staging folder`},
+	"file of a published folder replaced": {plan.Folder, "published old", func(t *testing.T, target, _ string) {
+		must(t, os.Chmod(target, 0o755))
+		swap(t, target+"/film")
+	}, `"film" at the target is not what was copied`},
+	"folder in a published folder replaced": {plan.Folder, "published old", func(t *testing.T, target, _ string) {
+		sub := target + "/sub"
+		must(t, os.Chmod(target, 0o755), os.Rename(sub, sub+" away"), os.Mkdir(sub, 0o755))
+		for _, name := range []string{"small", ".DS_Store", "film again"} {
+			must(t, os.Rename(sub+" away/"+name, sub+"/"+name))
+		}
+	}, `the folder "sub" is neither at the target nor in the staging folder`},
+	"folder replaced by a link out of the drive": {plan.Folder, "published old", func(t *testing.T, target, _ string) {
+		outside := filepath.Dir(filepath.Dir(filepath.Dir(target))) + "/outside"
+		must(t, os.WriteFile(outside, nil, 0o600), os.Chmod(target, 0o755), os.RemoveAll(target+"/sub"), os.Symlink(outside, target+"/sub"))
+	}, `the folder "sub" is neither at the target nor in the staging folder`},
 }
 
-// The rest of a copy only goes to its target if all of it is still what was recorded.
+// refused checks that the check and two runs stop with the same error, and change nothing.
+func (w *world) refused(wants ...string) {
+	w.t.Helper()
+	drive, states := snapshot(w.t, w.drive), w.states()
+	_, said := w.check()
+	w.fails(said, wants...)
+	for range 2 {
+		if _, err := w.run(w.t.Context()); err == nil || said == nil || err.Error() != said.Error() {
+			w.t.Errorf("the check says\n%v\nand the run\n%v", said, err)
+		}
+		equal(w.t, "the drive", drive, snapshot(w.t, w.drive))
+		if got := w.states(); !maps.Equal(got, states) {
+			w.t.Errorf("the record had %v and has %v", states, got)
+		}
+	}
+	for _, claim := range []string{"original", "what this copy put"} {
+		if said != nil && strings.Contains(said.Error(), claim) {
+			w.t.Errorf("%v\nhas %q, which nothing shows", said, claim)
+		}
+	}
+}
+
+// leaves checks that two runs of a plan for the other kind copy it once, and leave alone what is left of this one.
+func (w *world) leaves(kind plan.Kind, staging, target string) {
+	w.t.Helper()
+	look := func(path string) map[string]string {
+		if !exists(path) {
+			return nil
+		}
+		return snapshot(w.t, path)
+	}
+	left, there, states := look(staging), look(target), w.states()
+	w.only(map[plan.Kind]plan.Kind{plan.Files: plan.Folder, plan.Folder: plan.Files}[kind])
+	noted := func(notes []string) {
+		w.t.Helper()
+		if len(notes) != 1 || !strings.Contains(notes[0], "from another plan was interrupted") || !strings.Contains(notes[0], strconv.Quote(staging)) {
+			w.t.Errorf("notes %q", notes)
+		}
+	}
+	checked, err := w.check()
+	if err != nil {
+		w.t.Errorf("the check: %v", err)
+	}
+	noted(checked.Notes)
+	for i := range 2 {
+		res, err := w.run(w.t.Context())
+		noted(res.Notes)
+		if err != nil || len(res.Copied) != 1-i || len(res.Before) != i || len(res.Left) != 0 {
+			w.t.Errorf("run %d: %+v, %v", i, res, err)
+		}
+		equal(w.t, "the staging folder of the other plan", left, look(staging))
+		equal(w.t, "the target of the other plan", there, look(target))
+	}
+	states["verified"]++
+	if got := w.states(); !maps.Equal(got, states) {
+		w.t.Errorf("the record has %v, want %v", got, states)
+	}
+}
+
+// stopped returns a world with a plan for each kind, where a run of the one for kind stopped at step.
+func stopped(t *testing.T, kind plan.Kind, step string) (w *world, staging, target string) {
+	t.Helper()
+	w = newWorld(t)
+	w.whole = w.path
+	w.only(kind)
+	w.crashes(step)
+	target = map[plan.Kind]string{plan.Files: "/Videos", plan.Folder: "/Docs/old"}[kind]
+	return w, must1(filepath.Glob(w.drive + "/.diskmap-staging/*"))[0], w.drive + target
+}
+
+// The rest of a copy only goes to its target if all of it is still what was recorded. If not, it stays as it
+// is, and doesn't keep another plan from its own entries.
 func TestRun_ChangedLeftover(t *testing.T) {
 	for name, tc := range changes {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t, plan.Files)
-			w.crashes(tc.step)
-			tc.do(t, w.drive+"/Videos", must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data"))[0])
-			drive, states := snapshot(t, w.drive), w.states()
-			_, err := w.check()
-			w.fails(err, tc.want)
+			w, staging, target := stopped(t, tc.kind, tc.step)
+			tc.do(t, target, staging+"/data")
+			if tc.kind == plan.Files {
+				w.lose()
+			}
+			advice := fmt.Sprintf("Keep both %q and what is at %q, and make sure that an intact copy of every affected file exists before you remove anything. ", staging, target)
+			if !exists(staging + "/data") {
+				advice = fmt.Sprintf("Only its marker is left in %q, so you can delete that folder by hand. After that, run this again: ", staging)
+			} else if !exists(target) {
+				advice = fmt.Sprintf("Keep %q, and make sure ", staging)
+			}
+			w.refused("an earlier copy of", tc.want, ". Nothing was changed. "+advice)
+			w.leaves(tc.kind, staging, target)
+		})
+	}
+}
+
+// A copy that never was complete is only removed if nothing else is with it.
+func TestRun_UnfinishedLeftoverChanged(t *testing.T) {
+	for name, do := range map[string]func(t *testing.T, staged string){
+		"unknown file":     func(t *testing.T, staged string) { must(t, os.WriteFile(staged+"/mine", nil, 0o600)) },
+		"marker cut short": cutMarker,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, staging, target := stopped(t, plan.Files, "copied")
+			do(t, staging+"/data")
+			w.refused("an earlier copy of", staging, "doesn't belong to the move")
+			w.leaves(plan.Files, staging, target)
+		})
+	}
+}
+
+// What can't be read now may be all right, so nobody should delete it.
+func TestRun_UnreadableLeftover(t *testing.T) {
+	w, staging, target := stopped(t, plan.Files, "published clip")
+	for _, closed := range []string{staging, staging + "/data", staging + "/marker", staging + "/data/notes", target} {
+		mode := must1(os.Lstat(closed)).Mode()
+		w.only(plan.Files)
+		must(t, os.Chmod(closed, 0))
+		_, said := Check(t.Context(), w.request())
+		w.fails(said, "an earlier copy of", "can't be read now: ", "permission denied. Nothing was changed. The next run tries again")
+		_, err := w.run(t.Context())
+		if err == nil || said == nil || err.Error() != said.Error() || strings.Contains(err.Error(), "delete") {
+			t.Errorf("the check says\n%v\nand the run\n%v", said, err)
+		}
+		w.only(plan.Folder)
+		if res, err := w.run(t.Context()); err != nil || len(res.Copied)+len(res.Before) != 1 || len(res.Notes) != 1 {
+			t.Errorf("another plan: %+v, %v", res, err)
+		}
+		must(t, os.Chmod(closed, mode))
+	}
+	w.only(plan.Files)
+	w.ends(1, 0)
+}
+
+// A folder goes over in one rename, so a Finder file at the target of a staged one is not from the copy.
+func TestRun_FinderFileGoneFromStagedFolder(t *testing.T) {
+	for name, put := range map[string]func(w *world, target string){
+		"folder at the target": func(w *world, target string) { w.file(target+"/sub/.DS_Store", 6, 1) },
+		"file at the target":   func(w *world, target string) { w.file(target, 6, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, plan.Folder)
+			w.crashes("verified")
+			must(t, os.Remove(must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data/sub/.DS_Store"))[0]))
+			put(w, w.drive+"/Docs/old")
+			_, said := w.check()
+			w.fails(said, "something is already at its target")
 			for range 2 {
-				_, err = w.run(t.Context())
-				w.fails(err, "an earlier copy of", tc.want, "Nothing was changed", w.drive+"/.diskmap-staging")
-				equal(t, "the drive", drive, snapshot(t, w.drive))
-				if got := w.states(); !maps.Equal(got, states) {
-					t.Errorf("the record had %v and has %v", states, got)
+				if _, err := w.run(t.Context()); err == nil || said == nil || err.Error() != said.Error() {
+					t.Errorf("the check says\n%v\nand the run\n%v", said, err)
 				}
 			}
 		})
 	}
 }
 
-// Another plan's changed copy stays as it is, and doesn't keep this plan from its own entries.
-func TestRun_ChangedLeftoverOfAnotherPlan(t *testing.T) {
-	for name, tc := range changes {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
-			w.whole = w.path
-			w.only(plan.Files)
-			w.crashes(tc.step)
-			staged := must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data"))[0]
-			tc.do(t, w.drive+"/Videos", staged)
-			left := [2]map[string]string{snapshot(t, w.drive+"/Videos"), snapshot(t, filepath.Dir(staged))}
-			w.only(plan.Folder)
-			if _, err := w.check(); err != nil {
-				t.Errorf("the check: %v", err)
-			}
-			for i := range 2 {
-				res, err := w.run(t.Context())
-				if err != nil || len(res.Copied) != 1-i || len(res.Before) != i || len(res.Left) != 0 {
-					t.Errorf("run %d: %+v, %v", i, res, err)
-				}
-				equal(t, "the target of the other plan", left[0], snapshot(t, w.drive+"/Videos"))
-				equal(t, "the staging folder of the other plan", left[1], snapshot(t, filepath.Dir(staged)))
-			}
-			if got := w.states(); got["verified"] != 2 || len(got) != 1 {
-				t.Errorf("the record has %v", got)
-			}
-		})
+// Removing can fail after the record has the move as failed, and that doesn't stop another plan either.
+func TestRun_LeftoverThatStays(t *testing.T) {
+	w, staging, _ := stopped(t, plan.Files, "verified")
+	w.only(plan.Folder)
+	must(t, os.Chmod(staging, 0o500))
+	res, err := w.run(t.Context())
+	if err != nil || len(res.Copied) != 1 || len(res.Notes) != 1 || !exists(staging+"/data/notes") {
+		t.Errorf("%+v, %v", res, err)
+	}
+	if got := w.states(); got["failed"] != 1 || got["verified"] != 1 {
+		t.Errorf("the record has %v", got)
+	}
+}
+
+// The advice must work without a UUID too, where a run can't copy again what is gone from the drive.
+func TestRun_ChangedLeftoverAdvice(t *testing.T) {
+	w := newWorld(t, plan.Files)
+	w.noUUID()
+	w.crashes("published clip")
+	must(t, os.Remove(w.drive+"/Videos/clip"))
+	_, err := w.run(t.Context())
+	w.fails(err, "delete that staging folder by hand and make a new plan with: diskmap plan --save. It says if something is still in the way at the target")
+	must(t, os.RemoveAll(must1(filepath.Glob(w.drive + "/.diskmap-staging/*"))[0]))
+	w.other() // which is another plan, as a new one would be
+	_, err = w.run(t.Context())
+	w.fails(err, "something is already at its target")
+	must(t, os.RemoveAll(w.drive+"/Videos"))
+	if res, err := w.run(t.Context()); err != nil || len(res.Copied) != 1 {
+		t.Errorf("%+v, %v", res, err)
+	}
+}
+
+// lateStop is cancelled once Err was called a few times.
+type lateStop struct {
+	context.Context
+	left atomic.Int32
+}
+
+func (c *lateStop) Err() error {
+	if c.left.Add(-1) < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func stopsAfter(t *testing.T, calls int32) context.Context {
+	c := &lateStop{Context: t.Context()}
+	c.left.Store(calls)
+	return c
+}
+
+func TestRun_StoppedWhileReadingLeftover(t *testing.T) {
+	w := newWorld(t, plan.Files)
+	w.crashes("published clip")
+	drive := snapshot(t, w.drive)
+	if _, err := w.run(stopsAfter(t, 1)); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "can't be read") {
+		t.Errorf("err = %v", err)
+	}
+	equal(t, "the drive", drive, snapshot(t, w.drive))
+	w.other() // the reading of its leftover is stopped too, but there is nothing to say about that
+	if res, err := w.run(stopsAfter(t, 1)); !errors.Is(err, context.Canceled) || len(res.Notes) != 0 {
+		t.Errorf("another plan: %q, %v", res.Notes, err)
+	}
+	root := must1(os.OpenRoot(w.home))
+	defer func() { must(t, root.Close()) }()
+	if _, err := digest(stopsAfter(t, 2), root, "Videos/clip"); !errors.Is(err, context.Canceled) {
+		t.Errorf("in the middle of a file: %v", err)
 	}
 }
 
@@ -1276,11 +1529,91 @@ func TestRun_FinderFileGoneFromLeftover(t *testing.T) {
 	}
 }
 
+// With only the Finder file published, what became of that decides whether the rest goes on or is copied again.
+func TestRun_OnlyFinderFilePublished(t *testing.T) {
+	for name, tc := range map[string]struct {
+		do     func(t *testing.T, path string)
+		before int
+	}{
+		"replaced": {swap, 1},
+		"gone":     {func(t *testing.T, path string) { must(t, os.Remove(path)) }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, plan.Files)
+			w.crashes("published .DS_Store")
+			tc.do(t, w.drive+"/Videos/.DS_Store")
+			if res, err := w.check(); err != nil || len(res.Interrupted) != 1 || (res.Plan == nil) != (tc.before == 1) {
+				t.Errorf("check: %+v, %v", res, err)
+			}
+			w.ends(tc.before, 1-tc.before)
+		})
+	}
+}
+
+// When Publish fails halfway in the run itself, what was published can be gone already.
+func TestRun_PublishFailsAfterAPart(t *testing.T) {
+	w := newWorld(t, plan.Files)
+	target := w.drive + "/Videos"
+	w.on("published clip", func() {
+		swap(t, target+"/clip")
+		must(t, os.Remove(target+"/.DS_Store"))
+		w.file(target+"/notes", 3, 5)
+	})
+	_, err := w.run(t.Context())
+	w.fails(err, "exist", "The next run looks at it again, and finishes it if it can. Until then, keep both", w.drive+"/.diskmap-staging", target)
+	if left := must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data/notes*")); len(left) != 2 || w.states()["verified"] != 1 {
+		t.Errorf("staging has %q, the record %v", left, w.states())
+	}
+}
+
+// An intact rest that can't be published now waits for a later run, and doesn't stop another plan.
+func TestRun_PublishFailsDuringCleanUp(t *testing.T) {
+	for _, other := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another plan %t", other), func(t *testing.T) {
+			w := newWorld(t)
+			w.whole = w.path
+			w.only(plan.Files)
+			w.crashes("published clip")
+			if other {
+				w.only(plan.Folder)
+			}
+			steps, broken := len(w.steps), true
+			replace(t, &transferFlush, func(*os.File, bool) error {
+				if broken && !slices.Contains(w.steps[steps:], "begun") {
+					return errors.New("broken drive")
+				}
+				return nil
+			})
+			drive := snapshot(t, w.drive)
+			res, err := w.run(t.Context())
+			if other {
+				if err != nil || len(res.Copied) != 1 {
+					t.Errorf("%+v, %v", res, err)
+				}
+			} else {
+				w.fails(err, "broken drive", "keep both")
+				equal(t, "the drive", drive, snapshot(t, w.drive))
+			}
+			if left := must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data/notes*")); len(left) != 2 || w.states()["failed"] != 0 {
+				t.Errorf("staging has %q, the record %v", left, w.states())
+			}
+			broken = false
+			if res, err := w.run(t.Context()); err != nil || len(res.Before) != 1 || !exists(w.drive+"/Videos/notes") {
+				t.Errorf("the next run: %+v, %v", res, err)
+			}
+		})
+	}
+}
+
 // The check without approval says the same as a run about a finished copy that was changed.
 func TestCheck_ChangedBeforeTheStagingFolderWasRemoved(t *testing.T) {
-	w := newWorld(t, plan.Files)
-	w.crashes("removed marker")
-	must(t, os.Truncate(w.drive+"/Videos/clip", 1))
+	w, _, target := stopped(t, plan.Files, "removed marker")
+	must(t, os.Truncate(target+"/clip", 1))
+	w.only(plan.Folder) // for which the other copy is done, whatever became of it
+	if res, err := w.check(); err != nil || len(res.Notes) != 0 {
+		t.Errorf("%q, %v", res.Notes, err)
+	}
+	w.only(plan.Files)
 	_, err := w.check()
 	w.fails(err, "isn't all as it was recorded")
 	_, err = w.run(t.Context())

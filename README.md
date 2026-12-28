@@ -234,7 +234,8 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
 - If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
 - A plan never replaces another one. If the filesystem of `data_dir` can't guarantee that, as with exFAT, saving fails.
 
-`diskmap apply` copies what is in a saved plan. The originals are only read and always stay, so this frees no space yet:
+`diskmap apply` copies what is in a saved plan. It only reads the originals and never changes or deletes them, so this
+frees no space yet:
 
 ```sh
 diskmap apply <plan>                    # check it again and print an approval code
@@ -248,18 +249,22 @@ diskmap apply <plan> --approve <code>   # copy
   is refused.
 - The first failure stops the run. So does Ctrl-C, which removes the unfinished copy. After that, or after a crash, run the same
   command again: it cleans up, leaves out what was copied before and copies the rest. After a power loss or if the drive was
-  pulled out, it can stop instead and name a staging folder for you to delete by hand.
-- A copy that was stopped while it was renamed is only finished if all of it is still as recorded: what is at the target
-  by name, size and time, and what is still in the staging folder by content too. If not, the run stops, changes nothing
-  and says what differs. A copy of another plan file in that state is left alone.
+  pulled out, it can stop instead. Then it names the staging folder and says what to check before you delete that by hand.
+- A copy that was stopped while it was renamed is only finished if every file is still the one that was made, with the
+  recorded name, kind, size and time, and if those still in the staging folder have the same content too. Permissions and
+  extended attributes aren't compared again, and a `.DS_Store` can be missing, or new at the target, because of Finder.
+  If anything else differs, the run stops, changes nothing and names what is left. Keep that until you know that an
+  intact copy of each file exists, because you can have removed the originals since.
+- What another plan file left unfinished is cleaned up or finished if possible, or else stays, with a warning. It only stops
+  a run that needs the same target.
 - Folders that have to be made above a target are private to you. Names, times, links, hard links and extended attributes must
   arrive. Permissions and owners are kept if the destination allows it.
 
 Saving a plan needs a scan made by this version or a later one, because older ones have no ID to tell them apart.
 
 `diskmap moves` lists the copies made from a plan, the newest first, and how far each one got. `verified` is the last step for now: the
-copy was checked, and the original stays. The record is kept twice, as `moves.db` in `data_dir` and next to the config file, which
-must be different folders on file systems that support locks. Moves of `rust-targets` are not in it.
+copy was checked, and diskmap left the original as it was. The record is kept twice, as `moves.db` in `data_dir` and next to
+the config file, which must be different folders on file systems that support locks. Moves of `rust-targets` are not in it.
 
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:
