@@ -10,6 +10,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -30,7 +31,8 @@ func (r *run) job(m moves.Move) (transfer.Job, bool) {
 }
 
 // cleanUp ends what earlier runs didn't. It returns the moves that copied an entry of this file, and
-// those whose copy is gone, which only fail once the check of the plan passed.
+// those whose copy isn't at its target. They only fail once the check of the plan has looked at the
+// originals, because a staged copy can be the last one.
 func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error) {
 	list, err := r.record.All()
 	if err != nil {
@@ -45,13 +47,11 @@ func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error
 			continue
 		}
 		found, err := r.settle(ctx, m, job)
-		if err != nil && m.Plan != r.File.Hash {
-			// The run of its own plan says why. If only the removal failed, the record has it as failed now.
-			r.skipped(ctx, m, job)
+		if m.Plan != r.File.Hash {
+			if err != nil || found == none {
+				r.skipped(ctx, m, job, err)
+			}
 			continue
-		}
-		if err == nil && found == none {
-			err = proven(m)
 		}
 		if err != nil {
 			return before, gone, fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
@@ -66,11 +66,67 @@ func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error
 	return before, gone, nil
 }
 
-// skipped notes an interrupted copy of another plan that is left over. If ctx is why, nothing is wrong with it.
-func (r *run) skipped(ctx context.Context, m moves.Move, job transfer.Job) {
-	if ctx.Err() == nil {
-		r.notes = append(r.notes, fmt.Sprintf("an earlier copy of %q from another plan was interrupted, and what is left of it stays. Its staging folder is %q", m.Source, job.Staging()))
+// covered returns the moves of gone whose originals the check of left looks at. The staged copies of others stay.
+func (r *run) covered(ctx context.Context, gone []moves.Move, left *plan.File) (found []moves.Move) {
+	entries := left.Entries()
+	for _, m := range gone {
+		if slices.ContainsFunc(entries, func(e plan.Entry) bool { return e.ID == m.Entry }) {
+			found = append(found, m)
+		} else {
+			r.stay(ctx, m)
+		}
 	}
+	return found
+}
+
+// stay notes the staged copies of this plan that the run leaves where they are.
+func (r *run) stay(ctx context.Context, list ...moves.Move) {
+	for _, m := range list {
+		job, _ := r.job(m)
+		if ctx.Err() != nil || !exists(job.Staging()) {
+			continue
+		}
+		how := "It is unfinished, so files in it can be missing or incomplete"
+		if m.State == moves.Verified {
+			how = fmt.Sprintf("It was fully checked, and its files are in %q", job.Checked())
+		}
+		r.notes = append(r.notes, fmt.Sprintf("the staged copy of %q from an earlier run stays in %q. %s. Keep it until you know that the originals exist. "+
+			"If you delete that staging folder by hand, don't approve this plan again, but make a new one with: diskmap plan --save", m.Source, job.Staging(), how))
+	}
+}
+
+// taken is the room that a staging folder takes. What can't be read doesn't count, so at worst the check asks for
+// too much.
+func taken(ctx context.Context, staging string) (bytes int64) {
+	seen := map[uint64]bool{} // hard links take their room once
+	_ = filepath.WalkDir(staging, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if info, err := d.Info(); err == nil {
+			if st := info.Sys().(*syscall.Stat_t); !seen[st.Ino] {
+				seen[st.Ino] = true
+				bytes += st.Blocks * 512
+			}
+		}
+		return nil
+	})
+	return bytes
+}
+
+// skipped notes an interrupted copy of another plan that is left over. If ctx is why, nothing is wrong with it.
+// After any other err, the staging folder can be all that shows that the target is wrong, so nothing advises to delete it.
+func (r *run) skipped(ctx context.Context, m moves.Move, job transfer.Job, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	advice := "A check of its own plan file says what to do with it"
+	if err == nil {
+		advice = "A new plan file doesn't use or remove it, even for the same folder. You can delete that staging folder by hand once you know " +
+			"that the originals exist. Don't approve that other plan again after that, but make a new one with: diskmap plan --save"
+	}
+	r.notes = append(r.notes, fmt.Sprintf("an earlier copy of %q from another plan was interrupted, and what is left of it stays. Its staging folder is %q. %s",
+		m.Source, job.Staging(), advice))
 }
 
 // proven returns an error if nothing shows that the drive of a copy that is gone is the one it was on.
@@ -115,8 +171,9 @@ func stays(job transfer.Job, err error) error {
 	return fmt.Errorf("the rest of the copy stays in %q: %w", job.Staging(), err)
 }
 
-// settle ends a move that was interrupted. If it is one of this file, all or none say whether its copy is
-// at the target. In every other case, there is nothing more to do, and it returns some.
+// settle ends a move that was interrupted, but leaves a copy that is still staged and returns none. If the move is one
+// of this file, all or none say whether its copy is at the target. In every other case, there is nothing more to do,
+// and it returns some.
 func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (extent, error) {
 	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
 	if staged {
@@ -125,10 +182,12 @@ func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (exten
 		}
 	}
 	switch {
-	case m.State == moves.Copying, m.State == moves.Failed && staged:
-		return some, r.giveUp(m, job)
-	case m.State == moves.Failed, !mine && !staged:
+	case m.State == moves.Copying && !staged:
+		return some, r.record.Change(m.ID, moves.Failed)
+	case !staged && (m.State == moves.Failed || !mine):
 		return some, nil
+	case m.State != moves.Verified:
+		return none, disposable(job)
 	}
 	if staged {
 		rest, err := os.ReadDir(job.Staging())
@@ -137,10 +196,8 @@ func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (exten
 		}
 		// Discard removes the marker last, so Publish was done with a staging folder that is empty.
 		if len(rest) > 0 {
-			if found, err := leftover(ctx, m, job, r.record.Files(m.ID)); err != nil {
-				return some, err
-			} else if found == none {
-				return some, r.giveUp(m, job)
+			if found, err := leftover(ctx, m, job, r.record.Files(m.ID)); err != nil || found == none {
+				return found, err
 			}
 			if err := r.held(m, job, true, r.record.Files(m.ID)); err != nil {
 				return some, err
@@ -161,8 +218,8 @@ func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (exten
 	return finished(context.Background(), m, r.record.Files(m.ID))
 }
 
-// preview says how much of a move is at its target, or will be after settle. It finds the errors of settle and
-// cleanUp that show without writing, and changes nothing. As with settle, some is for all moves of other plans.
+// preview says how much of a move is at its target, or will be after settle. It finds the errors of settle
+// that show without writing, and changes nothing. For moves of other plans, it returns the same as settle.
 func (r *run) preview(ctx context.Context, m moves.Move, job transfer.Job) (extent, error) {
 	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
 	if !mine && !staged {
@@ -196,18 +253,17 @@ func (r *run) preview(ctx context.Context, m moves.Move, job transfer.Job) (exte
 	if !mine {
 		return some, nil
 	}
-	found, err := finished(ctx, m, moves.Each(files))
-	if err == nil && found == none {
-		err = proven(m)
-	}
-	return found, err
+	return finished(ctx, m, moves.Each(files))
 }
 
-// finished returns all or none for a copy that has no staging folder, or an error if it was changed.
+// finished returns all or none for a copy that has no staging folder, or an error if it was changed or can be on
+// another drive.
 func finished(ctx context.Context, m moves.Move, files iter.Seq2[moves.File, error]) (extent, error) {
 	found, err := look(ctx, m, files)
 	if err == nil && found == some {
 		err = incomplete(m)
+	} else if err == nil && found == none {
+		err = proven(m)
 	}
 	return found, err
 }

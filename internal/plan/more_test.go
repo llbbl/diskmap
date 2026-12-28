@@ -146,6 +146,22 @@ func TestMake_RoomIsSharedOnOneVolume(t *testing.T) {
 	if len(p.Entries) != 2 || len(p.Destinations) != 2 || !p.Destinations[0].Short || !p.Destinations[1].Short {
 		t.Errorf("%q, %+v, %q", w.moves(p), p.Destinations, w.why(p))
 	}
+	w.volume.Free = gib + uint64(p.Destinations[0].Need+p.Destinations[1].Need) - 100
+	for _, tc := range []struct {
+		total uint64
+		freed int64
+		short bool
+	}{{w.volume.Total, 99, true}, {w.volume.Total, 100, false}, {w.volume.Total + 1, 100, true}} {
+		req := w.request(p.Index)
+		req.Freed = map[uint64]int64{tc.total: tc.freed}
+		p, err := Make(t.Context(), req)
+		w.check(err)
+		for _, d := range p.Destinations {
+			if d.Short != tc.short || d.Free != int64(w.volume.Free) {
+				t.Errorf("%+v: %+v", tc, d)
+			}
+		}
+	}
 }
 
 func TestMake_TargetsDontCollide(t *testing.T) {

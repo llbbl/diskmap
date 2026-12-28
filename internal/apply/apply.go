@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"golang.org/x/sys/unix"
 
@@ -49,7 +50,7 @@ type Checked struct {
 	Plan        *plan.Plan   // of the entries that are left to copy, nil if there are none
 	Before      []moves.Move // what earlier runs of the same file copied
 	Interrupted []moves.Move // what an earlier run of it left, and the next one cleans up or finishes
-	Notes       []string     // what is wrong with the record of moves, and which copies of other plans are left over
+	Notes       []string     // what is wrong with the record of moves, and which staged copies stay
 }
 
 // Result says how far a run got.
@@ -57,7 +58,7 @@ type Result struct {
 	Before []moves.Move // as in Checked
 	Copied []plan.Entry // in this run
 	Left   []plan.Entry // not copied, first the one that stopped the run
-	Notes  []string     // which copies of other plans are left over
+	Notes  []string     // which staged copies stay
 }
 
 var hook = func(step string) {} // replaced in tests
@@ -75,6 +76,7 @@ type run struct {
 type volume struct {
 	dev, ino uint64 // of the root
 	uuid     string
+	total    uint64
 }
 
 func start(req Request) (*run, error) {
@@ -99,7 +101,7 @@ func start(req Request) (*run, error) {
 		})
 		// Without the drive, earlier moves to it stay as they are, and the check of the plan says why.
 		if err == nil && found.Mounted {
-			r.volumes[root] = &volume{dev, ino, found.UUID}
+			r.volumes[root] = &volume{dev, ino, found.UUID, found.Total}
 		}
 	}
 	return r, nil
@@ -149,43 +151,71 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 	if err != nil {
 		return res, err
 	}
-	res.Notes = list.Notes
-	defer func() { res.Notes = append(res.Notes, r.notes...) }()
-	for _, m := range list.Moves {
+	var gone []moves.Move
+	defer func() {
+		if err != nil {
+			r.stay(ctx, gone...)
+		}
+		res.Notes = append(list.Notes, r.notes...)
+	}()
+	for _, m := range slices.Backward(list.Moves) { // the oldest first, as in cleanUp
 		job, ok := r.job(m)
 		if !ok {
 			continue
 		}
 		found, err := r.preview(ctx, m, job)
 		if m.Plan != req.File.Hash {
-			if err != nil {
-				r.skipped(ctx, m, job)
+			if err != nil || found == none {
+				r.skipped(ctx, m, job, err)
 			}
 			continue
 		}
 		if err != nil {
 			return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
 		}
-		if found == all {
+		switch found {
+		case all:
 			res.Before = append(res.Before, m)
-		} else if exists(job.Staging()) {
+		case some:
 			res.Interrupted = append(res.Interrupted, m)
+		case none:
+			gone = append(gone, m)
+			continue
 		}
-		if found != none { // the check of the plan would refuse it, because its target is taken
-			delete(left, m.Entry)
+		delete(left, m.Entry) // the check of the plan would refuse it, because its target is taken
+	}
+	rest := req.File.Without(func(e plan.Entry) bool { return !left[e.ID] })
+	gone = r.covered(ctx, gone, rest)
+	for _, m := range gone {
+		if job, _ := r.job(m); exists(job.Staging()) {
+			res.Interrupted = append(res.Interrupted, m)
 		}
 	}
 	if len(left) > 0 {
-		if res.Plan, err = req.File.Without(func(e plan.Entry) bool { return !left[e.ID] }).Check(ctx, r.planRequest(r.cfg)); err != nil {
-			return res, err
-		}
-		for _, d := range res.Plan.Destinations {
-			if err := stagingKept(r.cfg, d.Root); err != nil {
-				return res, err
-			}
+		res.Plan, err = r.check(ctx, rest, gone)
+	}
+	return res, err
+}
+
+// check counts what the staged copies in gone take as free, or else a full drive would keep them forever.
+func (r *run) check(ctx context.Context, left *plan.File, gone []moves.Move) (*plan.Plan, error) {
+	req := r.planRequest(r.cfg)
+	req.Freed = map[uint64]int64{}
+	for _, m := range gone {
+		job, _ := r.job(m)
+		req.Freed[r.volumes[m.Root].total] += taken(ctx, job.Staging())
+	}
+	checked, err := left.Check(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	// Each copy checks this again, but nothing should be copied first if a later entry can't be.
+	for _, d := range checked.Destinations {
+		if err := stagingKept(r.cfg, d.Root); err != nil {
+			return nil, err
 		}
 	}
-	return res, nil
+	return checked, nil
 }
 
 // Run copies the entries of the plan if code approves its file. It stops at the first failure. If ctx is
@@ -208,8 +238,13 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 	}()
 
 	var gone []moves.Move
+	defer func() {
+		if err != nil {
+			r.stay(ctx, gone...)
+		}
+		res.Notes = r.notes
+	}()
 	res.Before, gone, err = r.cleanUp(ctx)
-	res.Notes = r.notes
 	if err != nil {
 		return res, err
 	}
@@ -218,21 +253,21 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 		before[m.Entry] = true
 	}
 	left := req.File.Without(func(e plan.Entry) bool { return before[e.ID] })
+	gone = r.covered(ctx, gone, left)
 	if res.Left = left.Entries(); len(res.Left) == 0 {
 		return res, nil
 	}
-	checked, err := left.Check(ctx, r.planRequest(r.cfg))
+	checked, err := r.check(ctx, left, gone)
 	if err != nil {
 		return res, err
 	}
 	res.Left = checked.Entries
-	// Each copy checks this again, but nothing should be copied first if a later entry can't be.
-	for _, d := range checked.Destinations {
-		if err := stagingKept(r.cfg, d.Root); err != nil {
+	for len(gone) > 0 {
+		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-	}
-	for _, m := range gone {
+		m := gone[0]
+		gone = gone[1:] // if this fails, the error says what is left
 		job, _ := r.job(m)
 		if err := r.giveUp(m, job); err != nil {
 			return res, err

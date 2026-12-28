@@ -659,7 +659,7 @@ func TestRun_TargetTaken(t *testing.T) {
 		w.other()
 		_, err := w.run(t.Context())
 		w.fails(err, "it is not in a plan made now: something is already at its target")
-		if got := w.states(); got["failed"] != 1 || len(got) != 1 {
+		if got := w.states(); got["verified"] != 1 || len(got) != 1 {
 			t.Errorf("the record has %v", got)
 		}
 	})
@@ -667,10 +667,10 @@ func TestRun_TargetTaken(t *testing.T) {
 		w := newWorld(t, plan.Folder)
 		w.crashes("verified")
 		must(t, os.MkdirAll(w.drive+"/Docs/old", 0o755))
-		_, err := w.check()
-		w.fails(err, "something is already at its target")
-		_, err = w.run(t.Context())
-		w.fails(err, "something is already at its target")
+		w.keeps("It was fully checked", "something is already at its target")
+		must(t, os.Remove(w.drive+"/Docs/old"))
+		w.ends(0, 1)
+		w.ends(1, 0)
 	})
 	t.Run("one of several files", func(t *testing.T) {
 		w := newWorld(t, plan.Files)
@@ -790,12 +790,12 @@ func TestRun_DriveGone(t *testing.T) {
 	}
 }
 
-// begin records a move of another plan that was interrupted, and gives it a staging folder.
-func (w *world) begin(root, uuid string) (staging string) {
+// begin records a move that was interrupted, and gives it a staging folder.
+func (w *world) begin(root, uuid, hash, entry string) (staging string) {
 	w.t.Helper()
 	r, err := moves.Open(w.data, w.base+"/conf/config.toml")
 	must(w.t, err)
-	id, err := r.Begin(moves.Move{Plan: "other", Entry: "e", Source: "/home/me/x", DestinationName: "nas", Root: root, Destination: root + "/x",
+	id, err := r.Begin(moves.Move{Plan: hash, Entry: entry, Source: "/home/me/x", DestinationName: "nas", Root: root, Destination: root + "/x",
 		VolumeUUID: uuid, Kind: plan.Folder, Files: 1, Bytes: 1})
 	staging = root + "/.diskmap-staging/" + id
 	must(w.t, err, r.Close(), os.MkdirAll(staging+"/partial", 0o700))
@@ -805,21 +805,19 @@ func (w *world) begin(root, uuid string) (staging string) {
 func TestRun_LeavesOtherDestinationsAlone(t *testing.T) {
 	w := newWorld(t, plan.Files)
 	other := w.base + "/other drive"
-	left := []string{w.begin(other, "U-1"), w.begin(w.drive, "U-9")}
-	mine := w.begin(w.drive, "U-1")
+	left := []string{w.begin(other, "U-1", "other", "e"), w.begin(w.drive, "U-9", "other", "e"), w.begin(w.drive, "U-1", "other", "e"), w.begin(w.drive, "U-1", "other", "e")}
+	checked, err := w.check()
+	must(t, err)
 	res, err := w.run(t.Context())
-	if err != nil || len(res.Copied) != 1 || len(res.Before) != 0 {
-		t.Errorf("%+v, %v", res, err)
+	if err != nil || len(res.Copied) != 1 || len(res.Before) != 0 || len(res.Notes) != 2 || !slices.Equal(res.Notes, checked.Notes) {
+		t.Errorf("%+v, %v, and the check has %q", res, err, checked.Notes)
 	}
 	for _, path := range left {
 		if !exists(path + "/partial") {
 			t.Errorf("%s was removed", path)
 		}
 	}
-	if exists(mine) {
-		t.Errorf("%s was not removed", mine)
-	}
-	if got := w.states(); got["copying"] != 2 || got["failed"] != 1 || got["verified"] != 1 {
+	if got := w.states(); got["copying"] != 4 || got["verified"] != 1 {
 		t.Errorf("the record has %v", got)
 	}
 }
@@ -827,7 +825,7 @@ func TestRun_LeavesOtherDestinationsAlone(t *testing.T) {
 // A leftover of another plan with something unknown in it stays as it is, and doesn't stop the run.
 func TestRun_LeftoverWithUnknownFile(t *testing.T) {
 	w := newWorld(t)
-	staging := w.begin(w.drive, "U-1")
+	staging := w.begin(w.drive, "U-1", "other", "e")
 	w.file(staging+"/partial/mine", 1, 1)
 	left := snapshot(t, staging)
 	res, err := w.run(t.Context())
@@ -922,10 +920,13 @@ func TestRun_CopyGone(t *testing.T) {
 				w.volume.Free = 1 << 30
 			}
 			archive := snapshot(t, w.drive)
-			_, err := w.check()
+			checked, err := w.check()
 			w.fails(err, tc.want)
-			_, err = w.run(t.Context())
+			res, err := w.run(t.Context())
 			w.fails(err, tc.want)
+			if len(checked.Notes)+len(res.Notes) != 0 { // nothing is staged
+				t.Errorf("notes %q and %q", checked.Notes, res.Notes)
+			}
 			equal(t, "files on the drive", archive, snapshot(t, w.drive))
 			if got := w.states(); got["verified"] != 1 || len(got) != 1 {
 				t.Errorf("the record has %v", got)
@@ -1011,19 +1012,10 @@ func TestRun_ForeignLooksLikeTheCopy(t *testing.T) {
 		w.file(w.drive+"/Videos/"+name, st.Size(), 1)
 		must(t, os.Chtimes(w.drive+"/Videos/"+name, st.ModTime(), st.ModTime()))
 	}
-	foreign := snapshot(t, w.drive+"/Videos")
-	_, err := w.check()
-	w.fails(err, "something is already at its target")
-	w.crashes("given up")
-	res, err := w.run(t.Context())
-	w.fails(err, "something is already at its target")
-	if got := w.states(); len(res.Before) != 0 || got["failed"] != 1 || len(got) != 1 {
-		t.Errorf("%+v, the record has %v", res, got)
-	}
-	if left, _ := filepath.Glob(w.drive + "/.diskmap-staging/*"); len(left) != 0 {
-		t.Errorf("staging has %q", left)
-	}
-	equal(t, "foreign files", foreign, snapshot(t, w.drive+"/Videos"))
+	w.keeps("It was fully checked", "something is already at its target")
+	must(t, os.Rename(w.drive+"/Videos", w.drive+"/foreign"))
+	w.ends(0, 1)
+	w.ends(1, 0)
 }
 
 // After a power loss, the marker can end early although all else is there.
@@ -1070,12 +1062,14 @@ func TestRun_Unreadable(t *testing.T) {
 
 func TestRun_StoppedDuringCleanUp(t *testing.T) {
 	w := newWorld(t, plan.Files)
-	w.begin(w.drive, "U-1")
-	w.begin(w.drive, "U-1")
+	file := w.request().File
+	for range 2 {
+		w.begin(w.drive, "U-1", file.Hash, file.Entries()[0].ID)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	w.on("given up", cancel)
-	if _, err := w.run(ctx); !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v", err)
+	if res, err := w.run(ctx); !errors.Is(err, context.Canceled) || len(res.Notes) != 0 {
+		t.Errorf("%q, %v", res.Notes, err)
 	}
 	if got := w.states(); got["failed"] != 1 || got["copying"] != 1 {
 		t.Errorf("the record has %v", got)
@@ -1117,7 +1111,11 @@ func TestRun_ProtectedLeftover(t *testing.T) {
 				t.Errorf("the record had %v and has %v", states, got)
 			}
 			w.config("")
-			w.ends(tc.before, 1-tc.before)
+			if !tc.other {
+				w.ends(tc.before, 1-tc.before)
+			} else if res, err := w.run(t.Context()); err != nil || len(res.Copied) != 1 || len(res.Notes) != 1 {
+				t.Errorf("%+v, %v", res, err)
+			}
 		})
 	}
 }
@@ -1279,15 +1277,15 @@ var changes = map[string]struct {
 	}, `the folder "sub" is neither at the target nor in the staging folder`},
 }
 
-// refused checks that the check and two runs stop with the same error, and change nothing.
-func (w *world) refused(wants ...string) {
+// refused checks that the check and two runs stop with the same error and notes, and change nothing.
+func (w *world) refused(wants ...string) (notes []string) {
 	w.t.Helper()
 	drive, states := snapshot(w.t, w.drive), w.states()
-	_, said := w.check()
+	checked, said := w.check()
 	w.fails(said, wants...)
 	for range 2 {
-		if _, err := w.run(w.t.Context()); err == nil || said == nil || err.Error() != said.Error() {
-			w.t.Errorf("the check says\n%v\nand the run\n%v", said, err)
+		if res, err := w.run(w.t.Context()); err == nil || said == nil || err.Error() != said.Error() || !slices.Equal(res.Notes, checked.Notes) {
+			w.t.Errorf("the check says\n%v, %q\nand the run\n%v, %q", said, checked.Notes, err, res.Notes)
 		}
 		equal(w.t, "the drive", drive, snapshot(w.t, w.drive))
 		if got := w.states(); !maps.Equal(got, states) {
@@ -1299,10 +1297,171 @@ func (w *world) refused(wants ...string) {
 			w.t.Errorf("%v\nhas %q, which nothing shows", said, claim)
 		}
 	}
+	return checked.Notes
 }
 
+// keeps is refused for a plan with one staged copy, which the only note is about.
+func (w *world) keeps(how string, wants ...string) {
+	w.t.Helper()
+	staging := must1(filepath.Glob(w.drive + "/.diskmap-staging/*"))
+	notes := w.refused(wants...)
+	if len(staging) != 1 || len(notes) != 1 || !strings.HasPrefix(notes[0], "the staged copy of ") || !strings.Contains(notes[0], strconv.Quote(staging[0])+". "+how) ||
+		strings.Contains(notes[0], strconv.Quote(staging[0]+"/data")) != (how == "It was fully checked") ||
+		!strings.HasSuffix(notes[0], ". Keep it until you know that the originals exist. If you delete that staging folder by hand, "+
+			"don't approve this plan again, but make a new one with: diskmap plan --save") {
+		w.t.Errorf("notes %q, staging has %q", notes, staging)
+	}
+}
+
+// hide takes away the originals of one kind until the returned function brings them back.
+func (w *world) hide(kind plan.Kind) (back func()) {
+	w.t.Helper()
+	away := map[string]string{w.old: w.old + " away"}
+	if kind == plan.Files {
+		clear(away)
+		for _, name := range []string{".DS_Store", "clip", "notes", "notes again"} {
+			away[w.videos+"/"+name] = w.base + "/away " + name
+		}
+	}
+	// macOS 15 refuses to rename a folder that can't be written to.
+	move := func(from, to string) {
+		st := must1(os.Lstat(from))
+		if st.IsDir() {
+			must(w.t, os.Chmod(from, 0o755))
+		}
+		must(w.t, os.Rename(from, to))
+		if st.IsDir() {
+			must(w.t, os.Chmod(to, st.Mode().Perm()))
+		}
+	}
+	for from, to := range away {
+		move(from, to)
+	}
+	w.originals = snapshot(w.t, w.home)
+	return func() {
+		for from, to := range away {
+			move(to, from)
+		}
+		w.originals = snapshot(w.t, w.home)
+	}
+}
+
+// Until the check has seen the originals, a staged copy can be the last one.
+func TestRun_OriginalsGoneAfterACrash(t *testing.T) {
+	for kind, steps := range map[plan.Kind][]string{
+		plan.Folder: {"copied film", "copied", "verified"},
+		plan.Files:  {"copied clip", "copied", "verified", "published .DS_Store"},
+	} {
+		for _, step := range steps {
+			t.Run(string(kind)+" "+step, func(t *testing.T) {
+				if strings.HasPrefix(step, "copied") {
+					w := newWorld(t, kind)
+					w.crashes(step)
+					back := w.hide(kind)
+					w.keeps("It is unfinished", "it is not in a plan made now")
+					back()
+					w.ends(0, 1)
+					w.ends(1, 0)
+					return
+				}
+				w, staging, target := stopped(t, kind, step)
+				if step == "published .DS_Store" {
+					must(t, os.Remove(target+"/.DS_Store"))
+				}
+				back := w.hide(kind)
+				w.keeps("It was fully checked", "it is not in a plan made now")
+				if step == "verified" { // the same entry in another plan file
+					w.other()
+					if notes := w.refused("it is not in a plan made now"); len(notes) != 1 || !strings.HasSuffix(notes[0], disposableAdvice) {
+						t.Errorf("notes %q", notes)
+					}
+				}
+				w.leaves(kind, staging, target, disposableAdvice)
+				w.only(kind)
+				back()
+				w.ends(0, 1)
+				w.ends(1, 0)
+			})
+		}
+	}
+}
+
+// The advice to make a new plan leads here: the same entry in another file, which copies it and leaves the old copy.
+func TestRun_LeftoverOfTheSameEntryInAnotherPlan(t *testing.T) {
+	w := newWorld(t, plan.Files)
+	w.crashes("verified")
+	mine := w.path
+	w.path += "2"
+	must(t, os.WriteFile(w.path, append(must1(os.ReadFile(mine)), '\n'), 0o600))
+	staging := must1(filepath.Glob(w.drive + "/.diskmap-staging/*"))[0]
+	left := snapshot(t, staging)
+	for i := range 2 {
+		checked, err := w.check()
+		must(t, err)
+		res, err := w.run(t.Context())
+		if err != nil || len(res.Copied) != 1-i || len(res.Before) != i || len(res.Notes) != 1 || !slices.Equal(res.Notes, checked.Notes) ||
+			!strings.HasSuffix(res.Notes[0], strconv.Quote(staging)+disposableAdvice) {
+			t.Errorf("run %d: %+v, %v, and the check has %q", i, res, err, checked.Notes)
+		}
+		equal(t, "the leftover", left, snapshot(t, staging))
+	}
+	w.path = mine
+	w.keeps("It was fully checked", "something is already at its target")
+}
+
+// Nothing looks at the originals of an entry that another move copied.
+func TestRun_LeftoverOfACopiedEntry(t *testing.T) {
+	w := newWorld(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	w.on("discarded", cancel)
+	res, err := w.run(ctx)
+	if !errors.Is(err, context.Canceled) || len(res.Copied) != 1 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	staging := w.begin(w.drive, "U-1", w.request().File.Hash, res.Copied[0].ID)
+	for i := range 2 {
+		checked, err := w.check()
+		must(t, err)
+		res, err := w.run(t.Context())
+		if err != nil || len(res.Copied) != 1-i || len(checked.Interrupted) != 0 || len(res.Notes) != 1 || !slices.Equal(res.Notes, checked.Notes) || !strings.Contains(res.Notes[0], strconv.Quote(staging)) {
+			t.Errorf("run %d: %+v, %v, and the check has %+v", i, res, err, checked)
+		}
+		if got := w.states(); !exists(staging+"/partial") || got["copying"] != 1 {
+			t.Errorf("the staged copy is there: %t, the record has %v", exists(staging+"/partial"), got)
+		}
+	}
+}
+
+// Without the room that a staged copy takes, the check would refuse forever, and the copy never go.
+func TestRun_LeftoverTakesTheRoom(t *testing.T) {
+	w := newWorld(t, plan.Files)
+	w.crashes("verified")
+	staging := must1(filepath.Glob(w.drive + "/.diskmap-staging/*"))[0]
+	var takes uint64
+	for _, path := range []string{"", "/marker", "/data", "/data/.DS_Store", "/data/clip", "/data/notes"} { // which "notes again" is too
+		var st unix.Stat_t
+		must(t, unix.Lstat(staging+path, &st))
+		takes += uint64(st.Blocks) * 512
+	}
+	w.volume.Free = plan.Margin + uint64(w.entries()[0].Needs) - takes - 1
+	w.keeps("It was fully checked", "enough room")
+	w.volume.Free++
+	if res, err := w.check(); err != nil || res.Plan.Destinations[0].Free != int64(w.volume.Free) {
+		t.Errorf("%+v, %v", res, err)
+	}
+	w.on("removed marker", func() { w.volume.Free += takes })
+	w.ends(0, 1)
+}
+
+// What a note about a copy of another plan ends with, after its staging folder.
+const (
+	disposableAdvice = ". A new plan file doesn't use or remove it, even for the same folder. You can delete that staging folder by hand once you know " +
+		"that the originals exist. Don't approve that other plan again after that, but make a new one with: diskmap plan --save"
+	brokenAdvice = ". A check of its own plan file says what to do with it"
+)
+
 // leaves checks that two runs of a plan for the other kind copy it once, and leave alone what is left of this one.
-func (w *world) leaves(kind plan.Kind, staging, target string) {
+func (w *world) leaves(kind plan.Kind, staging, target, advice string) {
 	w.t.Helper()
 	look := func(path string) map[string]string {
 		if !exists(path) {
@@ -1314,7 +1473,7 @@ func (w *world) leaves(kind plan.Kind, staging, target string) {
 	w.only(map[plan.Kind]plan.Kind{plan.Files: plan.Folder, plan.Folder: plan.Files}[kind])
 	noted := func(notes []string) {
 		w.t.Helper()
-		if len(notes) != 1 || !strings.Contains(notes[0], "from another plan was interrupted") || !strings.Contains(notes[0], strconv.Quote(staging)) {
+		if len(notes) != 1 || !strings.Contains(notes[0], "from another plan was interrupted") || !strings.HasSuffix(notes[0], strconv.Quote(staging)+advice) {
 			w.t.Errorf("notes %q", notes)
 		}
 	}
@@ -1364,7 +1523,7 @@ func TestRun_ChangedLeftover(t *testing.T) {
 				advice = fmt.Sprintf("Keep %q, and make sure ", staging)
 			}
 			w.refused("an earlier copy of", tc.want, ". Nothing was changed. "+advice, "Don't approve this plan again after that")
-			w.leaves(tc.kind, staging, target)
+			w.leaves(tc.kind, staging, target, brokenAdvice)
 		})
 	}
 }
@@ -1378,8 +1537,8 @@ func TestRun_UnfinishedLeftoverChanged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w, staging, target := stopped(t, plan.Files, "copied")
 			do(t, staging+"/data")
-			w.refused("an earlier copy of", staging, "doesn't belong to the move")
-			w.leaves(plan.Files, staging, target)
+			w.refused("an earlier copy of", staging, "doesn't belong to the move", "You can delete that folder by hand if nothing in it is yours and you don't need this copy any more")
+			w.leaves(plan.Files, staging, target, brokenAdvice)
 		})
 	}
 }
@@ -1429,18 +1588,22 @@ func TestRun_FinderFileGoneFromStagedFolder(t *testing.T) {
 	}
 }
 
-// Removing can fail after the record has the move as failed, and that doesn't stop another plan either.
+// Removing can fail after the record has the move as failed, and the originals can go after that.
 func TestRun_LeftoverThatStays(t *testing.T) {
-	w, staging, _ := stopped(t, plan.Files, "verified")
-	w.only(plan.Folder)
+	w := newWorld(t, plan.Files)
+	w.crashes("verified")
+	staging := must1(filepath.Glob(w.drive + "/.diskmap-staging/*"))[0]
 	must(t, os.Chmod(staging, 0o500))
 	res, err := w.run(t.Context())
-	if err != nil || len(res.Copied) != 1 || len(res.Notes) != 1 || !exists(staging+"/data/notes") {
-		t.Errorf("%+v, %v", res, err)
+	w.fails(err, "the rest of the copy stays in", staging)
+	if got := w.states(); len(res.Notes) != 0 || !exists(staging+"/data/notes") || got["failed"] != 1 || len(got) != 1 {
+		t.Errorf("%+v, the record has %v", res, got)
 	}
-	if got := w.states(); got["failed"] != 1 || got["verified"] != 1 {
-		t.Errorf("the record has %v", got)
-	}
+	must(t, os.Chmod(staging, 0o700))
+	back := w.hide(plan.Files)
+	w.keeps("It is unfinished", "it is not in a plan made now")
+	back()
+	w.ends(0, 1)
 }
 
 // The advice must work without a UUID too, where a run can't copy again what is gone from the drive.
@@ -1590,7 +1753,7 @@ func TestRun_PublishFailsDuringCleanUp(t *testing.T) {
 			drive := snapshot(t, w.drive)
 			res, err := w.run(t.Context())
 			if other {
-				if err != nil || len(res.Copied) != 1 {
+				if err != nil || len(res.Copied) != 1 || len(res.Notes) != 1 || !strings.HasSuffix(res.Notes[0], brokenAdvice) {
 					t.Errorf("%+v, %v", res, err)
 				}
 			} else {
