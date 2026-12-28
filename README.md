@@ -42,7 +42,8 @@ must be mounted and have room for each folder plus 1 GiB. A destination that lea
 
 - A copy is named after its git repo plus the path inside it (`app`, `app-src-tauri`), or after its path
   below the home folder if it is in no repo. A short hash is added when another project has that name.
-- A project is skipped if its `target` is listed in `scan.exclude` or contains something that is.
+- A project is skipped if its `target` is listed in `scan.exclude` or contains something that is. The same goes for
+  [protected](#protect-files-and-projects) paths.
 - Each folder is copied and verified before the symlink is made. The original is removed only after
   the move is in both logs: `moves.jsonl` in `data_dir` and next to the config file. These must be two
   different files.
@@ -225,7 +226,8 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
 - Set where folders go with `[destinations.<name>.mirror]` in the config. The closest mirrored folder wins, and the path
   below it stays the same. A folder that contains another mirrored folder is left for you to decide.
 - Only unused user data from the report whose last use is known is planned. Each folder is checked again on the disk, without
-  opening a file. One that changed, now belongs to a project, holds something in `scan.exclude`, is partly in the cloud,
+  opening a file. One that changed, now belongs to a project, holds something in `scan.exclude` or something
+  [protected](#protect-files-and-projects), is partly in the cloud,
   or has something at its target already is listed for you to decide, with the reason.
 - A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
   Destinations of the same total size are counted together, because they could share their space.
@@ -313,6 +315,23 @@ diskmap tui
   first is the old side, and `x` swaps them. Enter on a row shows its folder in Browse, in the scan that has it.
 - **Doctor** checks the setup, and **New scan** scans or imports and then classifies.
 - The viewer never moves or deletes files, and never runs a cleanup command. Press `?` for all keys.
+
+## Protect files and projects
+List what has to stay where it is in the config:
+
+```toml
+[protect]
+paths = ["~/Documents/taxes", "~/Projects/app"]
+```
+
+- diskmap never moves a protected file or folder, anything in it, or a folder that holds it. It also never moves anything
+  into it. For a project, list its folder: that covers its build output too.
+- Unlike `scan.exclude`, protected paths are still scanned, and reports show their size.
+- The config is read again for each command, so a new entry also stops a plan that you saved or approved earlier.
+- A path stays protected while nothing is there. `diskmap doctor` lists all protected paths and warns about missing ones.
+- If a protected path goes through symlinks, those stay in place too. A symlink inside a protected folder is kept, but what
+  it leads to is only protected if you list that as well.
+- Reports don't mark protected folders yet, and can still suggest a cleanup command for one. diskmap itself never runs those.
 
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.

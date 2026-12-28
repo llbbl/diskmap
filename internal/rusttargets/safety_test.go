@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
 )
 
 // staged is where a move to the destination called name is prepared.
@@ -450,51 +451,308 @@ func TestRun_ExcludedTargetIsSkipped(t *testing.T) {
 			return link
 		},
 	} {
-		for _, explicit := range []bool{false, true} {
-			for _, apply := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/explicit=%v/apply=%v", name, explicit, apply), func(t *testing.T) {
-					f := newFixture(t)
-					dir, sibling := f.project("app"), f.project("sibling")
-					target, _ := paths(dir)
-					want := f.snapshot(target)
-					f.exclude = []string{exclude(f, target)}
-					roots := []string{f.src}
-					if explicit {
-						roots = []string{dir, sibling}
-					}
-					must(t, f.run(roots, apply))
-					f.assertUnchanged("the excluded target", target, want)
-					out := f.out.String()
-					if !strings.Contains(out, "skipped "+target) || strings.Contains(out, target+" -> ") {
-						t.Errorf("the excluded target was not skipped:\n%s", out)
-					}
-					siblingTarget, _ := paths(sibling)
-					if !strings.Contains(out, siblingTarget+" -> ") || apply == isDir(siblingTarget) {
-						t.Errorf("the sibling was not handled:\n%s", out)
-					}
-					if apply {
-						for _, log := range f.logs {
-							if recs := f.logged(log); len(recs) != 1 || recs[0].Source != siblingTarget {
-								t.Errorf("%s has %+v", log, recs)
-							}
+		for i := range 8 {
+			explicit, apply, protect := i&1 != 0, i&2 != 0, i&4 != 0
+			t.Run(fmt.Sprintf("%s/explicit=%v/apply=%v/protect=%v", name, explicit, apply, protect), func(t *testing.T) {
+				f := newFixture(t)
+				dir, sibling := f.project("app"), f.project("sibling")
+				target, _ := paths(dir)
+				want := f.snapshot(target)
+				list, why := &f.exclude, "it is excluded"
+				if protect {
+					list, why = &f.protect, "it is protected"
+				}
+				*list = []string{exclude(f, target)}
+				roots := []string{f.src}
+				if explicit {
+					roots = []string{dir, sibling}
+				}
+				must(t, f.run(roots, apply))
+				f.assertUnchanged("the excluded target", target, want)
+				out := f.out.String()
+				if !strings.Contains(out, "skipped "+target+": "+why) || strings.Contains(out, target+" -> ") {
+					t.Errorf("the excluded target was not skipped:\n%s", out)
+				}
+				siblingTarget, _ := paths(sibling)
+				if !strings.Contains(out, siblingTarget+" -> ") || apply == isDir(siblingTarget) {
+					t.Errorf("the sibling was not handled:\n%s", out)
+				}
+				if apply {
+					for _, log := range f.logs {
+						if recs := f.logged(log); len(recs) != 1 || recs[0].Source != siblingTarget {
+							t.Errorf("%s has %+v", log, recs)
 						}
 					}
-				})
-			}
+				}
+			})
 		}
 	}
 }
 
 func TestApply_InterruptedMoveOfExcludedTargetIsLeftAlone(t *testing.T) {
+	for name, set := range map[string]func(f *fixture, dir, target string){
+		"excluded":          func(f *fixture, _, target string) { f.exclude = []string{target} },
+		"protected":         func(f *fixture, _, target string) { f.protect = []string{target} },
+		"protected project": func(f *fixture, dir, _ string) { f.protect = []string{dir} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.project("app")
+			target, old := paths(dir)
+			want := f.snapshot(target)
+			f.dieAt("renamed", 1)
+			set(f, dir, target)
+			must(t, f.apply())
+			f.assertUnchanged("the original", old, want)
+			if exists(target) {
+				t.Error("the target was moved")
+			}
+			if out := f.out.String(); !strings.Contains(out, "skipped "+dir) {
+				t.Errorf("not reported:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestApply_ProtectedProjectStays(t *testing.T) {
+	for name, protect := range map[string]func(f *fixture, dir string) string{
+		"project":      func(_ *fixture, dir string) string { return dir },
+		"folder above": func(_ *fixture, dir string) string { return filepath.Dir(dir) },
+		"through a symlink": func(f *fixture, dir string) string {
+			link := f.base + "/alias"
+			must(f.t, os.Symlink(dir, link))
+			return link
+		},
+		"other path": func(_ *fixture, dir string) string { return index.DataVolume + dir },
+	} {
+		for _, explicit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/explicit=%v", name, explicit), func(t *testing.T) {
+				f := newFixture(t)
+				dir, sibling := f.project("work/app"), f.project("work2/app")
+				want := f.snapshot(dir)
+				f.protect = []string{protect(f, dir)}
+				roots := []string{f.src}
+				if explicit {
+					roots = []string{dir, sibling}
+				}
+				must(t, f.run(roots, true))
+				f.assertUnchanged("the protected project", dir, want)
+				out := f.out.String()
+				if target, _ := paths(sibling); !strings.Contains(out, ": protected") || isDir(target) {
+					t.Errorf("wrong output, or the sibling was not moved:\n%s", out)
+				}
+			})
+		}
+	}
+}
+
+func TestApply_NothingGoesIntoProtected(t *testing.T) {
+	for name, tc := range map[string]struct {
+		protect func(f *fixture) string
+		stops   bool // the whole run, and not just this project
+	}{
+		"rust_targets":     {func(f *fixture) string { return f.dest.RustTargets }, true},
+		"drive":            {func(f *fixture) string { return f.ext }, true},
+		"drive, by a link": {func(f *fixture) string { must(f.t, os.Symlink(f.ext, f.base+"/alias")); return f.base + "/alias" }, true},
+		"missing copy":     {func(f *fixture) string { return f.dest.RustTargets + "/app" }, false},
+		"missing copy, by a link": {func(f *fixture) string {
+			must(f.t, os.Symlink(f.dest.RustTargets+"/app", f.base+"/alias"))
+			return f.base + "/alias"
+		}, false},
+		"missing copy, drive by a link": {func(f *fixture) string {
+			must(f.t, os.Symlink(f.base, f.base+"/alias"))
+			f.dest.Root, f.dest.RustTargets = f.base+"/alias/ext", f.base+"/alias/ext/rust"
+			return f.ext + "/rust/app"
+		}, false},
+		"missing copy, other path": {func(f *fixture) string { return index.DataVolume + f.dest.RustTargets + "/app" }, false},
+		"missing copy, other Unicode form": {func(f *fixture) string {
+			must(f.t, os.Rename(f.src+"/app", f.src+"/caf\u00e9"))
+			return f.dest.RustTargets + "/cafe\u0301"
+		}, false},
+		"mounted elsewhere": {func(f *fixture) string { return index.DataVolume + f.ext }, true},
+		"in a missing copy": {func(f *fixture) string { return f.dest.RustTargets + "/APP/debug" }, false},
+		"copy, by a link": {func(f *fixture) string {
+			must(f.t, os.Symlink(f.ext, f.base+"/alias"))
+			return f.base + "/alias/rust/app"
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.project("app")
+			f.protect = []string{tc.protect(f)}
+			want := f.snapshot(f.src)
+			if err := f.apply(); (err != nil) != tc.stops || err != nil && !strings.Contains(err.Error(), "which the config protects") {
+				t.Fatalf("err = %v", err)
+			}
+			f.assertUnchanged("the original", f.src, want)
+			f.assertNoSuccess()
+			if made, _ := filepath.Glob(f.dest.RustTargets + "/*"); len(made) > 0 || tc.stops && exists(f.dest.RustTargets) {
+				t.Error("something was made in a protected folder")
+			}
+			if out := f.out.String(); !tc.stops && !strings.Contains(out, "the config protects") {
+				t.Errorf("not reported:\n%s", out)
+			}
+		})
+	}
+}
+
+// No part of an interrupted move changes while something in it is protected, and it goes on afterwards.
+func TestApply_ProtectedInterruptedMove(t *testing.T) {
+	staged := func(rel string) func(*fixture, string) string {
+		return func(f *fixture, _ string) string { return f.staged("app") + rel }
+	}
+	// alias makes a link that leads nowhere until target is back.
+	alias := func(rel string) func(*fixture, string) string {
+		return func(f *fixture, target string) string {
+			must(f.t, os.Symlink(target, f.base+"/alias"))
+			return f.base + "/alias" + rel
+		}
+	}
+	hardLink := func(from func(*fixture, string) string) func(*fixture, string) string {
+		return func(f *fixture, target string) string {
+			must(f.t, os.MkdirAll(f.base+"/kept/deep", 0o755), os.Link(from(f, target), f.base+"/kept/deep/app"))
+			return f.base + "/kept"
+		}
+	}
+	for name, tc := range map[string]struct {
+		step    string
+		protect func(f *fixture, target string) string
+	}{
+		"file in staging":         {"copied", staged("/data/keep")},
+		"staging entry":           {"copied", staged("")},
+		"staging folder":          {"copied", func(f *fixture, _ string) string { return filepath.Dir(f.staged("app")) }},
+		"staging, not made yet":   {"renamed", staged("/data")},
+		"staging, while linked":   {"linked", staged("/owner.json")},
+		"link to target":          {"renamed", alias("")},
+		"file through a link":     {"renamed", alias("/debug/app")},
+		"link, while linked":      {"linked", alias("")},
+		"old folder":              {"renamed", func(_ *fixture, target string) string { return target + oldSuffix + "/debug" }},
+		"hard link to original":   {"renamed", hardLink(func(_ *fixture, target string) string { return target + oldSuffix + "/debug/app" })},
+		"hard link, while linked": {"linked", hardLink(func(_ *fixture, target string) string { return target + oldSuffix + "/debug/app" })},
+		"hard link into staging":  {"copied", hardLink(staged("/data/keep"))},
+		"through staging and out by ..": {"copied", func(f *fixture, _ string) string {
+			write(f.t, f.base+"/outside", "kept")
+			must(f.t, os.Symlink(f.staged("app")+"/data/../../../../../outside", f.base+"/one"))
+			return f.base + "/one"
+		}},
+		"link in staging, by a link": {"copied", func(f *fixture, _ string) string {
+			keep := f.staged("app") + "/data/keep"
+			write(f.t, f.base+"/outside", "kept")
+			must(f.t, os.Remove(keep), os.Symlink(f.base+"/outside", keep), os.Symlink(filepath.Dir(keep), f.base+"/alias"))
+			return f.base + "/alias/keep"
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.project("app")
+			target, _ := paths(dir)
+			f.dieAt(tc.step, 1)
+			if tc.step == "copied" {
+				write(t, f.staged("app")+"/data/keep", "nowhere else")
+			}
+			f.protect = []string{tc.protect(f, target)}
+			before := f.snapshot(f.base)
+			must(t, f.run([]string{dir}, true))
+			f.assertUnchanged("the interrupted move", f.base, before)
+			f.assertNoSuccess()
+			if out := f.out.String(); !strings.Contains(out, "skipped ") || !strings.Contains(out, "protect") {
+				t.Errorf("not reported:\n%s", out)
+			}
+			f.protect = nil
+			must(t, f.run([]string{dir}, true))
+			if link, err := os.Readlink(target); err != nil || !isDir(link) {
+				t.Errorf("the move didn't finish afterwards: %v", err)
+			}
+		})
+	}
+}
+
+// A relative link in target leads somewhere else once target is moved.
+func TestApply_ProtectedThroughALinkInTarget(t *testing.T) {
+	for name, tc := range map[string]struct{ protect, read string }{
+		"the link":             {"alias/current", "alias/current/file"},
+		"below the link":       {"alias/current/file", "alias/current/file"},
+		"a link to the one":    {"first", "first/file"},
+		"out of target by ..":  {"out", "out/file"},
+		"the same by an alias": {"out2", "out2/file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.project("app")
+			target, _ := paths(dir)
+			write(t, dir+"/important/file", "kept")
+			must(t, os.Symlink("../important", target+"/current"), os.Symlink(target, f.base+"/alias"),
+				os.Symlink(target+"/current", f.base+"/first"),
+				os.Symlink(target+"/debug/../../important", f.base+"/out"), os.Symlink("alias/../important", f.base+"/out2"))
+			f.protect = []string{f.base + "/" + tc.protect}
+			want := f.snapshot(dir)
+			must(t, f.run([]string{dir}, true))
+			f.assertUnchanged("the project", dir, want)
+			if out := f.out.String(); !strings.Contains(out, "skipped ") || !strings.Contains(out, "protected") {
+				t.Errorf("not reported:\n%s", out)
+			}
+			if got, err := os.ReadFile(f.base + "/" + tc.read); string(got) != "kept" {
+				t.Errorf("read %q through the protected path: %v", got, err)
+			}
+		})
+	}
+}
+
+// Only the link is kept, not everything else that is reached through it.
+func TestApply_LinkOnTheWayToProtectedIsNoFolder(t *testing.T) {
 	f := newFixture(t)
-	target, old := paths(f.project("app"))
+	target, _ := paths(f.project("app"))
+	must(t, os.Symlink(f.base, f.base+"/alias"))
+	f.dest.Root, f.dest.RustTargets = f.base+"/alias/ext", f.base+"/alias/ext/rust"
+	f.protect = []string{f.base + "/alias/kept"}
 	want := f.snapshot(target)
-	f.dieAt("renamed", 1)
-	f.exclude = []string{target}
 	must(t, f.apply())
-	f.assertUnchanged("the original", old, want)
-	if exists(target) {
-		t.Error("the excluded target was moved")
+	if got := f.snapshot(f.ext + "/rust/app"); !maps.Equal(got, want) {
+		t.Errorf("not moved:\n%s", f.out.String())
+	}
+}
+
+func TestApply_ProtectedStagingOfASibling(t *testing.T) {
+	f := newFixture(t)
+	target, _ := paths(f.project("app"))
+	f.protect = []string{f.staged("app2")}
+	want := f.snapshot(target)
+	must(t, f.apply())
+	f.assertMoved(filepath.Dir(target), f.dest.RustTargets+"/app", want)
+}
+
+func TestApply_ProtectedHardLink(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file, link string
+		moves      bool
+	}{
+		"protected":          {"debug/app", "kept/app", false},
+		"protected file":     {"debug/readonly/file", "kept", false},
+		"next to protected":  {"debug/app", "other/app", true},
+		"no other file name": {"", "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			target, _ := paths(f.project("app"))
+			if tc.file != "" {
+				must(t, os.MkdirAll(filepath.Dir(f.base+"/"+tc.link), 0o755), os.Link(target+"/"+tc.file, f.base+"/"+tc.link))
+			}
+			f.protect = []string{f.base + "/kept", f.base + "/missing"}
+			want := f.snapshot(target)
+			must(t, f.apply())
+			if tc.moves {
+				f.assertMoved(filepath.Dir(target), f.dest.RustTargets+"/app", want)
+				return
+			}
+			f.assertUnchanged("the target", target, want)
+			a, err := os.Stat(target + "/" + tc.file)
+			must(t, err)
+			b, err := os.Stat(f.base + "/" + tc.link)
+			must(t, err)
+			if out := f.out.String(); !os.SameFile(a, b) || !strings.Contains(out, "is a hard link to") {
+				t.Errorf("the link was broken or not reported:\n%s", out)
+			}
+		})
 	}
 }
 

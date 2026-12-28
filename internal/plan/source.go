@@ -42,7 +42,11 @@ var errCloud = errors.New("it is in a cloud folder that was not downloaded")
 // resolve follows path from the top and returns where it leads, or would lead if everything on the
 // way existed. It returns errCloud before it would look into a cloud placeholder, because that
 // would download it.
-func resolve(path string) (at string, st unix.Stat_t, err error) {
+func resolve(path string) (string, unix.Stat_t, error) { return follow(path, nil) }
+
+// follow is resolve, and adds to way every link that path is read through and every folder that it
+// leaves by "..". Where path leads depends on where each of those is.
+func follow(path string, way *[]string) (at string, st unix.Stat_t, err error) {
 	at = "/"
 	rest := strings.Split(path, "/")
 	next := at
@@ -52,13 +56,16 @@ func resolve(path string) (at string, st unix.Stat_t, err error) {
 		}
 	}()
 	err = lstat(at, &st)
-	for links := 0; err == nil && len(rest) > 0; {
+	for met := 0; err == nil && len(rest) > 0; {
 		name := rest[0]
 		rest = rest[1:]
 		switch name {
 		case "", ".":
 			continue
 		case "..":
+			if way != nil {
+				*way = append(*way, at)
+			}
 			at = filepath.Dir(at)
 			next = at
 			err = lstat(at, &st)
@@ -78,7 +85,10 @@ func resolve(path string) (at string, st unix.Stat_t, err error) {
 			at = next
 			continue
 		}
-		if links++; links > 255 {
+		if way != nil {
+			*way = append(*way, next)
+		}
+		if met++; met > 255 {
 			return at, st, unix.ELOOP
 		}
 		var to string
@@ -92,6 +102,25 @@ func resolve(path string) (at string, st unix.Stat_t, err error) {
 		err = lstat(at, &st)
 	}
 	return at, st, err
+}
+
+// Resolve returns where path leads, or would lead if everything on the way existed.
+func Resolve(path string) (string, error) {
+	at, _, err := resolve(path)
+	if walk.Gone(err) || errors.Is(err, errCloud) {
+		err = nil
+	}
+	return at, err
+}
+
+// Way is Resolve, and also returns every link that path is read through and every folder that it
+// leaves by "..". Moving one of them changes what path reads, even if what it leads to stays.
+func Way(path string) (way []string, to string, err error) {
+	to, _, err = follow(path, &way)
+	if walk.Gone(err) || errors.Is(err, errCloud) {
+		err = nil
+	}
+	return way, to, err
 }
 
 // source is a folder that is where the index has it.
@@ -142,12 +171,18 @@ func (p *planner) locate(path string, files bool) (source, error) {
 	if top {
 		return s, errors.New("it is the top folder of a volume")
 	}
-	keys := keysOf(s.path)
+	keys := Keys(s.path)
 	for _, r := range p.reserved {
 		if n := len(r.keys); n == len(keys) && slices.Equal(r.keys, keys) {
 			return s, errors.New("it is " + r.what)
 		} else if n < len(keys) && slices.Equal(r.keys, keys[:n]) {
 			return s, errors.New("it is inside " + r.what)
+		}
+	}
+	for _, r := range p.ways {
+		// Moving only the files of a folder leaves the folder and its links in place.
+		if !files && slices.Equal(r.keys, keys) {
+			return s, errors.New("it is " + r.what)
 		}
 	}
 	for _, at := range places {
@@ -180,10 +215,10 @@ func (p *planner) descend(path string) (places []place, top bool, err error) {
 			return nil, false, fmt.Errorf("%s is in the cloud, and a check would download it", at)
 		}
 		id, rel := idOf(&st), strings.Trim(strings.TrimPrefix(path, at), "/")
-		if what, ok := p.protected[id]; ok && rel == "" {
-			return nil, false, errors.New("it is " + what)
+		if why, ok := p.protected[id]; ok && rel == "" {
+			return nil, false, errors.New("it is " + why.what)
 		} else if ok {
-			return nil, false, errors.New("it is inside " + what)
+			return nil, false, errors.New("it is inside " + why.what)
 		}
 		top = len(places) == 0 || places[len(places)-1].id.dev != id.dev
 		places = append(places, place{id, rel})
@@ -263,10 +298,10 @@ type hardLink struct {
 func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
 	i := &inspection{planner: p, from: from, links: map[fileID]*hardLink{}, live: classify.NewLive(p.Home),
 		found: tree{large: map[report.Checked]bool{}}}
-	keys := keysOf(from.path)
-	for _, r := range p.reserved {
+	keys := Keys(from.path)
+	for _, r := range slices.Concat(p.reserved, p.ways) {
 		if len(r.keys) > len(keys) && slices.Equal(r.keys[:len(keys)], keys) {
-			i.reserved = append(i.reserved, reserved{r.keys[len(keys):], r.what})
+			i.reserved = append(i.reserved, reserved{r.keys[len(keys):], r.keep})
 		}
 	}
 	top, err := i.above()
@@ -376,11 +411,11 @@ func (i *inspection) item(in folder, rel string, st *unix.Stat_t) error {
 		}
 		return nil
 	}
-	if what, ok := i.protected[id]; ok {
-		return errors.New("it contains " + what)
+	if why, ok := i.protected[id]; ok {
+		return errors.New("it contains " + why.what)
 	}
 	for _, r := range i.reserved {
-		if len(r.keys) == strings.Count(rel, "/")+1 && slices.Equal(r.keys, keysOf(rel)) {
+		if len(r.keys) == strings.Count(rel, "/")+1 && slices.Equal(r.keys, Keys(rel)) {
 			return errors.New("it contains " + r.what)
 		}
 	}

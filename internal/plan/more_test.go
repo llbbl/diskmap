@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -776,14 +777,14 @@ func TestMake_RepositoryAboveInAHiddenFolder(t *testing.T) {
 	}
 }
 
-func TestKeysOf(t *testing.T) {
-	want := keysOf("/a/B/" + composed)
+func TestKeys(t *testing.T) {
+	want := Keys("/a/B/" + composed)
 	for _, path := range []string{"/A/b/" + decomposed, index.DataVolume + "/a/B/" + composed, strings.ToLower(index.DataVolume) + "/a/B/" + composed} {
-		if got := keysOf(path); len(got) != 3 || !slices.Equal(got, want) {
+		if got := Keys(path); len(got) != 3 || !slices.Equal(got, want) {
 			t.Errorf("%s: %q, want %q", path, got, want)
 		}
 	}
-	if got := keysOf(index.DataVolume + "s/a"); len(got) != 4 {
+	if got := Keys(index.DataVolume + "s/a"); len(got) != 4 {
 		t.Errorf("%q", got)
 	}
 }
@@ -802,5 +803,175 @@ func TestMake_PoetryCache(t *testing.T) {
 				t.Errorf("moves = %s", got)
 			}
 		})
+	}
+}
+
+func TestMake_Protected(t *testing.T) {
+	const kept = ", which the config protects"
+	for name, tc := range map[string]struct {
+		protect func(*world) string
+		during  func(*world)
+		want    string // empty if the folder can still be moved
+	}{
+		"itself":          {func(w *world) string { return w.old }, nil, "it is "},
+		"around":          {func(w *world) string { return w.home + "/Documents" }, nil, "it is inside "},
+		"file inside":     {func(w *world) string { return w.old + "/sub/small" }, nil, "it contains "},
+		"in another case": {func(w *world) string { return w.home + "/documents/OLD/Sub" }, nil, "it contains "},
+		"by a link":       {func(w *world) string { w.check(os.Symlink(w.old+"/sub", w.home+"/link")); return w.home + "/link" }, nil, "it contains "},
+		"by a link to around": {func(w *world) string {
+			w.check(os.Symlink(w.home+"/Documents", w.home+"/link"))
+			return w.home + "/link"
+		}, nil, "it is inside "},
+		"by a link that leaves it by ..": {func(w *world) string {
+			w.file(w.home+"/kept/x", 1, 1)
+			w.check(os.Symlink("Documents/old/../../kept/x", w.home+"/link"))
+			return w.home + "/link"
+		}, nil, "it is something on the way to "},
+		"by a link that leaves the folder above by ..": {func(w *world) string {
+			w.file(w.home+"/kept/x", 1, 1)
+			w.check(os.Symlink("Documents/../kept/x", w.home+"/link"))
+			return w.home + "/link"
+		}, nil, ""},
+		"by a link inside to outside": {func(w *world) string {
+			w.file(w.home+"/kept/x", 1, 1)
+			w.check(errors.Join(os.Symlink(w.home+"/kept", w.old+"/way"), os.Symlink(w.old, w.home+"/link")))
+			at := unix.NsecToTimespec(time.Now().AddDate(-3, 0, 0).UnixNano()) // or the folder counts as used
+			w.check(unix.UtimesNanoAt(unix.AT_FDCWD, w.old+"/way", []unix.Timespec{at, at}, unix.AT_SYMLINK_NOFOLLOW))
+			return w.home + "/link/way/x"
+		}, nil, "it contains "},
+		"in the data volume": {func(w *world) string { return index.DataVolume + w.old }, nil, "it is "},
+		"missing at first":   {func(w *world) string { return w.old + "/later" }, func(w *world) { w.file(w.old+"/later", 1, 700) }, "it contains "},
+		"in the cloud too":   {func(w *world) string { w.cfg.Scan.Exclude = []string{w.old}; return w.old }, nil, "it is "},
+
+		"sibling":               {func(w *world) string { w.file(w.home+"/Documents/ol/x", 1, 1); return w.home + "/Documents/ol" }, nil, ""},
+		"sibling with a suffix": {func(w *world) string { w.file(w.old+"2/x", 1, 1); return w.old + "2" }, nil, ""},
+		"nothing there":         {func(w *world) string { return w.old + "/none" }, nil, ""},
+
+		"target":             {func(w *world) string { return w.drive + "/Docs/old" }, nil, "its target "},
+		"around the target":  {func(w *world) string { return w.drive }, nil, "its target "},
+		"target, other case": {func(w *world) string { return w.drive + "/DOCS" }, nil, "its target "},
+		"in the target":      {func(w *world) string { return w.drive + "/Docs/old/sub/other" }, nil, "would hold "},
+		"next to the target": {func(w *world) string { w.mkdir(w.drive + "/Docs/older"); return w.drive + "/Docs/older" }, nil, ""},
+		"target, by a link": {func(w *world) string {
+			w.mkdir(w.drive + "/Docs")
+			w.check(os.Symlink(w.drive+"/Docs", w.home+"/link"))
+			return w.home + "/link"
+		}, nil, "its target "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.cfg.Protect.Paths = []string{tc.protect(w)}
+			if tc.during != nil {
+				w.during = func() { tc.during(w) }
+			}
+			p := w.make()
+			moves, why := w.moves(p), w.why(p)
+			if tc.want == "" {
+				if moves != "folder Documents/old > Docs/old" {
+					t.Errorf("entries %q, undecided %q", moves, why)
+				}
+				return
+			}
+			if moves != "" || !strings.Contains(why, tc.want) || !strings.Contains(why, kept) && !strings.Contains(why, "which the config excludes") {
+				t.Errorf("entries %q, undecided %q, want %q", moves, why, tc.want+kept)
+			}
+		})
+	}
+}
+
+// A link above the root of a destination is fine, so the config can have another path for a target.
+func TestMake_ProtectedTargetBehindALink(t *testing.T) {
+	for name, protect := range map[string]string{"nothing": "", "folder": "/Docs", "missing": "/Docs/old/sub/other"} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.mkdir(w.drive + "/Docs")
+			link := filepath.Dir(w.drive) + "/link"
+			w.check(os.Symlink(filepath.Dir(w.drive), link))
+			w.elsewhere(link+"/drive", 1000)
+			w.cfg.Destinations["nas"] = config.Destination{Root: link + "/drive", Mirror: map[string]string{w.home + "/Documents": link + "/drive/Docs"}}
+			if protect != "" {
+				w.cfg.Protect.Paths = []string{w.drive + protect}
+			}
+			p := w.make()
+			if why := w.why(p); (len(p.Entries) == 0) != (protect != "") || protect != "" && !strings.Contains(why, "which the config protects") {
+				t.Errorf("entries %q, undecided %q", w.moves(p), why)
+			}
+			if protect != "/Docs" {
+				return
+			}
+			pl := &planner{Request: w.request(""), protected: map[fileID]keep{}, routes: map[fileID][]route{}}
+			w.check(pl.loadConfig())
+			pl.reserved = nil
+			if err := pl.checkWay(Entry{Destination: link + "/drive/Docs/old", Kind: Folder}); err == nil {
+				t.Error("not found by its file ID")
+			}
+		})
+	}
+}
+
+// Only the link is kept, not everything else that is reached through it.
+func TestMake_LinkOnTheWayToProtectedIsNoFolder(t *testing.T) {
+	w := newWorld(t)
+	link := filepath.Dir(w.drive) + "/link"
+	w.check(os.Symlink(filepath.Dir(w.drive), link))
+	w.elsewhere(link+"/drive", 1000)
+	w.cfg.Destinations["nas"] = config.Destination{Root: link + "/drive", Mirror: map[string]string{w.home + "/Documents": link + "/drive/Docs"}}
+	w.cfg.Protect.Paths = []string{link + "/kept"}
+	if p := w.make(); len(p.Entries) != 1 {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+// Only the files in the folder move, so a folder that a protected path leaves by ".." stays.
+func TestMake_FilesOnlyOnTheWayToProtected(t *testing.T) {
+	w := newWorld(t)
+	w.mirror(w.home+"/Videos", w.drive+"/Videos")
+	w.file(w.home+"/Videos/film", big, 800)
+	w.file(w.home+"/Videos/app/go.mod", 5, 1)
+	w.file(w.home+"/kept/x", 1, 1)
+	w.check(os.Symlink("Videos/../kept/x", w.home+"/link"))
+	w.cfg.Protect.Paths = []string{w.home + "/link"}
+	if p := w.make(); !strings.Contains(w.moves(p), "files Videos > Videos") {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+func TestMake_ProtectedTargetOnAMissingDrive(t *testing.T) {
+	w := newWorld(t)
+	w.check(os.Remove(w.drive))
+	w.cfg.Protect.Paths = []string{w.drive + "/Docs"}
+	if p := w.make(); w.moves(p) != "" || !strings.Contains(w.why(p), "which the config protects") {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+// An archive drive is often left out of scans, and is still where the files go.
+func TestMake_ExcludedTargetIsFine(t *testing.T) {
+	w := newWorld(t)
+	w.mkdir(w.drive + "/Docs")
+	w.cfg.Scan.Exclude = []string{w.drive, w.drive + "/Docs"}
+	if p := w.make(); w.moves(p) != "folder Documents/old > Docs/old" {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
+	}
+}
+
+func TestCheckNames_FilesOnly(t *testing.T) {
+	p := &planner{reserved: []reserved{{Keys("/nas/a/one"), keep{"one", true}}, {Keys("/nas/a/two/x"), keep{"x", true}}, {Keys("/nas/a/three"), keep{"three", false}}}}
+	for name, refused := range map[string]bool{"one": true, "ONE": true, "two": true, "three": false, "four": false} {
+		if err := p.checkNames(Entry{Kind: Files, names: []string{name}}, "/nas/a"); (err != nil) != refused {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestMake_UncheckableProtectionStopsThePlan(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/closed/in/x", 1, 1)
+	path := w.scan(w.home)
+	w.check(os.Chmod(w.home+"/closed", 0))
+	t.Cleanup(func() { _ = os.Chmod(w.home+"/closed", 0o700) })
+	w.cfg.Protect.Paths = []string{w.home + "/closed/in/x"}
+	if p, err := Make(t.Context(), w.request(path)); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("plan = %+v, err = %v", p, err)
 	}
 }

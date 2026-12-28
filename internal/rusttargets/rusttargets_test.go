@@ -64,9 +64,9 @@ func (f *fixture) repo(rel string) {
 	must(f.t, os.MkdirAll(filepath.Join(f.src, rel, ".git"), 0o755))
 }
 
-func must(t *testing.T, err error) {
+func must(t *testing.T, errs ...error) {
 	t.Helper()
-	if err != nil {
+	if err := errors.Join(errs...); err != nil {
 		t.Fatal(err)
 	}
 }

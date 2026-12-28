@@ -132,11 +132,17 @@ type route struct{ name, target string }
 // reserved is a path that may not be moved, whatever is there when it is checked.
 type reserved struct {
 	keys []string
-	what string
+	keep
 }
 
-// keysOf returns the comparable names on the way to path. Both macOS paths of a file have the same.
-func keysOf(path string) []string {
+// keep says why something may not be moved.
+type keep struct {
+	what   string
+	target bool // nothing may be moved into it either
+}
+
+// Keys returns the comparable names on the way to path. Both macOS paths of a file have the same.
+func Keys(path string) []string {
 	if n := len(index.DataVolume); len(path) > n && path[n] == '/' && strings.EqualFold(path[:n], index.DataVolume) {
 		path = path[n:]
 	}
@@ -153,8 +159,9 @@ type planner struct {
 	Request
 	*Plan
 	report    *report.Report
-	protected map[fileID]string       // what may not be moved, and why
+	protected map[fileID]keep
 	reserved  []reserved              // the same by name, because a file can be replaced or show up later
+	ways      []reserved              // what a protected path is read through: it stays, what is in it is free
 	routes    map[fileID][]route      // by mirrored folder
 	known     map[string]*Destination // by name
 }
@@ -208,7 +215,7 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &planner{Request: req, report: r, protected: map[fileID]string{}, routes: map[fileID][]route{}, known: map[string]*Destination{},
+	p := &planner{Request: req, report: r, protected: map[fileID]keep{}, routes: map[fileID][]route{}, known: map[string]*Destination{},
 		Plan: &Plan{Format: format, ID: rand.Text(), Created: time.Now(), Index: path, ScanID: r.Summary.ID, ScanEnded: r.Summary.FinishedAt,
 			Destinations: []*Destination{}, Entries: []Entry{}, About: r.About(), RulesChanged: r.RulesChanged,
 			Unjudged: r.Undecided, lookup: req.Volume, file: r.File()}}
@@ -241,19 +248,8 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 
 // loadConfig finds out which folders the paths in the config lead to.
 func (p *planner) loadConfig() error {
-	for _, path := range p.Config.Scan.Exclude {
-		found, err := lookalikes(path)
-		if err != nil {
-			return fmt.Errorf("excluded path: %w", err)
-		}
-		if !slices.Contains(found, path) {
-			found = append(found, path)
-		}
-		for _, path := range found {
-			if err := p.protect(path, path+", which the config excludes"); err != nil {
-				return err
-			}
-		}
+	if err := p.protectAll(p.Config.Scan.Exclude, "excludes", false); err != nil {
+		return err
 	}
 	for _, own := range []struct{ path, what string }{
 		{p.Config.Path, "the config file"},
@@ -263,9 +259,13 @@ func (p *planner) loadConfig() error {
 		if own.path == "" {
 			continue
 		}
-		if err := p.protect(own.path, own.what); err != nil {
+		if err := p.protect(own.path, keep{what: own.what}); err != nil {
 			return err
 		}
+	}
+	// Last, because it is the strictest and the last one counts for a folder that is in several.
+	if err := p.protectAll(p.Config.Protect.Paths, "protects", true); err != nil {
+		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Config.Destinations)) {
 		mirror := p.Config.Destinations[name].Mirror
@@ -283,13 +283,36 @@ func (p *planner) loadConfig() error {
 	return nil
 }
 
-// protect keeps path, and what it leads to if it is a link, out of every entry. What is below a
-// cloud placeholder needs no protection, because a placeholder is never part of an entry.
-func (p *planner) protect(path, what string) error {
+// protectAll protects paths from the config, also where only case or Unicode form differs.
+func (p *planner) protectAll(paths []string, verb string, target bool) error {
+	for _, path := range paths {
+		found, err := lookalikes(path)
+		if err != nil {
+			return fmt.Errorf("%s, which the config %s: %w", path, verb, err)
+		}
+		if !slices.Contains(found, path) {
+			found = append(found, path)
+		}
+		for _, path := range found {
+			if err := p.protect(path, keep{path + ", which the config " + verb, target}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// protect keeps path, what it leads to and what it is read through out of every entry. It doesn't look
+// below a cloud placeholder, which would download it, so where a path leads from there is not kept.
+func (p *planner) protect(path string, why keep) error {
 	dir, st, err := resolve(filepath.Dir(path))
-	to, _, _ := resolve(path)
+	var way []string
+	to, _, _ := follow(path, &way)
 	for _, at := range []string{path, filepath.Join(dir, filepath.Base(path)), to} {
-		p.reserved = append(p.reserved, reserved{keysOf(at), what})
+		p.reserved = append(p.reserved, reserved{Keys(at), why})
+	}
+	for _, at := range way {
+		p.ways = append(p.ways, reserved{Keys(at), keep{what: "something on the way to " + why.what}})
 	}
 	if err == nil && placeholder(&st) {
 		err = errCloud
@@ -298,11 +321,11 @@ func (p *planner) protect(path, what string) error {
 		err = lstat(filepath.Join(dir, filepath.Base(path)), &st)
 	}
 	if err == nil {
-		p.protected[idOf(&st)] = what
+		p.protected[idOf(&st)] = why
 		_, st, err = resolve(path)
 	}
 	if err == nil {
-		p.protected[idOf(&st)] = what
+		p.protected[idOf(&st)] = why
 	} else if !walk.Gone(err) && !errors.Is(err, errCloud) {
 		return fmt.Errorf("%s: %w", path, err)
 	}
@@ -364,12 +387,18 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 			return fmt.Errorf("its target %s collides with that of %s", e.Destination, other.Source)
 		}
 	}
+	if err := p.checkNames(e, e.Destination); err != nil {
+		return err
+	}
 	d := p.destination(to.name)
 	if d.Problem == "" {
 		if d.volume.Device == from.id.dev {
 			return fmt.Errorf("it is already on the volume of %s", d.Name)
 		}
 		if err := checkTarget(ctx, d, e); err != nil {
+			return err
+		}
+		if err := p.checkWay(e); err != nil {
 			return err
 		}
 	}
