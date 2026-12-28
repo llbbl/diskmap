@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"maps"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -80,6 +81,9 @@ var cachePaths = map[string]string{
 	"Library/Caches/pypoetry/virtualenvs": "poetry-envs",
 	".cache/pypoetry/virtualenvs":         "poetry-envs",
 }
+
+// CachePaths returns the tool of each known cache folder, by its path below the home folder.
+func CachePaths() map[string]string { return maps.Clone(cachePaths) }
 
 // programPaths hold installed programs. Applications in the home folder does too.
 var programPaths = []string{"/Applications", "/Library", "/System", "/opt", "/usr", "/nix"}

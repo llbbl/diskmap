@@ -48,10 +48,10 @@ func TestLargeFiles_OnlyLooseUserData(t *testing.T) {
 		"covered by a row of files":    {items: []item{file(loads+"/video", gib, 500), file(loads+"/app/go.mod", 1, 1)}},
 		"files next to a project": {items: []item{file(loads+"/video", gib, 500), recent, file(loads+"/app/go.mod", 1, 1), file(loads+"/app/data", gib, 500)},
 			want: []string{loads + "/video 1073741824"}},
-		"repository":                         {items: []item{file(loads+"/r/.git/x", 1, 1), file(loads+"/r/x", gib, 500), file(loads+"/r/a/x", gib, 500), recent}, units: Total{2, 2 * gib}},
-		"possible repository":                {items: []item{{path: loads + "/r", skip: index.Unreadable}, file(loads+"/r/x", gib, 500), recent}, units: Total{1, gib}},
-		"package":                            {items: []item{file(loads+"/P.photoslibrary/x", gib, 500), file(loads+"/P.photoslibrary/a/x", gib, 500), file(loads+"/P.photoslibrary/new", 1, 1)}, units: Total{2, 2 * gib}},
-		"next to a project in a package":     {items: []item{file(loads+"/P.app/p/go.mod", 1, 1), file(loads+"/P.app/other/x", gib, 500), file(loads+"/P.app/x", gib, 500), recent}, units: Total{2, 2 * gib}},
+		"repository":                         {items: []item{file(loads+"/r/.git/x", 1, 1), file(loads+"/r/x", gib, 500), file(loads+"/r/a/x", gib, 500), recent}, units: Total{2, 2 * gib, 0}},
+		"possible repository":                {items: []item{{path: loads + "/r", skip: index.Unreadable}, file(loads+"/r/x", gib, 500), recent}, units: Total{1, gib, 0}},
+		"package":                            {items: []item{file(loads+"/P.photoslibrary/x", gib, 500), file(loads+"/P.photoslibrary/a/x", gib, 500), file(loads+"/P.photoslibrary/new", 1, 1)}, units: Total{2, 2 * gib, 0}},
+		"next to a project in a package":     {items: []item{file(loads+"/P.app/p/go.mod", 1, 1), file(loads+"/P.app/other/x", gib, 500), file(loads+"/P.app/x", gib, 500), recent}, units: Total{2, 2 * gib, 0}},
 		"in a package, but not old or large": {items: []item{file(loads+"/P.app/x", gib, 5), file(loads+"/P.app/y", gib/2, 500), recent}},
 		"build output or cache":              {items: []item{file(loads+"/node_modules/x", gib, 500), file(home+"/.npm/x", gib, 500), recent}},
 		"more caches": {items: []item{file(home+"/.go/pkg/mod/x", gib, 500), file(home+"/.bun/install/cache/x", gib, 500), file(home+"/.nuget/packages/x", gib, 500), file(home+"/.gradle/caches/x", gib, 500),
@@ -61,12 +61,12 @@ func TestLargeFiles_OnlyLooseUserData(t *testing.T) {
 		"only files in the Poetry cache": {items: []item{file(home+"/.cache/pypoetry/x", gib, 500), file(home+"/.cache/pypoetry/new", 1, 1), recent}},
 		"not user data":                  {items: []item{file(home+"/Library/Application Support/x", gib, 500), file("/other/x", gib, 500), recent}},
 		"unknown and future times": {items: []item{{path: loads + "/x", size: gib, undated: true}, file(loads+"/y", 2*gib, -2), recent},
-			undated: Total{2, 3 * gib}},
+			undated: Total{2, 3 * gib, 0}},
 		"exactly the age": {items: []item{file(loads+"/x", gib, 365), {path: loads + "/y", size: gib, age: 365*day + time.Second}, recent},
 			want: []string{loads + "/y 1073741824"}},
 		"little allocated": {items: []item{{path: loads + "/cloud", size: 9 * gib, allocated: 1, age: 500 * day}, file(loads+"/x", gib-1, 500), file(loads+"/y", gib-1, 9), recent},
-			small: Total{1, gib - 1}},
-		"small in a small folder": {items: []item{file(loads+"/x", gib/2, 500), recent}, small: Total{1, gib / 2}},
+			small: Total{1, gib - 1, 0}},
+		"small in a small folder": {items: []item{file(loads+"/x", gib/2, 500), recent}, small: Total{1, gib / 2, 0}},
 		"ties by path": {items: []item{file(home+"/b/x", gib, 500), file(home+"/b/new", 1, 1), file(home+"/a/y", gib, 500), file(home+"/a/new", 1, 1), file(home+"/a/x", gib, 400)},
 			want: []string{home + "/a/x 1073741824", home + "/a/y 1073741824", home + "/b/x 1073741824"}},
 	} {
@@ -95,10 +95,10 @@ func TestLargeFiles_HardLinksCountOnce(t *testing.T) {
 		link(home+"/a/packed", 4), link(home+"/a/P.app/packed", 4), link(home+"/b/P.app/x", 5), link(home+"/b/P.app/y", 5),
 		file(home+"/a/P.app/new", 1, 1), file(home+"/b/P.app/new", 1, 1))
 	same(t, "files", lines(page(t, r, LargeFiles)), home+"/a/single 3221225472", home+"/a/packed 1073741824", home+"/a/twice 1073741824")
-	if r.inUnits != (Total{1, gib}) {
+	if r.inUnits != (Total{1, gib, 0}) {
 		t.Errorf("in units = %v", r.inUnits)
 	}
-	want := Total{3, 5 * gib}
+	want := Total{3, 5 * gib, 0}
 	if got := r.Total(LargeFiles, 0); got != want || r.windows[0].Total != want {
 		t.Errorf("total = %v, windows = %v", got, r.windows)
 	}
@@ -121,10 +121,10 @@ func TestLargeFiles_DaysChangeOnlyThisSection(t *testing.T) {
 	} {
 		r := openFiles(t, path, FileSearch{Days: days}, nil)
 		same(t, fmt.Sprint(days, " days"), names(page(t, r, LargeFiles)), want...)
-		counts := []window{{90, Total{3, 7 * gib}}, {180, Total{2, 6 * gib}}, {365, Total{1, 4 * gib}}}
+		counts := []window{{90, Total{3, 7 * gib, 0}}, {180, Total{2, 6 * gib, 0}}, {365, Total{1, 4 * gib, 0}}}
 		switch days {
 		case 150:
-			counts = slices.Insert(counts, 1, window{150, Total{2, 6 * gib}})
+			counts = slices.Insert(counts, 1, window{150, Total{2, 6 * gib, 0}})
 		case 500:
 			counts = append(counts, window{days: 500})
 		}
@@ -164,7 +164,7 @@ func TestLargeFiles_LastUse(t *testing.T) {
 	same(t, "all", names(rows), "over", "undated", "last")
 	used, changed := r.LeftOut(LargeFiles)
 	known, unknown := r.LastUses(LargeFiles)
-	if used != (Total{2, 11 * gib}) || changed != (Total{1, 2 * gib}) || known != (Total{2, 5 * gib}) || unknown != (Total{1, 3 * gib}) {
+	if used != (Total{2, 11 * gib, 0}) || changed != (Total{1, 2 * gib, 0}) || known != (Total{2, 5 * gib, 0}) || unknown != (Total{1, 3 * gib, 0}) {
 		t.Errorf("used %v, changed %v, known %v, unknown %v", used, changed, known, unknown)
 	}
 	if all := r.windows[2].Allocated; all != used.Allocated+changed.Allocated+known.Allocated+unknown.Allocated {
@@ -197,7 +197,7 @@ func TestLargeFiles_NeedTheEndOfTheScan(t *testing.T) {
 	classified(t, path, rules)
 	r := openFiles(t, path, FileSearch{}, nil)
 	_, _, below := r.Text(LargeFiles)
-	if rows := page(t, r, LargeFiles); len(rows) != 0 || r.undated != (Total{1, 2 * gib}) || !strings.Contains(strings.Join(below, "\n"), "when the scan ended: 1 file") {
+	if rows := page(t, r, LargeFiles); len(rows) != 0 || r.undated != (Total{1, 2 * gib, 0}) || !strings.Contains(strings.Join(below, "\n"), "when the scan ended: 1 file") {
 		t.Errorf("rows = %+v, below = %q", rows, below)
 	}
 }
@@ -340,10 +340,10 @@ func TestLargeFiles_LastUseOfEveryName(t *testing.T) {
 				if len(rows) != 1 || rows[0].Unknown != tc.why || filepath.Base(rows[0].Path) != "a" || used.Rows != 0 {
 					t.Errorf("%s %v: rows = %+v, used = %v", what, uses, rows, used)
 				}
-			} else if len(rows) != 0 || used != (Total{1, gib}) {
+			} else if len(rows) != 0 || used != (Total{1, gib, 0}) {
 				t.Errorf("%s %v: rows = %+v, used = %v", what, uses, rows, used)
 			}
-			if r.windows[2].Total != (Total{1, gib}) {
+			if r.windows[2].Total != (Total{1, gib, 0}) {
 				t.Errorf("%s: windows = %v", what, r.windows)
 			}
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	moves "github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
 )
 
@@ -43,8 +44,9 @@ type reports struct {
 	days     int64   // since the last change of a file in the list
 	ages     []int64 // that days can be, nil in the report
 
-	mu     sync.Mutex
-	report *report.Report // guarded by mu, nil until the first command opens it
+	mu       sync.Mutex
+	report   *report.Report // guarded by mu, nil until the first command opens it
+	problems []string       // guarded by mu, about protected paths that could not be checked
 
 	// The rest belongs to the UI loop.
 	shown, loads []report.Section
@@ -178,16 +180,21 @@ func (v *reports) read(msg *reportMsg, offset, limit int) error {
 		if err != nil {
 			return err
 		}
-		req := report.Request{Path: v.path, File: v.file, Home: v.home, Rules: cfg.Rules, LastUsed: v.lastUsed}
+		protected, problems, err := moves.Protection(v.ctx, cfg.Protect.Paths)
+		if err != nil {
+			return err
+		}
+		req := report.Request{Path: v.path, File: v.file, Home: v.home, Rules: cfg.Rules, LastUsed: v.lastUsed, Protected: protected}
 		if v.ages != nil {
 			req.Files = &report.FileSearch{Days: v.days, Destinations: cfg.Destinations}
 		}
 		if v.report, err = report.Open(v.ctx, req); err != nil {
 			return err
 		}
+		v.problems = problems
 	}
 	r := v.report
-	msg.about = []string{r.About()}
+	msg.about = append([]string{r.About()}, v.problems...)
 	if r.RulesChanged {
 		msg.about = append(msg.about, report.RulesNote, "  "+classify.Command(v.path))
 	}
@@ -416,6 +423,9 @@ func (m *model) reportRow(row report.Row, selected bool) []string {
 	line := fmt.Sprintf("%11s  ", amount)
 	if age := row.Age(); age != "" {
 		line += fmt.Sprintf("%-14s  ", age)
+	}
+	if row.Protected != "" {
+		line += "protected  "
 	}
 	place := clean(row.Place(m.report.home))
 	if !selected {

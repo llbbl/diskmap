@@ -14,6 +14,7 @@ import (
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/text"
 )
@@ -74,7 +75,10 @@ func writeReport(ctx context.Context, args []string, all bool, search *report.Fi
 	}
 	// Nothing is written until all is known, so a stopped report doesn't look like a complete one.
 	p := printer{home: home, all: all}
-	err = p.report(ctx, report.Request{Path: path, Home: home, Rules: cfg.Rules, LastUsed: lastUsed, Files: search})
+	protected, problems, err := plan.Protection(ctx, cfg.Protect.Paths)
+	if err == nil {
+		err = p.report(ctx, report.Request{Path: path, Home: home, Rules: cfg.Rules, LastUsed: lastUsed, Files: search, Protected: protected}, problems)
+	}
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("report stopped: %w", ctx.Err())
@@ -101,7 +105,7 @@ func (p *printer) line(indent int, format string, args ...any) {
 	p.WriteString(space + strings.ReplaceAll(wrapped, "\n", "\n"+space) + "\n")
 }
 
-func (p *printer) report(ctx context.Context, req report.Request) error {
+func (p *printer) report(ctx context.Context, req report.Request, problems []string) error {
 	r, err := report.Open(ctx, req)
 	if err != nil {
 		return err
@@ -110,6 +114,9 @@ func (p *printer) report(ctx context.Context, req report.Request) error {
 
 	p.WriteString("Index " + text.Clean(req.Path) + "\n")
 	p.line(0, "%s", r.About())
+	for _, problem := range problems {
+		p.line(0, "%s", text.Clean(problem))
+	}
 	if r.RulesChanged {
 		p.line(0, "%s", report.RulesNote)
 		p.WriteString("  " + text.Clean(classify.Command(req.Path)) + "\n")
@@ -179,6 +186,9 @@ func (p *printer) row(row report.Row) {
 	age := row.Age()
 	if age != "" {
 		age += "  "
+	}
+	if row.Protected != "" {
+		age += "protected  "
 	}
 	// The path comes last and is never cut, so that it can be copied.
 	_, _ = fmt.Fprintf(p, "  %10s  %s%s\n", text.Size(row.Allocated), age, text.Clean(row.Place(p.home)))

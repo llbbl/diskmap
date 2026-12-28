@@ -167,13 +167,13 @@ func TestOpen_BuildOutputByProject(t *testing.T) {
 		t.Errorf("row = %+v", row)
 	}
 	same(t, "unclear", lines(page(t, r, Unclear)), "/half 7", "/nobody/else/node_modules 4", "/undated 3", "/nobody/node_modules 2")
-	if got, want := r.Total(Active, 0), (Total{1, 100}); got != want {
+	if got, want := r.Total(Active, 0), (Total{1, 100, 0}); got != want {
 		t.Errorf("active = %v, want %v", got, want)
 	}
-	if got, want := r.Reasons(), map[index.Unknown]Total{index.Incomplete: {1, 7}, index.Undated: {1, 3}, NoOwner: {2, 6}}; !maps.Equal(got, want) {
+	if got, want := r.Reasons(), map[index.Unknown]Total{index.Incomplete: {1, 7, 0}, index.Undated: {1, 3, 0}, NoOwner: {2, 6, 0}}; !maps.Equal(got, want) {
 		t.Errorf("reasons = %v, want %v", got, want)
 	}
-	if got, want := r.Total(Stale, 1), (Total{1, 15}); got != want {
+	if got, want := r.Total(Stale, 1), (Total{1, 15, 0}); got != want {
 		t.Errorf("rest = %v, want %v", got, want)
 	}
 }
@@ -208,12 +208,12 @@ func TestTotal_HardLinksCountOnce(t *testing.T) {
 		link("/e/node_modules/y", 300, 2), link("/f/node_modules/y", 300, 2),
 	)
 	same(t, "stale", lines(page(t, r, Stale)), "/b 1300", "/a 1020")
-	for s, want := range map[Section]Total{Stale: {2, 1320}, Active: {1, 1000}, Unclear: {3, 1300}, Caches: {1, 1000}} {
+	for s, want := range map[Section]Total{Stale: {2, 1320, 0}, Active: {1, 1000, 0}, Unclear: {3, 1300, 0}, Caches: {1, 1000, 0}} {
 		if got := r.Total(s, 0); got != want {
 			t.Errorf("section %d = %v, want %v", s, got, want)
 		}
 	}
-	if got, want := r.Total(Stale, 1), (Total{1, 1020}); got != want {
+	if got, want := r.Total(Stale, 1), (Total{1, 1020, 0}); got != want {
 		t.Errorf("rest = %v, want %v", got, want)
 	}
 }

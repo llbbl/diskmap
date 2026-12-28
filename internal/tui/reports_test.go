@@ -748,3 +748,51 @@ func TestReports_SameScanClassifiedAgain(t *testing.T) {
 		t.Errorf("selected %q", row)
 	}
 }
+
+func TestReports_Protected(t *testing.T) {
+	a, dataDir, _ := setupReport(t, sample)
+	protect := func(paths string) {
+		t.Helper()
+		body := fmt.Sprintf("data_dir = %q\n[protect]\npaths = [%s]\n", dataDir, paths)
+		if err := os.WriteFile(os.Getenv("DISKMAP_CONFIG"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	protect(`"~/go", "~/projects/old-shop/node_modules/x", "~/Documents/old"`)
+	a.send(tea.WindowSizeMsg{Width: 200, Height: 60})
+	a.press("3")
+	a.shows("Stale build output: 1 project, 30 GiB total, 30 GiB protected, 0 B eligible for cleanup, idle for more than 90 days",
+		"30 GiB  412 days idle   protected  ~/Projects/old-shop\n", "Tool caches: 1 folder, 4.0 GiB total, 4.0 GiB protected, 0 B eligible for cleanup",
+		"4.0 GiB  protected  ~/go/pkg/mod\n", "User data that may be unused: 1 folder, 9.0 GiB\n", "9.0 GiB  700 days old    ~/Documents/old-videos")
+	a.seekRow("go/pkg/mod")
+	a.shows("The config protects ~/go.")
+	a.hides("Command: ")
+	protect("")
+	a.press("r")
+	a.hides("protected")
+	a.seekRow("go/pkg/mod")
+	a.shows("Command: go clean -modcache")
+	protect(`"~/.go/pkg/mod/keep"`) // which the scan didn't see
+	a.press("r")
+	a.seekRow("go/pkg/mod")
+	a.shows("Tool caches: 1 folder, 4.0 GiB\n", "No cleanup command, because it could also clean ~/.go/pkg/mod/keep, which the config protects.")
+	a.hides("Command: ")
+	a.hides("protected  ")
+}
+
+func TestReports_ProtectedCantBeChecked(t *testing.T) {
+	a, dataDir, _ := setupReport(t, sample)
+	home := os.Getenv("HOME")
+	loop := filepath.Join(home, "Documents")
+	body := fmt.Sprintf("data_dir = %q\n[protect]\npaths = [\"~/go/pkg\", \"~/Documents/old-videos\"]\n", dataDir)
+	if err := errors.Join(os.Mkdir(filepath.Join(home, "go"), 0), os.Symlink(loop, loop), os.WriteFile(os.Getenv("DISKMAP_CONFIG"), []byte(body), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	a.send(tea.WindowSizeMsg{Width: 400, Height: 60})
+	a.press("3")
+	problems := []string{home + "/go/pkg, which the config protects, can't be checked (permission denied). Rows are marked by its name only.",
+		loop + "/old-videos, which the config protects, can't be checked (too many levels of symbolic links). Rows are marked by its name only."}
+	a.shows(append(problems, "protected  ~/go/pkg/mod", "protected  ~/Documents/old-videos")...)
+	a.press("f")
+	a.shows(append(problems, "Large old files: ")...)
+}

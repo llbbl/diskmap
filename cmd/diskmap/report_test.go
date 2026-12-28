@@ -231,3 +231,115 @@ func TestReport_EscapesUnknownRulesAndReasons(t *testing.T) {
 		t.Errorf("printed %q", out)
 	}
 }
+
+func TestReport_Protected(t *testing.T) {
+	reportable(t, "/homes/me", "[protect]\npaths = [\"~/go\", \"~/projects/BAD\\u001b[2J\\u202e/node_modules/x\", \"~/Documents/old\", \"/System/Volumes/Data/homes/me/app-00\"]\n", sampleHome()...)
+	out := reported(t, "--all")
+	for _, want := range []string{
+		"\nStale build output: 12 projects, 41 GiB total, 31 GiB protected, 10 GiB eligible\nfor cleanup, idle for more than 90 days\n",
+		"\n      30 GiB  412 days idle  protected  ~/Projects/bad\\x1b[2J\\u202e\n",
+		"The config protects\n              ~/projects/BAD\\x1b[2J\\u202e/node_modules/x.\n",
+		"\n     1.0 GiB  100 days idle  protected  ~/app-00\n",
+		"\n     1.0 GiB  100 days idle  ~/app-01\n",
+		"\nTool caches: 2 folders, 6.0 GiB total, 4.0 GiB protected, 2.0 GiB eligible for\ncleanup\n",
+		"\n     4.0 GiB  protected  ~/go/pkg/mod\n              The config protects ~/go.\n     2.0 GiB  ~/.npm\n",
+		"\n              Command: npm cache clean --force\n",
+		"\nUser data that may be unused: 1 folder, 9.0 GiB\n",
+		"\n     9.0 GiB  700 days old  ~/Documents/old-videos\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is missing", want)
+		}
+	}
+	if strings.Contains(out, "go clean") || strings.ContainsAny(out, "\x1b\u202e") {
+		t.Error("has a command for a protected cache, or an unsafe character")
+	}
+	if t.Failed() {
+		t.Log("\n" + out)
+	}
+}
+
+func TestReport_ProtectedNextToBuildOutput(t *testing.T) {
+	node := func(name string, entries ...string) string {
+		return gduFolder(name, append(entries, gduFile("package.json", 0, 412), gduFolder("node_modules", gduFile("x", 1, 1)))...)
+	}
+	reportable(t, "/homes/me", "[protect]\npaths = [\"~/Projects/near/notes\", \"~/Projects/whole\", \"~/Projects/inside/node_modules/x\", \"~/Work\"]\n",
+		gduFolder("Projects", node("near", gduFolder("notes", gduFile("n", 0, 412))), node("whole"), node("inside")), gduFolder("Work", node("below")))
+	out := reported(t)
+	for path, protected := range map[string]bool{"~/Projects/near": false, "~/Projects/whole": true, "~/Projects/inside": true, "~/Work/below": true} {
+		mark := map[bool]string{true: "protected  "}[protected]
+		if !strings.Contains(out, "\n     1.0 GiB  412 days idle  "+mark+path+"\n") {
+			t.Errorf("%s: protected should be %v", path, protected)
+		}
+	}
+	if t.Failed() {
+		t.Log("\n" + out)
+	}
+}
+
+func TestReport_CommandThatCouldCleanProtected(t *testing.T) {
+	reportable(t, "/homes/me", "[protect]\npaths = [\"~/go\", \"~/Library/pnpm\"]\n",
+		gduFolder("go", gduFolder("pkg", gduFolder("mod", gduFile("x", 4, 1)))), gduFolder(".go", gduFolder("pkg", gduFolder("mod", gduFile("x", 2, 1)))),
+		gduFolder("Library", gduFolder("pnpm", gduFolder("store", gduFile("x", 5, 1)))), gduFolder(".pnpm-store", gduFile("x", 1, 1)))
+	out := reported(t)
+	for _, want := range []string{
+		"\nTool caches: 4 folders, 12 GiB total, 9.0 GiB protected, 3.0 GiB eligible for\ncleanup\n",
+		"\n     2.0 GiB  ~/.go/pkg/mod\n              In use, don't clear wholesale. No cleanup command, because it\n              could also clean ~/go, which the config protects.\n",
+		"could also clean ~/Library/pnpm, which the config protects.\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is missing", want)
+		}
+	}
+	if strings.Contains(out, "Command: ") || t.Failed() {
+		t.Error("\n" + out)
+	}
+}
+
+func TestReport_ProtectedCantBeChecked(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, loop := filepath.Join(root, "locked"), filepath.Join(root, "loop")
+	if err := errors.Join(os.Mkdir(locked, 0), os.Symlink(loop, loop)); err != nil {
+		t.Fatal(err)
+	}
+	video := func(name string) string { return gduFolder(name, gduFolder("a", gduFile("x", 3, 800))) }
+	reportable(t, root, "[protect]\npaths = [\"~/locked/a\", \"~/loop/a\"]\n", gduFile("new", 0, 1), gduFile("big", 2, 800), video("locked"), video("loop"), video("free"))
+	t.Setenv("HOME", root)
+	if err := classifyIndex(t.Context(), nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	folders, files := reported(t), filed(t)
+	for path, why := range map[string]string{locked: "permission denied", loop: "too many levels of symbolic links"} {
+		want := path + "/a, which the config protects, can't be checked (" + why + "). Rows are marked by its name only."
+		for _, out := range []string{folders, files} {
+			if !strings.Contains(strings.Join(strings.Fields(out), " "), want) {
+				t.Errorf("%q is missing in\n%s", want, out)
+			}
+		}
+		if !strings.Contains(folders, "protected  ~/"+filepath.Base(path)+"\n") {
+			t.Errorf("%s is not marked in\n%s", path, folders)
+		}
+	}
+	if !strings.Contains(folders, "800 days old  ~/free\n") {
+		t.Errorf("printed\n%s", folders)
+	}
+}
+
+func TestReport_CommandOfAProtectedCacheNotScanned(t *testing.T) {
+	caches := []string{gduFolder(".go", gduFolder("pkg", gduFolder("mod", gduFile("x", 4, 1)))), gduFolder(".pnpm-store", gduFile("x", 2, 1)),
+		gduFolder(".npm", gduFile("x", 1, 1))}
+	reportable(t, "/homes/me", "[protect]\npaths = [\"~/go/pkg/mod/keep\", \"~/Library/pnpm\"]\n", caches...)
+	out := reported(t)
+	for _, want := range []string{"\nTool caches: 3 folders, 7.0 GiB\n", "could also clean ~/go/pkg/mod/keep, which the config protects.",
+		"could also clean ~/Library/pnpm, which the config protects.", "Command: npm cache clean --force\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is missing", want)
+		}
+	}
+	if strings.Count(out, "Command: ") != 1 || strings.Contains(out, "protected  ") || t.Failed() {
+		t.Error("\n" + out)
+	}
+}
