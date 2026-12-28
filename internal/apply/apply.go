@@ -215,6 +215,20 @@ func (r *run) check(ctx context.Context, left *plan.File, gone []moves.Move) (*p
 			return nil, err
 		}
 	}
+	// All of them before the run gives up the first, so that it doesn't lose one and then stop at another.
+	read := false
+	for _, m := range gone {
+		if job, _ := r.job(m); wasChecked(m, job) {
+			if err := r.reads(ctx, m, job); err != nil {
+				return nil, err
+			}
+			read = true
+		}
+	}
+	// The reading can take long, and a new link can have led it to the staged copy itself.
+	if read {
+		return left.Check(ctx, req)
+	}
 	return checked, nil
 }
 

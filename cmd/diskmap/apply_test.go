@@ -330,7 +330,7 @@ func TestApply_Copies(t *testing.T) {
 	}
 	interrupted(t, base, file.Hash, file.Entries()[0])
 	printed, err := try()
-	expect(printed+fmt.Sprint(err), err, true, "Interrupted before. A run finishes these, or cleans them up if the plan holds:\n", "the plan no longer holds:\n  ~/Documents/")
+	expect(printed+fmt.Sprint(err), err, true, "Interrupted. A run finishes these, or cleans up if the originals pass its check:\n", "the plan no longer holds:\n  ~/Documents/")
 	printed, err = try("--approve", file.Code)
 	expect(printed+fmt.Sprint(err), err, true, "Nothing was copied.\nNot copied:\n  ~/Documents/", "\n"+originalsUntouched+"\nthe plan no longer holds:\n  ~/Documents/")
 	if err := os.Rename(second+"2", second); err != nil {

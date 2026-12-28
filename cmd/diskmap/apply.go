@@ -61,7 +61,7 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	p := printer{home: home}
 	p.warnings(checked.Notes)
 	p.earlier("Copied before with this file", checked.Before)
-	p.earlier("Interrupted before. A run finishes these, or cleans them up if the plan holds", checked.Interrupted)
+	p.earlier("Interrupted. A run finishes these, or cleans up if the originals pass its check", checked.Interrupted)
 	if err != nil {
 		_, failed := io.WriteString(out, p.String())
 		return errors.Join(applyError(ctx, "the check was stopped, and nothing was copied", err), failed)
