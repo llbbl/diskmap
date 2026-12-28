@@ -20,16 +20,19 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
-      - name: Check out
+      - &checkout
+        name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Go
+      - &go
+        name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
-      - name: Isolate home, config, temp and cache folders
+      - &isolate
+        name: Isolate home, config, temp and cache folders
         run: |
           mkdir -p "$RUNNER_TEMP"/{home,config,tmp}
           {
@@ -54,5 +57,32 @@ jobs:
         run: |
           if ! grep '^recovery shard .* executed=[1-9]' "$RUNNER_TEMP/recovery.txt" >> "$GITHUB_STEP_SUMMARY"; then
             echo "recovery shard $SHARD: incomplete" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  removal:
+    name: Removal ${{ matrix.shard }} of 6
+    runs-on: macos-15
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - *checkout
+      - *go
+      - *isolate
+      - name: Removal cases
+        working-directory: internal/apply
+        env:
+          DISKMAP_RECOVERY_SHARD: ${{ matrix.shard }}/6
+        run: go test -count=1 -timeout 7m -run '^TestRemovalRecovery$' | tee "$RUNNER_TEMP/removal.txt"
+      - name: Report
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if ! grep '^removal shard .* executed=[1-9]' "$RUNNER_TEMP/removal.txt" >> "$GITHUB_STEP_SUMMARY"; then
+            echo "removal shard $SHARD: incomplete" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

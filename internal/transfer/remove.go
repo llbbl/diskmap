@@ -25,6 +25,9 @@ type Removed struct {
 	// Missing is how many recorded files and links were not there when it began. If that is all of them, maybe
 	// the drive of the source is not mounted.
 	Missing int
+	// Away is set if the source folder itself was not there, so nothing showed that its drive is mounted. The
+	// record of single files has no source folder, so it is never set for them.
+	Away bool
 	// Stayed has the paths, as in moves.File, of folders that aren't empty and of each .DS_Store that isn't
 	// as it was recorded.
 	Stayed []string
@@ -148,6 +151,8 @@ func (r *remover) look(files []moves.File, resumed bool) error {
 		case errors.Is(err, fs.ErrNotExist) && (resumed || loose(f)):
 			if f.Kind != moves.Folder {
 				r.Missing++
+			} else if f.Path == "." {
+				r.Away = true
 			}
 		case loose(f):
 			r.Stayed = append(r.Stayed, f.Path)

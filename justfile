@@ -88,6 +88,17 @@ recovery shard:
     fi
     DISKMAP_RECOVERY_SHARD=$1 go test -count=1 -timeout 7m -run '^TestRecovery$'
 
+# Run one sixth of the slow tests that attack the removal of originals, for example `just removal 1/6`
+[working-directory('internal/apply')]
+removal shard:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! [[ $1 =~ ^[1-6]/6$ ]]; then
+        echo "The shard must be 1/6 to 6/6, not \"$1\"." >&2
+        exit 1
+    fi
+    DISKMAP_RECOVERY_SHARD=$1 go test -count=1 -timeout 7m -run '^TestRemovalRecovery$'
+
 [private]
 _build-all:
     go build ./...

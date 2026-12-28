@@ -20,15 +20,17 @@ import (
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// job returns the job of an earlier move, if a run can have been interrupted during it, it went to a
-// destination of this plan, and the recorded volume is there.
+// job returns the job of an earlier move, if it went to a destination of this plan, and the recorded volume is there.
 func (r *run) job(m moves.Move) (transfer.Job, bool) {
 	v := r.volumes[m.Root]
-	if v == nil || v.uuid != m.VolumeUUID || m.State == moves.Removing || m.State == moves.Done {
+	if v == nil || v.uuid != m.VolumeUUID {
 		return transfer.Job{}, false
 	}
 	return jobOf(m, v.dev, v.ino), true
 }
+
+// removing reports whether originals of m can be gone, so that it must not be copied again.
+func removing(m moves.Move) bool { return m.State == moves.Removing || m.State == moves.Done }
 
 // cleanUp ends what earlier runs didn't. It returns the moves that copied an entry of this file, and
 // those whose copy isn't at its target. They only fail once the check of the plan has looked at the
@@ -41,6 +43,10 @@ func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error
 	for _, m := range list {
 		if err := ctx.Err(); err != nil {
 			return before, gone, err
+		}
+		if m.Plan == r.File.Hash && removing(m) {
+			before = append(before, m)
+			continue
 		}
 		job, ok := r.job(m)
 		if !ok {

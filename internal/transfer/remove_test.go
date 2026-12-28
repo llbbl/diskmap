@@ -410,6 +410,12 @@ func TestRemove_Resumed(t *testing.T) {
 		"all gone": {missing: 6, do: func(t *testing.T, j Job, _ []moves.File) {
 			must(t, os.Chmod(j.Source+"/locked", 0o755), os.RemoveAll(j.Source))
 		}},
+		"all but the folder gone": {missing: 6, do: func(t *testing.T, j Job, _ []moves.File) {
+			must(t, os.Chmod(j.Source+"/locked", 0o755))
+			for _, name := range j.left(t) {
+				must(t, os.RemoveAll(j.Source+"/"+name))
+			}
+		}},
 		"files gone": {kind: plan.Files, missing: 1, do: func(t *testing.T, j Job, _ []moves.File) { must(t, os.Remove(j.Source+"/z")) }, left: []string{"dir", "dir/b", "link", "locked", "locked/file"}},
 		"another empty folder": {kind: plan.Files, missing: 2, do: func(t *testing.T, j Job, _ []moves.File) {
 			must(t, os.Rename(j.Source, j.Source+" away"), os.Mkdir(j.Source, 0o755))
@@ -452,10 +458,28 @@ func TestRemove_Resumed(t *testing.T) {
 			if all := map[plan.Kind]int{plan.Folder: 6, plan.Files: 2}[c.kind]; got.Missing != c.missing || got.Files != all-c.missing {
 				t.Errorf("%+v, want %d missing of %d", got, c.missing, all)
 			}
+			if got.Away != (name == "all gone") {
+				t.Errorf("%+v", got)
+			}
 			if calls != 1 || exists(j.Source) != (c.kind == plan.Files) {
 				t.Errorf("%d callbacks, or the source is not as it should be", calls)
 			}
 		})
+	}
+}
+
+func TestRemove_SourceGoesAwayDuringTheLook(t *testing.T) {
+	j, files := moved(t, plan.Folder)
+	real := fstatat
+	replace(t, &fstatat, func(dir int, name string, st *unix.Stat_t, flags int) error {
+		err := real(dir, name, st, flags)
+		if name == filepath.Base(j.Source) && exists(j.Source) {
+			must(t, os.Rename(j.Source, j.Source+" away"))
+		}
+		return err
+	})
+	if got, err := Remove(t.Context(), j, files, true); err == nil && !got.Away {
+		t.Errorf("%+v", got)
 	}
 }
 

@@ -35,4 +35,11 @@ Run them on macOS when you change code that moves, restores or deletes folders i
 just recovery 1/6 # to 6/6
 ```
 
-The Recovery workflow on GitHub runs all six at once.
+The tests that interrupt or disturb the removal of originals at every step take about a minute for each part. Run them when you
+change `internal/apply/remove.go` or `internal/transfer/remove.go`:
+
+```sh
+just removal 1/6 # to 6/6
+```
+
+The Recovery workflow on GitHub runs all parts of both at once.
