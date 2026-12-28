@@ -126,19 +126,23 @@ func TestFiles_KeepsThePlaceInTheReport(t *testing.T) {
 	a.shows("not modified for more than 90 days. Check")
 }
 
-func TestFiles_EnterShowsTheFolderInBrowse(t *testing.T) {
+func TestFiles_EnterShowsTheFileInBrowse(t *testing.T) {
 	a, _ := setupFiles(t, "")
 	a.press("f", "d")
 	list := a.files
-	for file, folder := range map[string]string{"~/Documents/b": "/Documents", "~/Music/d": "/Music"} {
+	for _, file := range []string{"~/Documents/b", "~/Music/d"} {
 		a.seekRow(file)
 		row := a.selectedRow()
 		a.press("enter")
-		if a.page != browsePage || a.open.sel.path() != os.Getenv("HOME")+folder || !a.open.sel.open || a.notice != "" {
+		if a.page != browsePage || a.open.sel.path() != os.Getenv("HOME")+file[1:] || a.open.note || a.notice != "" {
 			t.Fatalf("page %d, selected %s, notice %q", a.page, a.open.sel.path(), a.notice)
 		}
 		a.shows("esc large files")
-		a.press("esc")
+		a.press("enter")
+		if !a.open.inspect {
+			t.Error("a second Enter doesn't show the details")
+		}
+		a.press("esc", "esc")
 		if a.page != reportsPage || a.files != list || a.selectedRow() != row {
 			t.Errorf("back on page %d at %q, want %q", a.page, a.selectedRow(), row)
 		}
@@ -152,6 +156,78 @@ func TestFiles_EnterShowsTheFolderInBrowse(t *testing.T) {
 		if a.files != list || a.selectedRow() != row {
 			t.Errorf("back from the plan at %q, want %q", a.selectedRow(), row)
 		}
+	}
+}
+
+// manyNewer has an old file that is on the second page of its folder, by size and by name.
+func manyNewer() string {
+	all := []string{gduFile("z-old.mov", 2, 500), gduFolder("z-old", gduFile("z-old.mov", 1, 1))}
+	for i := range pageSize + 20 {
+		all = append(all, gduFile(fmt.Sprintf("a-new-%04d", i), 3, 1))
+	}
+	return homeExport(gduFolder("Downloads", all...))
+}
+
+func TestFiles_EnterFindsAFileFarDown(t *testing.T) {
+	a, _, path := setupReport(t, manyNewer)
+	want := os.Getenv("HOME") + "/Downloads/z-old.mov"
+	for _, order := range []index.Order{index.BySize, index.ByName} {
+		if a.press("2"); a.open.by != order {
+			a.press("s")
+		}
+		a.press("3")
+		if a.files == nil {
+			a.press("f")
+		}
+		a.seekRow("~/Downloads/z-old.mov")
+		row := a.selectedRow()
+		a.press("enter")
+		if sel := a.open.sel; sel.path() != want || sel.Dir != 0 || a.open.goal != nil || a.notice != "" || !strings.Contains(a.selectedRow(), "z-old.mov") {
+			t.Fatalf("order %v: selected %q, notice %q", order, sel.path(), a.notice)
+		}
+		a.press("enter")
+		if !a.open.inspect {
+			t.Errorf("order %v: a second Enter doesn't show the details", order)
+		}
+		a.press("esc", "esc")
+		if a.page != reportsPage || a.selectedRow() != row {
+			t.Errorf("order %v: back on page %d at %q, want %q", order, a.page, a.selectedRow(), row)
+		}
+	}
+
+	a.press("2", "s", "s") // reloads Downloads, which is still open
+	a.press("3")
+	find := a.send(key("enter"))
+	classified(t, path)
+	a.settle(a.openScan(path)) // closes the reader that is asked for the file
+	a.settle(find)
+	if a.open.sel.path() != want || a.notice != "" {
+		t.Errorf("after a swap: selected %q, notice %q", a.open.sel.path(), a.notice)
+	}
+}
+
+func TestFiles_AnyKeyStopsLookingForTheFile(t *testing.T) {
+	a, _, _ := setupReport(t, manyNewer)
+	a.press("3", "f")
+	a.seekRow("~/Downloads/z-old.mov")
+	find := a.send(key("enter"))
+	a.shows("Looking for the row")
+	a.press("down")
+	a.settle(find)
+	if a.open.goal != nil || a.open.sel.Name == "z-old.mov" {
+		t.Errorf("still went to %q", a.open.sel.path())
+	}
+}
+
+func TestFind_FileThatIsNotThere(t *testing.T) {
+	a, _, _ := setupReport(t, manyNewer)
+	a.press("3", "f")
+	a.seekRow("~/Downloads/z-old.mov")
+	dir := a.files.sections[report.LargeFiles].rows[0].Dir
+	a.press("2")
+	a.settle(a.open.find(goal{dir: dir, path: os.Getenv("HOME") + "/Downloads", file: "z-old"}))
+	if a.open.goal != nil || a.open.sel.Name != "Downloads" || !strings.Contains(a.notice, "not in the list of its folder") {
+		t.Errorf("selected %q, notice %q", a.open.sel.path(), a.notice)
 	}
 }
 

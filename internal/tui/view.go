@@ -272,7 +272,7 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 		hints = "esc " + from + "  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  ? help"
 	}
 	if t.goal != nil {
-		hints = "Looking for the folder… Any key here stops that."
+		hints = "Looking for the row… Any key here stops that."
 	}
 	rows, at := t.rows()
 	for i, r := range rows {
@@ -667,7 +667,7 @@ Reports
   r                    make the report again
 Large files
   ↑ ↓ j k              move, and show the evidence of a row
-  enter                show the folder of the file in Browse, or load more. esc leads back
+  enter                show the file in Browse, or load more. esc leads back
   d                    go to the next age: another number of days since the last change
   p, r                 show the plan, or make the list again
   esc, f               stop the check, or back to the report

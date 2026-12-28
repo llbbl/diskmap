@@ -244,7 +244,7 @@ func (m *model) showRow(row diff.Row) tea.Cmd {
 	if m.open == nil || m.open.path != in.Path || !index.SameFile(m.open.reader.File(), in.File) || !to.in(m.open.reader) {
 		return m.openFile(in, to)
 	}
-	return m.reveal(to.dir, to.path, to.open, historyPage)
+	return m.reveal(goal{dir: to.dir, path: to.path, open: to.open}, historyPage)
 }
 
 // in reports whether r has the scan of the target. The file alone doesn't tell, because a new one

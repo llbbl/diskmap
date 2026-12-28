@@ -286,9 +286,9 @@ func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 	if v.at.row < len(s.rows) {
 		row := s.rows[v.at.row]
 		if row.Section == report.LargeFiles {
-			return true, m.reveal(row.Dir, filepath.Dir(row.Path), true, reportsPage)
+			return true, m.reveal(goal{dir: row.Dir, path: filepath.Dir(row.Path), file: filepath.Base(row.Path)}, reportsPage)
 		}
-		return true, m.reveal(row.Dir, row.Path, row.FilesOnly, reportsPage)
+		return true, m.reveal(goal{dir: row.Dir, path: row.Path, open: row.FilesOnly}, reportsPage)
 	}
 	if s.loading {
 		return true, nil

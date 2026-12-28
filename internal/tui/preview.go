@@ -209,7 +209,7 @@ func (m *model) previewKey(key string) tea.Cmd {
 	switch {
 	case key != "enter":
 	case sel.folder != nil:
-		return m.reveal(sel.folder.dir, sel.folder.path, sel.folder.open, reportsPage)
+		return m.reveal(goal{dir: sel.folder.dir, path: sel.folder.path, open: sel.folder.open}, reportsPage)
 	case sel.more:
 		v.shown, v.skip = v.shown+pageSize, 0
 	}
