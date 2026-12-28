@@ -316,6 +316,8 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
 - Unlike `scan.exclude`, protected paths are still scanned, and reports show their size.
 - The config is read again for each command, so a new entry also stops a plan that you saved or approved earlier.
 - A path stays protected while nothing is there. `diskmap doctor` lists all protected paths and warns about missing ones.
+- If a protected path goes through symlinks, those stay in place too. A symlink inside a protected folder is kept, but what
+  it leads to is only protected if you list that as well.
 - Reports don't mark protected folders yet, and can still suggest a cleanup command for one. diskmap itself never runs those.
 
 ## Config

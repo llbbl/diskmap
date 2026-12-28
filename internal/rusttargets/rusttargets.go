@@ -414,12 +414,12 @@ func (r *runner) discover(roots []string) ([]project, error) {
 func excludedTargets(excluded []string) (map[inode]bool, error) {
 	found := map[inode]bool{}
 	for _, path := range excluded {
-		// A link to target leads nowhere while a move is interrupted, and a link in target can lead out of it.
-		links, resolved, err := plan.Links(path)
+		// A link to target leads nowhere while a move is interrupted, and a path can go through target and out of it.
+		way, resolved, err := plan.Way(path)
 		if err != nil {
 			return nil, fmt.Errorf("check excluded folder: %w", err)
 		}
-		for _, p := range append(links, path, resolved) {
+		for _, p := range append(way, path, resolved) {
 			for ; p != filepath.Dir(p); p = filepath.Dir(p) {
 				// Any letter case, because the filesystem usually ignores it.
 				if name := filepath.Base(p); !strings.EqualFold(name, "target") && !strings.EqualFold(name, "target"+oldSuffix) {
@@ -447,15 +447,15 @@ func (r *runner) protected(path string, holds bool) (string, error) {
 		return "", err
 	}
 	for _, p := range r.protect {
-		links, to, err := plan.Links(p)
+		way, to, err := plan.Way(p)
 		if err != nil {
 			return "", fmt.Errorf("check protected folder: %w", err)
 		}
 		for _, a := range []string{path, at} {
-			for i, b := range append([]string{p, to}, links...) {
+			for i, b := range append([]string{p, to}, way...) {
 				a, b := plan.Keys(a), plan.Keys(b)
 				n := min(len(a), len(b))
-				// A link that p is read through can be held, but what is below it is not in p.
+				// What p is read through can be held, but what is below it is not in p.
 				whole := i < 2
 				if slices.Equal(a[:n], b[:n]) && (whole && n == len(b) || holds && (whole || n == len(a))) {
 					return p, nil

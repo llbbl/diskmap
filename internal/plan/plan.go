@@ -158,6 +158,7 @@ type planner struct {
 	report    *report.Report
 	protected map[fileID]keep
 	reserved  []reserved              // the same by name, because a file can be replaced or show up later
+	ways      []reserved              // what a protected path is read through: it stays, what is in it is free
 	routes    map[fileID][]route      // by mirrored folder
 	known     map[string]*Destination // by name
 }
@@ -295,18 +296,17 @@ func (p *planner) protectAll(paths []string, verb string, target bool) error {
 	return nil
 }
 
-// protect keeps path, and what it leads to if it is a link, out of every entry. What is below a
+// protect keeps path, what it leads to and what it is read through out of every entry. What is below a
 // cloud placeholder needs no protection, because a placeholder is never part of an entry.
 func (p *planner) protect(path string, why keep) error {
 	dir, st, err := resolve(filepath.Dir(path))
-	var links []string
-	to, _, _ := follow(path, &links)
+	var way []string
+	to, _, _ := follow(path, &way)
 	for _, at := range []string{path, filepath.Join(dir, filepath.Base(path)), to} {
 		p.reserved = append(p.reserved, reserved{Keys(at), why})
 	}
-	// A link on the way must stay where it is, but what is next to it or behind it is free.
-	for _, link := range links {
-		p.reserved = append(p.reserved, reserved{Keys(link), keep{what: why.what}})
+	for _, at := range way {
+		p.ways = append(p.ways, reserved{Keys(at), keep{what: "something on the way to " + why.what}})
 	}
 	if err == nil && placeholder(&st) {
 		err = errCloud

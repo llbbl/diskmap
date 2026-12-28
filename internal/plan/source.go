@@ -44,8 +44,9 @@ var errCloud = errors.New("it is in a cloud folder that was not downloaded")
 // would download it.
 func resolve(path string) (string, unix.Stat_t, error) { return follow(path, nil) }
 
-// follow is resolve, and adds every link that path is read through to links.
-func follow(path string, links *[]string) (at string, st unix.Stat_t, err error) {
+// follow is resolve, and adds to way every link that path is read through and every folder that it
+// leaves by "..". Where path leads depends on where each of those is.
+func follow(path string, way *[]string) (at string, st unix.Stat_t, err error) {
 	at = "/"
 	rest := strings.Split(path, "/")
 	next := at
@@ -62,6 +63,9 @@ func follow(path string, links *[]string) (at string, st unix.Stat_t, err error)
 		case "", ".":
 			continue
 		case "..":
+			if way != nil {
+				*way = append(*way, at)
+			}
 			at = filepath.Dir(at)
 			next = at
 			err = lstat(at, &st)
@@ -81,8 +85,8 @@ func follow(path string, links *[]string) (at string, st unix.Stat_t, err error)
 			at = next
 			continue
 		}
-		if links != nil {
-			*links = append(*links, next)
+		if way != nil {
+			*way = append(*way, next)
 		}
 		if met++; met > 255 {
 			return at, st, unix.ELOOP
@@ -109,14 +113,14 @@ func Resolve(path string) (string, error) {
 	return at, err
 }
 
-// Links is Resolve, and also returns every link that path is read through. Moving one of them
-// changes what path reads, even if what it leads to stays.
-func Links(path string) (links []string, to string, err error) {
-	to, _, err = follow(path, &links)
+// Way is Resolve, and also returns every link that path is read through and every folder that it
+// leaves by "..". Moving one of them changes what path reads, even if what it leads to stays.
+func Way(path string) (way []string, to string, err error) {
+	to, _, err = follow(path, &way)
 	if walk.Gone(err) || errors.Is(err, errCloud) {
 		err = nil
 	}
-	return links, to, err
+	return way, to, err
 }
 
 // source is a folder that is where the index has it.
@@ -173,6 +177,11 @@ func (p *planner) locate(path string, files bool) (source, error) {
 			return s, errors.New("it is " + r.what)
 		} else if n < len(keys) && slices.Equal(r.keys, keys[:n]) {
 			return s, errors.New("it is inside " + r.what)
+		}
+	}
+	for _, r := range p.ways {
+		if slices.Equal(r.keys, keys) {
+			return s, errors.New("it is " + r.what)
 		}
 	}
 	for _, at := range places {
@@ -283,7 +292,7 @@ func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
 	i := &inspection{planner: p, from: from, links: map[fileID]*hardLink{}, live: classify.NewLive(p.Home),
 		found: tree{large: map[report.Checked]bool{}}}
 	keys := Keys(from.path)
-	for _, r := range p.reserved {
+	for _, r := range slices.Concat(p.reserved, p.ways) {
 		if len(r.keys) > len(keys) && slices.Equal(r.keys[:len(keys)], keys) {
 			i.reserved = append(i.reserved, reserved{r.keys[len(keys):], r.keep})
 		}

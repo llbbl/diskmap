@@ -822,6 +822,16 @@ func TestMake_Protected(t *testing.T) {
 			w.check(os.Symlink(w.home+"/Documents", w.home+"/link"))
 			return w.home + "/link"
 		}, nil, "it is inside "},
+		"by a link that leaves it by ..": {func(w *world) string {
+			w.file(w.home+"/kept/x", 1, 1)
+			w.check(os.Symlink("Documents/old/../../kept/x", w.home+"/link"))
+			return w.home + "/link"
+		}, nil, "it is "},
+		"by a link that leaves the folder above by ..": {func(w *world) string {
+			w.file(w.home+"/kept/x", 1, 1)
+			w.check(os.Symlink("Documents/../kept/x", w.home+"/link"))
+			return w.home + "/link"
+		}, nil, ""},
 		"by a link inside to outside": {func(w *world) string {
 			w.file(w.home+"/kept/x", 1, 1)
 			w.check(errors.Join(os.Symlink(w.home+"/kept", w.old+"/way"), os.Symlink(w.old, w.home+"/link")))
