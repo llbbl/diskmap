@@ -1,0 +1,282 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/llbbl/diskmap/internal/apply"
+	"github.com/llbbl/diskmap/internal/config"
+	moves "github.com/llbbl/diskmap/internal/plan"
+)
+
+// applying is the list of saved plans and the check of one. Reports shows it instead of the report or the preview.
+type applying struct {
+	listed   bool
+	files    []moves.SavedFile
+	err      error  // why there is no list
+	selected string // the path to start at once the list is there
+	at       int
+	skip     int        // lines of the selected row that are scrolled past, if it doesn't fit
+	check    *planCheck // nil while the list is shown
+}
+
+type planCheck struct {
+	cancel context.CancelFunc
+	path   string
+	lines  []apply.Line // nil until it is checked
+}
+
+type (
+	savedPlansMsg struct {
+		list  *applying
+		files []moves.SavedFile
+		err   error
+	}
+	planCheckedMsg struct {
+		check *planCheck
+		lines []apply.Line
+	}
+)
+
+// loadPlans starts over with the list, at the plan with the path selected if it is there.
+func (m *model) loadPlans(selected string) tea.Cmd {
+	m.scroll = 0
+	v := &applying{selected: selected}
+	m.applying = v
+	return func() tea.Msg {
+		cfg, err := config.Load()
+		if err != nil {
+			return savedPlansMsg{list: v, err: err}
+		}
+		files, err := moves.List(cfg.DataDir)
+		return savedPlansMsg{v, files, err}
+	}
+}
+
+func (m *model) listedPlans(msg savedPlansMsg) {
+	v := msg.list
+	v.listed, v.files, v.err = true, msg.files, msg.err
+	v.at = max(0, slices.IndexFunc(v.files, func(f moves.SavedFile) bool { return f.Path == v.selected }))
+}
+
+func (m *model) checkPlan(path string) tea.Cmd {
+	m.dropCheck()
+	m.scroll = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &planCheck{cancel: cancel, path: path}
+	m.applying.check = c
+	req, checker := apply.Request{LastUsed: m.lastUsed, Volume: m.volume}, m.checker
+	return func() tea.Msg {
+		return planCheckedMsg{c, checkLines(ctx, req, path, checker)}
+	}
+}
+
+// dropCheck stops a check. Nothing waits for its end, because it only reads and a lookup of a lost drive may never return.
+func (m *model) dropCheck() {
+	if v := m.applying; v != nil && v.check != nil {
+		v.check.cancel()
+		v.check = nil
+	}
+}
+
+// leaveCheck stops a check that runs when another page is shown. A finished one stays.
+func (m *model) leaveCheck() {
+	if v := m.applying; v != nil && v.check != nil && v.check.lines == nil {
+		m.dropCheck()
+	}
+}
+
+func (m *model) checkedPlan(msg planCheckedMsg) {
+	if v := m.applying; v != nil && v.check == msg.check {
+		v.check.lines = msg.lines
+	}
+}
+
+// checkLines returns what diskmap apply prints about a plan, apart from its command lines. It runs off the UI loop, also
+// because Removals looks up drives.
+func checkLines(ctx context.Context, req apply.Request, path string, checker func(context.Context, apply.Request) (apply.Checked, error)) []apply.Line {
+	const stopped = "the check was stopped"
+	var err error
+	if req.Home, err = os.UserHomeDir(); err != nil {
+		return problem(err)
+	}
+	if req.File, err = moves.Read(ctx, path); err != nil {
+		return problem(apply.Explain(ctx, stopped, err))
+	}
+	checked, err := checker(ctx, req)
+	if ctx.Err() != nil {
+		return problem(apply.Explain(ctx, stopped, ctx.Err())) // nobody waits for the drives anymore
+	}
+	lines, code := checked.Earlier(req.Home), ""
+	if err != nil {
+		lines = append(lines, problem(apply.Explain(ctx, stopped, err))...)
+	} else {
+		var approval []apply.Line
+		approval, code = checked.Approval(req.File)
+		if code != "" && checked.Plan != nil {
+			lines = append(lines, planLines(checked.Plan, req.Home)...)
+		}
+		lines = append(lines, approval...)
+	}
+	if removals := checked.Removals(req.Home, req.Volume); len(removals) > 0 {
+		lines = append(append(lines, apply.Line{}), removals...)
+	}
+	var uses []string
+	if code != "" {
+		uses = append(uses, "--approve <code> copies")
+	}
+	if checked.RemovalCode != "" {
+		uses = append(uses, "--remove <code> deletes the originals of what was copied")
+	}
+	if uses != nil {
+		lines = append(lines, apply.Line{}, apply.Line{Text: "This page only reads. Copying and removing are done with diskmap apply: " + strings.Join(uses, ", and ") + "."})
+	}
+	return lines
+}
+
+// problem keeps the lines of an error from apply.Explain.
+func problem(err error) (lines []apply.Line) {
+	for i, line := range strings.Split("Problem: "+err.Error(), "\n") {
+		lines = append(lines, apply.Line{Indent: min(2*i, 2), Text: clean(strings.TrimPrefix(line, "  ")), Whole: true})
+	}
+	return lines
+}
+
+// planLines says the same as printer.plan in cmd/diskmap, so a change to one belongs in the other too.
+func planLines(p *moves.Plan, home string) (lines []apply.Line) {
+	add := func(indent int, text string) {
+		lines = append(lines, apply.Line{Indent: indent, Text: clean(text)})
+	}
+	whole := func(indent int, text string) {
+		lines = append(lines, apply.Line{Indent: indent, Text: clean(text), Whole: true})
+	}
+	whole(0, "Index "+p.Index)
+	add(0, p.About)
+	for _, d := range p.Destinations {
+		add(0, "")
+		whole(0, p.Title(d))
+		add(2, d.Status())
+		for _, e := range p.To(d) {
+			whole(2, e.Line(home))
+			whole(14, e.Target())
+			for _, line := range e.Evidence() {
+				add(14, line)
+			}
+		}
+	}
+	add(0, "")
+	add(0, moves.Note)
+	return lines
+}
+
+func (m *model) applyKey(key string) tea.Cmd {
+	v := m.applying
+	switch {
+	case key == "esc" && v.check != nil:
+		m.dropCheck()
+		return nil
+	case key == "esc":
+		m.applying, m.scroll = nil, 0
+		return nil
+	case v.check != nil || len(v.files) == 0:
+		m.scrollBy(key)
+		return nil
+	case key == "enter":
+		return m.checkPlan(v.files[v.at].Path)
+	}
+	if m.scrollIn(key, &v.skip, len(m.savedPlanRow(v.at))) {
+		return nil
+	}
+	if to, ok := move(key, v.at, len(v.files), m.pageStep()); ok && to != v.at {
+		v.at, v.skip = to, 0
+	}
+	return nil
+}
+
+// applyAgain repeats the check, or reads the list again.
+func (m *model) applyAgain() tea.Cmd {
+	v := m.applying
+	switch {
+	case v.check != nil:
+		return m.checkPlan(v.check.path)
+	case len(v.files) > 0:
+		return m.loadPlans(v.files[v.at].Path)
+	}
+	return m.loadPlans(v.selected)
+}
+
+func (m *model) applyView() (lines []string, focus int, hints string) {
+	v := m.applying
+	hints = "esc back  r read again  ? help  tab next page  q quit"
+	switch {
+	case v.check != nil:
+		return m.checkView(v.check)
+	case !v.listed:
+		return []string{"Reading the saved plans…"}, -1, hints
+	case v.err != nil:
+		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to try again, or 5 for Doctor."), -1, hints
+	case len(v.files) == 0:
+		return m.wrap("No saved plans yet.", "To save one, press p on the report and then s."), -1, hints
+	}
+	from, to := 0, 0
+	for i := range v.files {
+		row := m.savedPlanRow(i)
+		if i == v.at {
+			from, to = len(lines), len(lines)+len(row)
+		}
+		lines = append(lines, withCursor(row, i == v.at, false)...)
+	}
+	return lines, m.focus(v.skip, from, to), "esc back  ↑↓ move  enter check  r read again  ? help  q quit"
+}
+
+// savedPlanRow is one line, and more below it if the row is selected.
+func (m *model) savedPlanRow(i int) []string {
+	f, saved := m.applying.files[i], "date unknown"
+	if !f.Saved.IsZero() {
+		saved = f.Saved.Format("2006-01-02 15:04")
+	}
+	about := fmt.Sprintf("%10s  %-11s", size(f.Size), count(int64(f.Folders), "folder"))
+	if f.Err != nil {
+		about = fmt.Sprintf("%-23s", "Can't be read")
+	}
+	row := []string{fmt.Sprintf("%-16s  %s  %s", saved, about, clean(filepath.Base(f.Path)))}
+	if i == m.applying.at {
+		row = append(row, m.wrapLine(apply.Line{Indent: 4, Text: clean(f.Path), Whole: true})...)
+		if f.Err != nil {
+			row = append(row, m.indent(4, "Problem: "+errText(f.Err))...)
+		}
+	}
+	return row
+}
+
+func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string) {
+	lines = append(m.wrapLine(apply.Line{Text: "Saved plan " + clean(c.path), Whole: true}), "")
+	if c.lines == nil {
+		return append(lines, m.indent(0, "Checking the plan, the folders and earlier copies… This can take a while. Esc stops it.")...),
+			-1, "esc stop  ? help  tab next page  q quit"
+	}
+	for _, l := range c.lines {
+		lines = append(lines, m.wrapLine(l)...)
+	}
+	return lines, -1, "esc back  ↑↓ scroll  r check again  ? help  q quit"
+}
+
+// wrapLine cuts a Whole line anywhere, because breaking it between words would drop spaces, and names can differ only in those.
+func (m *model) wrapLine(l apply.Line) []string {
+	if !l.Whole {
+		return m.indent(l.Indent, l.Text)
+	}
+	n := min(l.Indent, m.width/5)
+	lines := strings.Split(ansi.Hardwrap(l.Text, max(1, m.width-n-2), true), "\n")
+	for i := range lines {
+		lines[i] = strings.Repeat(" ", n) + lines[i]
+	}
+	return lines
+}

@@ -2,6 +2,7 @@ package plan
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -88,6 +92,54 @@ func (p *Plan) Save(ctx context.Context, dataDir string) (path string, err error
 		return "", err
 	}
 	return final, nil
+}
+
+// SavedFile is a file in the plans folder. It is what the file says, which only Check can confirm.
+type SavedFile struct {
+	Path    string
+	Saved   time.Time // the last change, zero if unknown
+	Folders int
+	Size    int64
+	Err     error // why it can't be used as a plan, which can hold text that isn't safe to print
+}
+
+// List returns the plans that were saved in dataDir, the newest first.
+func List(dataDir string) ([]SavedFile, error) {
+	// Or else a drive that is away would look like one without plans.
+	if err := index.CheckDataDir(dataDir); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(dataDir, "plans")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var found []SavedFile
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".json" || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		s := SavedFile{Path: filepath.Join(dir, e.Name())}
+		if st, err := e.Info(); err == nil {
+			s.Saved = st.ModTime()
+		}
+		f, err := read(s.Path)
+		if err != nil {
+			s.Err = err
+		} else {
+			s.Folders = len(f.plan.Entries)
+			for _, e := range f.plan.Entries {
+				s.Size = sum(s.Size, max(e.Logical, e.Allocated))
+			}
+		}
+		found = append(found, s)
+	}
+	slices.SortFunc(found, func(a, b SavedFile) int {
+		return cmp.Or(b.Saved.Compare(a.Saved), cmp.Compare(b.Path, a.Path)) // the names have the time too
+	})
+	return found, nil
 }
 
 // complete looks at the destinations again. It returns an error if the plan can't be saved, or a

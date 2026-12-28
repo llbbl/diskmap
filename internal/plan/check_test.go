@@ -482,3 +482,57 @@ func TestCheckEntry(t *testing.T) {
 		t.Errorf("%d entries are left", len(got))
 	}
 }
+
+func TestList(t *testing.T) {
+	w := newWorld(t)
+	list := func() []SavedFile {
+		t.Helper()
+		before := snapshot(t, w.data)
+		found, err := List(w.data)
+		w.check(err)
+		if after := snapshot(t, w.data); !maps.Equal(before, after) {
+			t.Errorf("before %v\nafter  %v", before, after)
+		}
+		return found
+	}
+	if found := list(); len(found) != 0 {
+		t.Errorf("without a folder: %+v", found)
+	}
+	w.mkdir(w.data + "/plans")
+	if found := list(); len(found) != 0 {
+		t.Errorf("in an empty folder: %+v", found)
+	}
+
+	path := w.saved()
+	data, err := os.ReadFile(path)
+	w.check(err)
+	now := time.Now()
+	for name, days := range map[string]int{"a.json": 1, "b.json": 3, "c.json": 3, "broken.json": 2, ".hidden.json": 1, ".plan-1.partial": 1, "notes.txt": 1} {
+		body, at := data, now.AddDate(0, 0, -days)
+		if name == "broken.json" {
+			body = data[:100]
+		}
+		w.check(os.WriteFile(w.data+"/plans/"+name, body, 0o600))
+		w.check(os.Chtimes(w.data+"/plans/"+name, at, at))
+	}
+	found := list()
+	var names []string
+	for _, f := range found {
+		names = append(names, filepath.Base(f.Path))
+		if broken := filepath.Base(f.Path) == "broken.json"; broken != (f.Err != nil) {
+			t.Errorf("%s: %v", f.Path, f.Err)
+		} else if !broken && (f.Folders != 2 || f.Size < 3*big) {
+			t.Errorf("%+v", f)
+		}
+	}
+	if want := []string{filepath.Base(path), "a.json", "broken.json", "c.json", "b.json"}; !slices.Equal(names, want) {
+		t.Errorf("listed %q, want %q", names, want)
+	}
+	if age := now.Sub(found[1].Saved).Round(time.Hour); age < 23*time.Hour || age > 25*time.Hour {
+		t.Errorf("saved %v ago", age)
+	}
+
+	if found, err := List(w.data + "2"); err == nil || found != nil {
+		t.Errorf("without data_dir: %+v, %v", found, err)
+	}
+}

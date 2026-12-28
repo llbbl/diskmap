@@ -258,6 +258,8 @@ func (s *section) shown(id report.Section) bool {
 func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 	v := cmp.Or(m.files, m.report)
 	switch {
+	case key == "a": // also without an open scan
+		return true, m.loadPlans("")
 	case m.files != nil && (key == "esc" || key == "f"):
 		m.dropFiles()
 		m.scroll = 0
@@ -305,11 +307,14 @@ func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 }
 
 func (m *model) reports() (lines []string, focus int, hints string) {
+	if m.applying != nil {
+		return m.applyView()
+	}
 	if m.preview != nil {
 		return m.previewView()
 	}
 	v, back := cmp.Or(m.files, m.report), ""
-	hints = "? help  ↑↓ move  enter show in Browse  f large files  p plan  r again  q quit"
+	hints = "? help  enter in Browse  f large files  p plan  a saved plans  r again  q quit"
 	if m.files != nil {
 		back = "esc report  "
 		hints = back + "↑↓ move  enter show in Browse  d next age  r again  ? help  q quit"
@@ -318,7 +323,7 @@ func (m *model) reports() (lines []string, focus int, hints string) {
 	case v == nil && m.pending != "":
 		return []string{"Loading…"}, -1, hints
 	case v == nil:
-		return m.wrap("No scan is open.", "Press 4 to choose one, or 6 to make one."), -1, "? help  tab next page  q quit"
+		return m.wrap("No scan is open.", "Press 4 to choose one, or 6 to make one."), -1, "? help  a saved plans  tab next page  q quit"
 	case errors.Is(v.err, index.ErrUnclassified) && m.classifies(v.path):
 		return m.wrap("This scan is being classified. The report is here after that."), -1, back + "? help  tab next page  q quit"
 	case errors.Is(v.err, index.ErrUnclassified):
@@ -450,7 +455,7 @@ func (m *model) inFull(line, place string) []string {
 
 // indent wraps text to lines that fit the screen after n spaces and the cursor.
 func (m *model) indent(n int, text string) []string {
-	n = min(n, m.width/6)
+	n = min(n, m.width/5)
 	space := strings.Repeat(" ", n)
 	lines := strings.Split(ansi.Wrap(text, max(1, m.width-n-2), "/-"), "\n")
 	for i := range lines {

@@ -203,6 +203,8 @@ func (m *model) previewKey(key string) tea.Cmd {
 		return nil
 	case key == "s":
 		return m.savePlan()
+	case key == "a" && v.saved != "":
+		return m.loadPlans(v.saved)
 	}
 	blocks := m.previewBlocks()
 	sel := blocks[v.at]
@@ -240,6 +242,9 @@ func (m *model) previewView() (lines []string, focus int, hints string) {
 		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to try again, or esc to go back."), -1, "esc back  r try again  ? help  q quit"
 	case v.plan == nil:
 		return m.wrap("Checking the folders on the disk… This can take a while. Esc stops it."), -1, "esc stop  ? help  tab next page  q quit"
+	}
+	if v.saved != "" {
+		hints = "esc back  ↑↓ move  a check a saved plan  r check again  ? help  q quit"
 	}
 	from, to := 0, 0
 	for i, b := range m.previewBlocks() {
