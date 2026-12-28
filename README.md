@@ -108,8 +108,9 @@ diskmap classify <index.db>   # another one
 ```
 
 `scan` and `import` do this for the index they just made, also in the viewer. If only that part fails, the index is still
-there, and the message has the command to try again. Run `classify` again after you change `[rules]` in the config. It only
-prints a summary. `diskmap report` shows the details.
+there, and the message has the command to try again. Run `classify` again after you change `[rules]` in the config, or
+if a newer diskmap with other built-in rules says that an index is not classified yet. It only prints a summary.
+`diskmap report` shows the details.
 
 - A project is a folder with a `go.mod`, `package.json`, `Cargo.toml` or `pyproject.toml`. Everything in a git repo is one
   project, so one active package keeps the whole repo active. Your home folder itself is never a project.
@@ -155,7 +156,7 @@ User data that may be unused: 1 folder, 12 GiB
 
 - It also lists tool caches, with the tool's own cleanup command if there is one, and `~/Library/Application Support`
   to review by hand. diskmap never runs these commands. They clean the cache that the tool is set to use, which may not
-  be the listed folder.
+  be the listed folder. Poetry environments in its cache folder have their own row, because projects may still use them.
 - Sizes are allocated space, not a promise of what would be freed. A file with hard links in several rows is in the size
   of each, but only once in the total of a section.
 - Build output of a project with unknown activity, or without a known project, has its own total and is never called stale.

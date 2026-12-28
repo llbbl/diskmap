@@ -294,6 +294,9 @@ var tools = map[string]string{
 	"go-build": "go clean -cache",
 	"go-mod":   "go clean -modcache",
 	"pnpm":     "pnpm store prune",
+	"uv":       "uv cache prune",
+	"bun":      "bun pm cache rm",
+	"nuget":    "dotnet nuget locals global-packages --clear",
 }
 
 func (r *Report) addTag(t index.Tag) *Row {
@@ -315,12 +318,18 @@ func (r *Report) addTag(t index.Tag) *Row {
 		row.Section, row.Command = Caches, tools[t.Rule]
 		switch t.Rule {
 		case "go-build":
-			row.InUse, row.Explanation = true, "Its cleanup command removes all but the fuzz cache."
-		case "go-mod":
+			row.InUse, row.Explanation = true, "Its cleanup command clears all but the fuzz cache."
+		case "go-mod", "nuget":
 			row.InUse, row.Explanation = true, "Its cleanup command clears all of it."
 		case "pnpm":
 			row.InUse, row.Explanation = true, "Its cleanup command removes only packages that no project uses."
-		case "cargo":
+		case "uv":
+			row.InUse, row.Explanation = true, "Its cleanup command removes only unused entries and cached environments."
+		case "bun":
+			row.Explanation = "Its cleanup command clears all of it."
+		case "poetry-envs":
+			row.Explanation = "Environments, not downloads. A project may still use them."
+		case "cargo", "gradle":
 			row.InUse, row.Explanation = true, "No cleanup command is known."
 		case "npm":
 			row.Explanation = "Its cleanup command removes only downloaded packages (_cacache), not _npx or _logs."

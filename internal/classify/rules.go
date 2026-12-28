@@ -60,17 +60,25 @@ var projectKinds = []struct {
 
 const markers = hasGoMod | hasPackageJSON | hasCargo | hasPyproject
 
-// cachePaths are below the home folder. Every folder directly inside Library/Caches and
-// .cache is a cache too.
+// cachePaths are below the home folder. Every folder directly inside Library/Caches, .cache and
+// the pypoetry folder in either is a cache too.
 var cachePaths = map[string]string{
 	".npm":                    "npm",
 	"go/pkg/mod":              "go-mod",
+	".go/pkg/mod":             "go-mod", // with GOPATH set to ~/.go
 	"Library/Caches/go-build": "go-build",
 	".cache/go-build":         "go-build",
 	"Library/pnpm/store":      "pnpm",
 	".local/share/pnpm/store": "pnpm",
 	".pnpm-store":             "pnpm",
 	".cargo/registry":         "cargo",
+	".bun/install/cache":      "bun",
+	".nuget/packages":         "nuget",
+	".gradle/caches":          "gradle",
+	".cache/uv":               "uv",
+
+	"Library/Caches/pypoetry/virtualenvs": "poetry-envs",
+	".cache/pypoetry/virtualenvs":         "poetry-envs",
 }
 
 // programPaths hold installed programs. Applications in the home folder does too.
@@ -110,8 +118,10 @@ func places(home string) map[string]place {
 		for _, home := range []string{home, filepath.Join(dataVolume, home)} {
 			add(filepath.Join(home, "Library"), place{flags: library})
 			add(filepath.Join(home, "Library/Caches"), place{flags: cacheParent})
+			add(filepath.Join(home, "Library/Caches/pypoetry"), place{flags: cacheParent})
 			add(filepath.Join(home, "Applications"), place{flags: programs})
 			add(filepath.Join(home, ".cache"), place{flags: cacheParent})
+			add(filepath.Join(home, ".cache/pypoetry"), place{flags: cacheParent})
 			add(filepath.Join(home, "Library/Application Support"),
 				place{rule: &rule{kind: index.ManualReview, name: "application-support"}})
 			for path, name := range cachePaths {

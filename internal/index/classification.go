@@ -22,7 +22,7 @@ import (
 //go:embed classification.sql
 var classificationSchema string
 
-const classificationVersion = 1
+const classificationVersion = 2
 
 // ErrUnclassified means that an index has no classification this version can read.
 var ErrUnclassified = errors.New("the index is not classified yet")

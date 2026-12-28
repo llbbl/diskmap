@@ -287,7 +287,7 @@ func (c *classifier) enter(from node, path, name string) node {
 		if p.flags&homeDir != 0 {
 			n.flags |= inHome
 		}
-		if p.rule != nil {
+		if p.rule != nil || p.flags&cacheParent != 0 { // a folder of caches is not one itself
 			n.rule = p.rule
 		}
 	}
