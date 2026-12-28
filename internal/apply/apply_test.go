@@ -1323,13 +1323,24 @@ func (w *world) hide(kind plan.Kind) (back func()) {
 			away[w.videos+"/"+name] = w.base + "/away " + name
 		}
 	}
-	for from, to := range away {
+	// macOS 15 refuses to rename a folder that can't be written to.
+	move := func(from, to string) {
+		st := must1(os.Lstat(from))
+		if st.IsDir() {
+			must(w.t, os.Chmod(from, 0o755))
+		}
 		must(w.t, os.Rename(from, to))
+		if st.IsDir() {
+			must(w.t, os.Chmod(to, st.Mode().Perm()))
+		}
+	}
+	for from, to := range away {
+		move(from, to)
 	}
 	w.originals = snapshot(w.t, w.home)
 	return func() {
 		for from, to := range away {
-			must(w.t, os.Rename(to, from))
+			move(to, from)
 		}
 		w.originals = snapshot(w.t, w.home)
 	}
