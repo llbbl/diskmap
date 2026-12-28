@@ -67,6 +67,44 @@ func Read(dataDir, config string) (List, error) {
 	return merge(paths, found), nil
 }
 
+// ReadFiles returns the files of a move that Read returned, if they are what was verified. It creates
+// and changes nothing either.
+func ReadFiles(dataDir, config string, m Move) ([]File, error) {
+	paths, err := locate(dataDir, config)
+	if err != nil {
+		return nil, err
+	}
+	why := fmt.Errorf("the list of files of move %s can't be read", m.ID)
+	for _, path := range paths {
+		files, err := readFiles(path, m)
+		if err == nil {
+			return files, nil
+		}
+		why = fmt.Errorf("%w; %w", why, err)
+	}
+	return nil, why
+}
+
+func readFiles(path string, m Move) (files []File, err error) {
+	db, err := open(path, readOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }() // it was only read
+	for f, err := range db.files(m.ID) {
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	if sum, err := manifest(m, Each(files)); err != nil {
+		return nil, err
+	} else if sum != m.Manifest {
+		return nil, fmt.Errorf("%s has another list of files for move %s", path, m.ID)
+	}
+	return files, nil
+}
+
 // merge takes each move from the file in which it is further ahead.
 func merge(paths [2]string, found [2][]Move) List {
 	list := List{Moves: found[0]}

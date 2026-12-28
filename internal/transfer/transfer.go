@@ -32,7 +32,22 @@ type Job struct {
 	// Dev and Ino identify Root as it was when the caller checked that its drive is mounted.
 	Dev, Ino uint64
 	Target   string // below Root
+	// Progress, unless nil, gets how many bytes were just read, from the original or back from the copy.
+	// The copy waits for it.
+	Progress func(back bool, n int)
+	// Discarding, unless nil, is called by Discard once nothing is in its way, before it removes anything.
+	// If it fails, everything stays.
+	Discarding func() error
 }
+
+// Staging is the folder of this move at the destination, which exists until Discard.
+func (j Job) Staging() string { return filepath.Join(StagingIn(j.Root), j.ID) }
+
+// Checked is where the staging folder has the copy from when it was checked until it is at the target.
+func (j Job) Checked() string { return filepath.Join(j.Staging(), data) }
+
+// StagingIn is the folder at a destination that holds the staging folders of all moves.
+func StagingIn(root string) string { return filepath.Join(root, stagingName) }
 
 // The staging folder of a move has the marker, and the copy as partial until it is checked, then as data.
 const (
@@ -496,8 +511,11 @@ func (s *staged) missing() (paths []string) {
 }
 
 func (s *staged) complete() error {
-	if gone := s.missing(); len(gone) > 0 {
-		return fmt.Errorf("%q is missing from the copy", gone[0])
+	for _, path := range s.missing() {
+		// Finder removes and rewrites this file as it likes, also in a copy that is half at its target.
+		if s.known[data+"/"+path].kind != moves.Regular || filepath.Base(path) != ".DS_Store" {
+			return fmt.Errorf("%q is missing from the copy", path)
+		}
 	}
 	return nil
 }
@@ -617,6 +635,19 @@ func (s *staged) below(dir *os.File, name, path string, ino uint64, do purpose) 
 	return s.walk(f, path, do)
 }
 
+// Waiting reports whether the staging folder still has the copy, or a part of it. Single files can be at
+// the target already, and Discard only notices those that nobody has replaced.
+func Waiting(j Job) (bool, error) {
+	for _, name := range []string{data, partial} {
+		if _, err := os.Lstat(filepath.Join(j.Staging(), name)); err == nil {
+			return true, nil
+		} else if !walk.Gone(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 // Discard removes the staged copy of a move, or what is left of it. It removes nothing if there is
 // anything that Copy didn't make, or if a part was published. After Publish, it only cleans up. It can
 // be repeated.
@@ -631,20 +662,29 @@ func Discard(j Job) (err error) {
 		return err
 	}
 	defer shut(root)
+	discarding := j.Discarding
+	if discarding == nil {
+		discarding = func() error { return nil }
+	}
 	s, err := j.staged(root)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return discarding()
 	} else if err != nil {
-		return err
+		return byHand(err)
 	}
 	defer s.close()
 	if err := s.walk(s.dir, "", check); err != nil {
-		return err
+		return byHand(err)
 	}
 	if s.found[data] {
 		if err := j.unpublished(root, s); err != nil {
 			return err
 		}
+	}
+	if err := discarding(); err != nil {
+		return err
+	}
+	if s.found[data] {
 		if err := s.still(s.dir, data, data); err != nil {
 			return err
 		}
@@ -679,6 +719,11 @@ func Discard(j Job) (err error) {
 		return err
 	}
 	return flush(s.parent)
+}
+
+// byHand is for a staging folder that Discard doesn't recognize, which can also be its own after a power loss.
+func byHand(err error) error {
+	return fmt.Errorf("%w. If nothing in that folder is yours, you can delete it by hand", err)
 }
 
 // unpublished returns an error if single files of the move are at the target already.
@@ -756,7 +801,8 @@ func Publish(j Job) (err error) {
 }
 
 // follow opens the folder that way leads to from root, and creates what is missing if asked to. It
-// flushes the folders above it, because an earlier try may have been stopped before that.
+// flushes the folders above it, because an earlier try may have been stopped before that. New folders are
+// private, because a file can rely on a private folder above its source.
 func (j Job) follow(root *os.File, way []string, create bool) (*os.File, error) {
 	at, err := openFolder(root, ".", j.Dev)
 	if err != nil {
@@ -766,7 +812,7 @@ func (j Job) follow(root *os.File, way []string, create bool) (*os.File, error) 
 		next, err := openFolder(at, name, j.Dev)
 		if create && errors.Is(err, fs.ErrNotExist) {
 			if err = free(at, name); err == nil {
-				err = unix.Mkdirat(fd(at), name, 0o755)
+				err = unix.Mkdirat(fd(at), name, 0o700)
 			}
 			if err == nil {
 				next, err = openFolder(at, name, j.Dev)

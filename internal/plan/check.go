@@ -26,7 +26,8 @@ const makeNew = "Make a new plan with: diskmap plan --save"
 
 // File is a saved plan. Anyone could have edited it, so all it is good for is Check.
 type File struct {
-	Code string // approves exactly these bytes
+	Hash string // SHA-256 of the file
+	Code string // the start of Hash, which approves exactly these bytes
 	plan Plan
 }
 
@@ -80,7 +81,8 @@ func read(path string) (*File, error) {
 	case made.Format != format:
 		return nil, fmt.Errorf("it has format %d, and this diskmap reads format %d. %s", made.Format, format, makeNew)
 	}
-	f := &File{Code: fmt.Sprintf("%x", sha256.Sum256(data))[:12]}
+	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	f := &File{Hash: hash, Code: hash[:12]}
 	if err := json.Unmarshal(data, &f.plan, json.RejectUnknownMembers(true)); err != nil {
 		return nil, err
 	}
@@ -106,6 +108,23 @@ func read(path string) (*File, error) {
 		seen[d.Name] = true
 	}
 	return f, nil
+}
+
+// Entries returns the entries as they are in the file, which only Check can confirm.
+func (f *File) Entries() []Entry { return slices.Clone(f.plan.Entries) }
+
+// Without returns the file without some entries, but still with the code that approved all of them.
+func (f *File) Without(leaveOut func(Entry) bool) *File {
+	rest := *f
+	rest.plan.Entries = slices.DeleteFunc(f.Entries(), leaveOut)
+	return &rest
+}
+
+// CheckEntry checks one entry of a plan that Check returned again, in full, but without the time that
+// it takes to look at all others.
+func (f *File) CheckEntry(ctx context.Context, req Request, e Entry) (*Plan, error) {
+	req.only = &e
+	return f.Without(func(o Entry) bool { return o.ID != e.ID }).Check(ctx, req)
 }
 
 // Check makes the plan again, from the index that the file names, and returns the part of the new
@@ -169,7 +188,7 @@ func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 		why = append(why, err.Error())
 	}
 	if len(why) > 0 {
-		return nil, append(why, "You can remove entries from the file and check it again. Or make a new plan with: diskmap plan --save")
+		return nil, append(why, makeNew)
 	}
 	return made, nil
 }

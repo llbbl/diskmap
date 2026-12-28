@@ -24,8 +24,8 @@ import (
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// tolerance is how far a time may be off, because some filesystems round it.
-const tolerance = 2e9
+// Tolerance is how far a time may be off, because some filesystems round it.
+const Tolerance = 2e9
 
 // maxSeconds is the last second that a record in nanoseconds can hold.
 const maxSeconds = math.MaxInt64/1_000_000_000 - 1
@@ -318,7 +318,8 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	defer shut(entry)
 	defer shut(top)
 	defer shut(journal)
-	c := &copier{ctx: ctx, dev: j.Dev, top: top, journal: journal, copied: map[fileID]*node{}, buf: make([]byte, 1<<20)}
+	c := &copier{ctx: ctx, dev: j.Dev, top: top, journal: journal, copied: map[fileID]*node{}, buf: make([]byte, 1<<20),
+		progress: j.Progress}
 	if err := c.folder(source, top, tree); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			err = fmt.Errorf("the destination already has this name, maybe in another spelling: %w", err)
@@ -411,6 +412,8 @@ type copier struct {
 	copied  map[fileID]*node // what has several hard links, by its first name
 	buf     []byte
 	failed  string // the first item with an error
+
+	progress func(back bool, n int)
 }
 
 func (c *copier) folder(in, out *os.File, n *node) error {
@@ -570,7 +573,7 @@ type reader func([]byte) (int, error)
 
 func (r reader) Read(b []byte) (int, error) { return r(b) }
 
-// hash reads a file as long as it was listed, and also writes it to w. step is for hook.
+// hash reads a file as long as it was listed, and also writes it to w. step is for hook and progress.
 func (c *copier) hash(step string, f *os.File, w io.Writer, n *node) (sum [sha256.Size]byte, err error) {
 	h := sha256.New()
 	// One byte more shows that the file grows, without following it forever.
@@ -580,7 +583,11 @@ func (c *copier) hash(step string, f *os.File, w io.Writer, n *node) (sum [sha25
 			return 0, err
 		}
 		hook(step, n.path)
-		return limited.Read(b)
+		n, err := limited.Read(b)
+		if c.progress != nil {
+			c.progress(step == "reread", n)
+		}
+		return n, err
 	}), c.buf)
 	if err == nil && size != n.st.Size {
 		err = errChanged
@@ -842,5 +849,5 @@ func (v *verifier) metadata(want, got *node, f *os.File) error {
 
 func apart(a, b unix.Timespec) bool {
 	d := a.Nano() - b.Nano()
-	return d > tolerance || d < -tolerance
+	return d > Tolerance || d < -Tolerance
 }

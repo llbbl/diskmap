@@ -426,26 +426,29 @@ func (r *Record) advance(id string, to State, files []File) error {
 
 	files = slices.Clone(files)
 	slices.SortFunc(files, func(a, b File) int { return cmp.Compare(a.Path, b.Path) }) // like the database
-	list := func(yield func(File, error) bool) {
+	if next.Manifest, err = manifest(old, Each(files)); err != nil {
+		return err
+	}
+	return r.write(old, next, Each(files))
+}
+
+// Each iterates over files like Record.Files.
+func Each(files []File) iter.Seq2[File, error] {
+	return func(yield func(File, error) bool) {
 		for _, f := range files {
 			if !yield(f, nil) {
 				return
 			}
 		}
 	}
-	if next.Manifest, err = manifest(old, list); err != nil {
-		return err
-	}
-	return r.write(old, next, list)
 }
 
-// Unfinished returns the moves that are neither done nor failed, the oldest first.
-func (r *Record) Unfinished() ([]Move, error) {
+// All returns the moves, the oldest first.
+func (r *Record) All() ([]Move, error) {
 	if err := r.ready(); err != nil {
 		return nil, err
 	}
 	all, err := r.dbs[0].moves()
-	all = slices.DeleteFunc(all, func(m Move) bool { return m.State == Done || m.State == Failed })
 	slices.Reverse(all)
 	return all, err
 }

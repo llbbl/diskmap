@@ -439,31 +439,8 @@ func excludedTargets(excluded []string) (map[inode]bool, error) {
 	return found, nil
 }
 
-// protected returns the protected path that path is or is in, or that it holds if holds is set. The
-// names decide, because both can be missing.
 func (r *runner) protected(path string, holds bool) (string, error) {
-	at, err := plan.Resolve(path)
-	if err != nil {
-		return "", err
-	}
-	for _, p := range r.protect {
-		way, to, err := plan.Way(p)
-		if err != nil {
-			return "", fmt.Errorf("check protected folder: %w", err)
-		}
-		for _, a := range []string{path, at} {
-			for i, b := range append([]string{p, to}, way...) {
-				a, b := plan.Keys(a), plan.Keys(b)
-				n := min(len(a), len(b))
-				// What p is read through can be held, but what is below it is not in p.
-				whole := i < 2
-				if slices.Equal(a[:n], b[:n]) && (whole && n == len(b) || holds && (whole || n == len(a))) {
-					return p, nil
-				}
-			}
-		}
-	}
-	return "", nil
+	return plan.Covers(r.protect, path, holds)
 }
 
 // linked returns a protected path that has another name of a file in one of the folders. A move would

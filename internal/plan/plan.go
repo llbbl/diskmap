@@ -40,6 +40,8 @@ type Request struct {
 	Config   *config.Config
 	LastUsed report.LastUsed                         // nil if the system has no such dates
 	Volume   func(root string) (mount.Volume, error) // nil for mount.Lookup
+
+	only *Entry // the only one to look for, or nil for all
 }
 
 // Plan is what could be moved. The fields without a JSON name are only for the preview.
@@ -103,6 +105,7 @@ type Entry struct {
 	Warnings        []string  `json:"warnings"`
 
 	IdleDays int64  `json:"-"`
+	Named    int64  `json:"-"` // like Logical, but with every name of a hard link, as in moves.Move
 	Needs    int64  `json:"-"` // the room to plan for, at least that of the sizes above
 	Dir      int64  `json:"-"` // the folder in the index
 	Indexed  string `json:"-"` // its path there, which can be another one for the same folder than Source
@@ -205,6 +208,9 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 		return nil, err
 	}
 	defer func() { _ = r.Close() }() // it was only read
+	if req.only != nil {
+		r.Only(req.only.Dir, req.only.Kind == Files)
+	}
 	path, err := filepath.Abs(req.Index)
 	if err != nil {
 		return nil, err
@@ -367,7 +373,7 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	live.Newest = found.newest
 	e := Entry{Source: from.path, DestinationName: to.name, Destination: to.target, Kind: Folder,
 		Files: found.files, Folders: found.folders, Links: found.links, Logical: found.logical, Allocated: found.allocated,
-		Newest: found.newest, Contents: found.contents(), IdleDays: max(0, p.report.AsOf.Unix()-found.newest.Unix()) / (24 * 60 * 60),
+		Newest: found.newest, Contents: found.contents.Sum(), Named: found.named, IdleDays: max(0, p.report.AsOf.Unix()-found.newest.Unix()) / (24 * 60 * 60),
 		Reason: live.ExplainUse(), Needs: found.needs, Warnings: p.warnings(found), Dir: row.Dir, Indexed: indexed, from: from, names: found.names}
 	if row.FilesOnly {
 		e.Kind = Files

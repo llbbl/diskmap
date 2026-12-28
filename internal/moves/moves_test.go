@@ -232,9 +232,8 @@ func TestRecord_KeepsEverythingInBoth(t *testing.T) {
 		if i == 0 && stored != nil || i > 0 && !(len(stored) == len(files) && !slices.ContainsFunc(files, func(f File) bool { return !slices.Contains(stored, f) })) {
 			t.Errorf("%s: files %+v", s, stored)
 		}
-		open, err := r.Unfinished()
-		if err != nil || (len(open) == 1) != (s != Done) {
-			t.Errorf("%s: unfinished %v, %v", s, open, err)
+		if all, err := r.All(); err != nil || !slices.Equal(all, c.Moves) {
+			t.Errorf("%s: all %v, %v", s, all, err)
 		}
 	}
 	shut(t, r)
@@ -390,7 +389,7 @@ func TestWrite_StoppedBetweenTheFiles(t *testing.T) {
 					if _, err := r.Begin(sample()); err == nil || !strings.Contains(err.Error(), "opened again") {
 						t.Errorf("err = %v", err)
 					}
-					if _, err := r.Unfinished(); err == nil {
+					if _, err := r.All(); err == nil {
 						t.Error("listed moves after a failed change")
 					}
 					shut(t, r)
@@ -1049,5 +1048,34 @@ func TestOpen_FlushesEveryCommit(t *testing.T) {
 				t.Errorf("%s = %s, %v", pragma, got, err)
 			}
 		}
+	}
+}
+
+func TestReadFiles(t *testing.T) {
+	p := newPlace(t)
+	r := p.open(t)
+	id := reach(t, r, ways["verified"])
+	shut(t, r)
+	m := p.same(t).Moves[0]
+	read := func() error {
+		t.Helper()
+		before := p.disk(t)
+		files, err := ReadFiles(p.data, p.config, m)
+		if err == nil && !reflect.DeepEqual(files, p.contents(t, 1).Files[id]) {
+			t.Errorf("files %+v", files)
+		}
+		p.unchanged(t, before)
+		return err
+	}
+	if err := read(); err != nil {
+		t.Error(err)
+	}
+	p.sql(t, 0, "UPDATE files SET size = 8 WHERE size = 7") // the other one is still right
+	if err := read(); err != nil {
+		t.Error(err)
+	}
+	p.sql(t, 1, "UPDATE files SET mtime = 1 WHERE size = 7")
+	if err := read(); err == nil || !strings.Contains(err.Error(), "another list of files") {
+		t.Errorf("err = %v", err)
 	}
 }

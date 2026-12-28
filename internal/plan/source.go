@@ -123,6 +123,33 @@ func Way(path string) (way []string, to string, err error) {
 	return way, to, err
 }
 
+// Covers returns the one of the protected paths that path is or is in, or that it holds if holds is
+// set. The names decide, because both can be missing.
+func Covers(protected []string, path string, holds bool) (string, error) {
+	at, err := Resolve(path)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range protected {
+		way, to, err := Way(p)
+		if err != nil {
+			return "", fmt.Errorf("check protected folder: %w", err)
+		}
+		for _, a := range []string{path, at} {
+			for i, b := range append([]string{p, to}, way...) {
+				a, b := Keys(a), Keys(b)
+				n := min(len(a), len(b))
+				// What p is read through can be held, but what is below it is not in p.
+				whole := i < 2
+				if slices.Equal(a[:n], b[:n]) && (whole && n == len(b) || holds && (whole || n == len(a))) {
+					return p, nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
 // source is a folder that is where the index has it.
 type source struct {
 	path  string // the short one, if macOS has two
@@ -234,34 +261,40 @@ func (p *planner) descend(path string) (places []place, top bool, err error) {
 type tree struct {
 	files, folders, links int64
 	logical, allocated    int64
+	named                 int64 // like logical, but with every name of a hard link
 	needs                 int64 // the room to plan for
 	newest                time.Time
 	large                 map[report.Checked]bool // the files whose last use matters
 	hardLinked            bool                    // some files are hard links to each other
 	other                 int                     // left out, because only regular files are covered
 	names                 []string
-	items                 [][sha256.Size]byte // a hash of each name, kind, size and time
+	contents              Contents
 }
 
-// add notes an item. The times of folders are left out, because looking into one in Finder can
-// change them.
-func (t *tree) add(rel string, kind uint32, st *unix.Stat_t) {
+// Contents makes the hash that is in Entry.Contents.
+type Contents struct {
+	items [][sha256.Size]byte // a hash of each name, kind, size and time
+}
+
+// Add notes an item below the source. The times of folders are left out, because looking into one in
+// Finder can change them.
+func (c *Contents) Add(rel string, kind uint32, size int64, mtime unix.Timespec) {
 	b := append([]byte(rel), 0)
 	b = binary.BigEndian.AppendUint32(b, kind)
 	if kind != unix.S_IFDIR {
-		sec, nsec := st.Mtim.Unix()
-		for _, n := range []int64{st.Size, sec, nsec} {
+		sec, nsec := mtime.Unix()
+		for _, n := range []int64{size, sec, nsec} {
 			b = binary.BigEndian.AppendUint64(b, uint64(n))
 		}
 	}
-	t.items = append(t.items, sha256.Sum256(b))
+	c.items = append(c.items, sha256.Sum256(b))
 }
 
-// contents doesn't depend on the order in which the items were read.
-func (t *tree) contents() string {
-	slices.SortFunc(t.items, func(a, b [sha256.Size]byte) int { return bytes.Compare(a[:], b[:]) })
+// Sum doesn't depend on the order of the items.
+func (c *Contents) Sum() string {
+	slices.SortFunc(c.items, func(a, b [sha256.Size]byte) int { return bytes.Compare(a[:], b[:]) })
 	h := sha256.New()
-	for _, item := range t.items {
+	for _, item := range c.items {
 		h.Write(item[:])
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -422,7 +455,7 @@ func (i *inspection) item(in folder, rel string, st *unix.Stat_t) error {
 	case id.dev != i.from.id.dev:
 		return fmt.Errorf("%s is on another filesystem", rel)
 	}
-	i.found.add(rel, kind, st)
+	i.found.contents.Add(rel, kind, st.Size, st.Mtim)
 	switch kind {
 	case unix.S_IFDIR:
 		i.found.folders++
@@ -455,6 +488,7 @@ func (i *inspection) item(in folder, rel string, st *unix.Stat_t) error {
 	}
 	// The target may not keep hard links, or store sparse and compressed files as compactly.
 	i.found.needs = sum(i.found.needs, max(st.Size, st.Blocks*512))
+	i.found.named = sum(i.found.named, st.Size)
 	if st.Nlink > 1 {
 		l := i.links[id]
 		if l == nil {
