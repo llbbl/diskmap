@@ -42,7 +42,10 @@ var errCloud = errors.New("it is in a cloud folder that was not downloaded")
 // resolve follows path from the top and returns where it leads, or would lead if everything on the
 // way existed. It returns errCloud before it would look into a cloud placeholder, because that
 // would download it.
-func resolve(path string) (at string, st unix.Stat_t, err error) {
+func resolve(path string) (string, unix.Stat_t, error) { return follow(path, nil) }
+
+// follow is resolve, and adds every link that path is read through to links.
+func follow(path string, links *[]string) (at string, st unix.Stat_t, err error) {
 	at = "/"
 	rest := strings.Split(path, "/")
 	next := at
@@ -52,7 +55,7 @@ func resolve(path string) (at string, st unix.Stat_t, err error) {
 		}
 	}()
 	err = lstat(at, &st)
-	for links := 0; err == nil && len(rest) > 0; {
+	for met := 0; err == nil && len(rest) > 0; {
 		name := rest[0]
 		rest = rest[1:]
 		switch name {
@@ -78,7 +81,10 @@ func resolve(path string) (at string, st unix.Stat_t, err error) {
 			at = next
 			continue
 		}
-		if links++; links > 255 {
+		if links != nil {
+			*links = append(*links, next)
+		}
+		if met++; met > 255 {
 			return at, st, unix.ELOOP
 		}
 		var to string
@@ -101,6 +107,16 @@ func Resolve(path string) (string, error) {
 		err = nil
 	}
 	return at, err
+}
+
+// Links is Resolve, and also returns every link that path is read through. Moving one of them
+// changes what path reads, even if what it leads to stays.
+func Links(path string) (links []string, to string, err error) {
+	to, _, err = follow(path, &links)
+	if walk.Gone(err) || errors.Is(err, errCloud) {
+		err = nil
+	}
+	return links, to, err
 }
 
 // source is a folder that is where the index has it.

@@ -299,9 +299,14 @@ func (p *planner) protectAll(paths []string, verb string, target bool) error {
 // cloud placeholder needs no protection, because a placeholder is never part of an entry.
 func (p *planner) protect(path string, why keep) error {
 	dir, st, err := resolve(filepath.Dir(path))
-	to, _, _ := resolve(path)
+	var links []string
+	to, _, _ := follow(path, &links)
 	for _, at := range []string{path, filepath.Join(dir, filepath.Base(path)), to} {
 		p.reserved = append(p.reserved, reserved{Keys(at), why})
+	}
+	// A link on the way must stay where it is, but what is next to it or behind it is free.
+	for _, link := range links {
+		p.reserved = append(p.reserved, reserved{Keys(link), keep{what: why.what}})
 	}
 	if err == nil && placeholder(&st) {
 		err = errCloud

@@ -630,6 +630,12 @@ func TestApply_ProtectedInterruptedMove(t *testing.T) {
 		"hard link to original":   {"renamed", hardLink(func(_ *fixture, target string) string { return target + oldSuffix + "/debug/app" })},
 		"hard link, while linked": {"linked", hardLink(func(_ *fixture, target string) string { return target + oldSuffix + "/debug/app" })},
 		"hard link into staging":  {"copied", hardLink(staged("/data/keep"))},
+		"link in staging, by a link": {"copied", func(f *fixture, _ string) string {
+			keep := f.staged("app") + "/data/keep"
+			write(f.t, f.base+"/outside", "kept")
+			must(f.t, os.Remove(keep), os.Symlink(f.base+"/outside", keep), os.Symlink(filepath.Dir(keep), f.base+"/alias"))
+			return f.base + "/alias/keep"
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -653,6 +659,48 @@ func TestApply_ProtectedInterruptedMove(t *testing.T) {
 				t.Errorf("the move didn't finish afterwards: %v", err)
 			}
 		})
+	}
+}
+
+// A relative link in target leads somewhere else once target is moved.
+func TestApply_ProtectedThroughALinkInTarget(t *testing.T) {
+	for name, tc := range map[string]struct{ protect, read string }{
+		"the link":          {"alias/current", "alias/current/file"},
+		"below the link":    {"alias/current/file", "alias/current/file"},
+		"a link to the one": {"first", "first/file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.project("app")
+			target, _ := paths(dir)
+			write(t, dir+"/important/file", "kept")
+			must(t, os.Symlink("../important", target+"/current"), os.Symlink(target, f.base+"/alias"),
+				os.Symlink(target+"/current", f.base+"/first"))
+			f.protect = []string{f.base + "/" + tc.protect}
+			want := f.snapshot(dir)
+			must(t, f.run([]string{dir}, true))
+			f.assertUnchanged("the project", dir, want)
+			if out := f.out.String(); !strings.Contains(out, "skipped ") || !strings.Contains(out, "protected") {
+				t.Errorf("not reported:\n%s", out)
+			}
+			if got, err := os.ReadFile(f.base + "/" + tc.read); string(got) != "kept" {
+				t.Errorf("read %q through the protected path: %v", got, err)
+			}
+		})
+	}
+}
+
+// Only the link is kept, not everything else that is reached through it.
+func TestApply_LinkOnTheWayToProtectedIsNoFolder(t *testing.T) {
+	f := newFixture(t)
+	target, _ := paths(f.project("app"))
+	must(t, os.Symlink(f.base, f.base+"/alias"))
+	f.dest.Root, f.dest.RustTargets = f.base+"/alias/ext", f.base+"/alias/ext/rust"
+	f.protect = []string{f.base + "/alias/kept"}
+	want := f.snapshot(target)
+	must(t, f.apply())
+	if got := f.snapshot(f.ext + "/rust/app"); !maps.Equal(got, want) {
+		t.Errorf("not moved:\n%s", f.out.String())
 	}
 }
 

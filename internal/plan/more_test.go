@@ -822,6 +822,13 @@ func TestMake_Protected(t *testing.T) {
 			w.check(os.Symlink(w.home+"/Documents", w.home+"/link"))
 			return w.home + "/link"
 		}, nil, "it is inside "},
+		"by a link inside to outside": {func(w *world) string {
+			w.file(w.home+"/kept/x", 1, 1)
+			w.check(errors.Join(os.Symlink(w.home+"/kept", w.old+"/way"), os.Symlink(w.old, w.home+"/link")))
+			at := unix.NsecToTimespec(time.Now().AddDate(-3, 0, 0).UnixNano()) // or the folder counts as used
+			w.check(unix.UtimesNanoAt(unix.AT_FDCWD, w.old+"/way", []unix.Timespec{at, at}, unix.AT_SYMLINK_NOFOLLOW))
+			return w.home + "/link/way/x"
+		}, nil, "it contains "},
 		"in the data volume": {func(w *world) string { return index.DataVolume + w.old }, nil, "it is "},
 		"missing at first":   {func(w *world) string { return w.old + "/later" }, func(w *world) { w.file(w.old+"/later", 1, 700) }, "it contains "},
 		"in the cloud too":   {func(w *world) string { w.cfg.Scan.Exclude = []string{w.old}; return w.old }, nil, "it is "},
@@ -889,6 +896,19 @@ func TestMake_ProtectedTargetBehindALink(t *testing.T) {
 				t.Error("not found by its file ID")
 			}
 		})
+	}
+}
+
+// Only the link is kept, not everything else that is reached through it.
+func TestMake_LinkOnTheWayToProtectedIsNoFolder(t *testing.T) {
+	w := newWorld(t)
+	link := filepath.Dir(w.drive) + "/link"
+	w.check(os.Symlink(filepath.Dir(w.drive), link))
+	w.elsewhere(link+"/drive", 1000)
+	w.cfg.Destinations["nas"] = config.Destination{Root: link + "/drive", Mirror: map[string]string{w.home + "/Documents": link + "/drive/Docs"}}
+	w.cfg.Protect.Paths = []string{link + "/kept"}
+	if p := w.make(); len(p.Entries) != 1 {
+		t.Errorf("entries %q, undecided %q", w.moves(p), w.why(p))
 	}
 }
 
