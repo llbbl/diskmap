@@ -153,6 +153,11 @@ func Open(ctx context.Context, req Request) (*Report, error) {
 	return r, nil
 }
 
+// Only leaves one row of Unused, so that Page doesn't ask about the files of any other.
+func (r *Report) Only(dir int64, filesOnly bool) {
+	r.rows[Unused] = slices.DeleteFunc(r.rows[Unused], func(row *Row) bool { return row.Dir != dir || row.FilesOnly != filesOnly })
+}
+
 // Close releases the index.
 func (r *Report) Close() error { return r.reader.Close() }
 

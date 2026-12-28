@@ -200,6 +200,9 @@ func TestMake_Entry(t *testing.T) {
 	if e.Files != 3 || e.Folders != 1 || e.Links != 1 || e.Logical != big+10+int64(len("/nowhere")) || e.IdleDays != 700 || len(e.ID) != 16 || e.Reason == "" {
 		t.Errorf("entry %+v", e)
 	}
+	if e.Named != e.Logical+big {
+		t.Errorf("%d bytes by name, and %d without counting a file twice", e.Named, e.Logical)
+	}
 	if len(e.Warnings) != 1 || !strings.Contains(e.Warnings[0], "hard links") {
 		t.Errorf("warnings %q", e.Warnings)
 	}

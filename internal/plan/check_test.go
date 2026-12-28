@@ -293,7 +293,7 @@ func TestCheck_AfterChanges(t *testing.T) {
 		"excluded":      {func(w *world, _ string) { w.cfg.Scan.Exclude = []string{w.old} }, []string{"which the config excludes"}},
 		"rules":         {func(w *world, _ string) { w.cfg.Rules.NASAfterDays++ }, []string{"[rules] in the config differ"}},
 		"drive gone":    {func(w *world, _ string) { w.check(os.Remove(w.drive)) }, []string{"destination nas at ", "it is not connected"}},
-		"drive full":    {func(w *world, _ string) { w.volume.Free = gib }, []string{"doesn't have enough room: ", "1.0 GiB free, and 1.0 GiB must stay free", "remove entries from the file"}},
+		"drive full":    {func(w *world, _ string) { w.volume.Free = gib }, []string{"doesn't have enough room: ", "1.0 GiB free, and 1.0 GiB must stay free", "Make a new plan with: "}},
 		"plain folder":  {func(w *world, _ string) { w.volume.Mounted = false }, []string{"plain folder"}},
 		"other drive":   {func(w *world, _ string) { w.volume.UUID = "U-2" }, []string{`Destination nas is now the volume with the UUID "U-2", not "U-1"`}},
 		"index deleted": {func(w *world, path string) { w.check(os.Remove(index(w, path))) }, []string{"gone or was replaced", newPlan}},
@@ -428,5 +428,48 @@ func TestCheck_Cancelled(t *testing.T) {
 	}
 	if f, err := Read(ctx, path); f != nil || !errors.Is(err, context.Canceled) {
 		t.Errorf("%v, %v", f, err)
+	}
+}
+
+func TestCheckEntry(t *testing.T) {
+	w := newWorld(t)
+	path := w.saved()
+	f, err := Read(t.Context(), path)
+	w.check(err)
+	all, err := f.Check(t.Context(), w.request(""))
+	w.check(err)
+	i := slices.IndexFunc(all.Entries, func(e Entry) bool { return e.Source == w.old })
+	entry, other := all.Entries[i], all.Entries[1-i]
+
+	req := w.request("")
+	var asked []string
+	lastUsed := req.LastUsed
+	req.LastUsed = func(ctx context.Context, paths []string) ([]time.Time, error) {
+		asked = append(asked, paths...)
+		return lastUsed(ctx, paths)
+	}
+	one, err := f.CheckEntry(t.Context(), req, entry)
+	w.check(err)
+	if len(one.Entries) != 1 || one.Entries[0].ID != entry.ID || one.Entries[0].Contents != entry.Contents || one.Destinations[0].Need != entry.Needs {
+		t.Errorf("entries %q", w.moves(one))
+	}
+	if !slices.Equal(asked, []string{w.old + "/video"}) || len(one.Undecided) != 0 {
+		t.Errorf("asked about %q, undecided %q", asked, w.why(one))
+	}
+	w.check(os.RemoveAll(other.Source))
+	if _, err := f.CheckEntry(t.Context(), w.request(""), entry); err != nil {
+		t.Errorf("without the other one: %v", err)
+	}
+	if _, err := f.CheckEntry(t.Context(), w.request(""), other); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "Videos/film: it is not in a plan made now") {
+		t.Errorf("err = %v", err)
+	}
+	w.file(w.old+"/sub/x", 1, 700)
+	if _, err := f.CheckEntry(t.Context(), w.request(""), entry); err == nil || !strings.Contains(err.Error(), "its files changed") {
+		t.Errorf("err = %v", err)
+	}
+
+	rest := f.Without(func(e Entry) bool { return e.ID == entry.ID })
+	if got := rest.Entries(); len(got) != 1 || got[0].ID != other.ID || rest.Code != f.Code || len(f.Entries()) != 2 {
+		t.Errorf("%d entries are left", len(got))
 	}
 }

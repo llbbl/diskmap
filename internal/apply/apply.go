@@ -1,0 +1,341 @@
+// Package apply carries out an approved plan: it copies one entry after the other to its destination,
+// checks the copy and records it. It never deletes, renames or changes an original.
+package apply
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/mount"
+	"github.com/llbbl/diskmap/internal/moves"
+	"github.com/llbbl/diskmap/internal/plan"
+	"github.com/llbbl/diskmap/internal/report"
+	"github.com/llbbl/diskmap/internal/transfer"
+	"github.com/llbbl/diskmap/internal/walk"
+)
+
+// Request says what to apply. The config isn't in it, because a run reads it again before each entry.
+type Request struct {
+	File     *plan.File
+	Home     string                                  // the user's home folder
+	LastUsed report.LastUsed                         // nil if the system has no such dates
+	Volume   func(root string) (mount.Volume, error) // nil for mount.Lookup
+	Progress func(Progress)                          // nil for none. The copy waits for it
+}
+
+// Phase says what is being done with an entry.
+type Phase int
+
+const (
+	Started Phase = iota // it is checked once more
+	Copying
+	Reading // the copy is read back
+	Copied  // it is at its target and recorded
+)
+
+// Progress is a snapshot of the entry that is being copied.
+type Progress struct {
+	Entry plan.Entry
+	Phase Phase
+	Bytes int64 // read in this phase, up to Entry.Logical
+}
+
+// Checked is what a run would do. Its moves and notes can hold text that isn't safe to print yet.
+type Checked struct {
+	Plan        *plan.Plan   // of the entries that are left to copy, nil if there are none
+	Before      []moves.Move // what earlier runs of the same file copied
+	Interrupted []moves.Move // what an earlier run of it left, and the next one cleans up or finishes
+	Notes       []string     // what is wrong with the record of moves
+}
+
+// Result says how far a run got.
+type Result struct {
+	Before []moves.Move // as in Checked
+	Copied []plan.Entry // in this run
+	Left   []plan.Entry // not copied, first the one that stopped the run
+}
+
+var hook = func(step string) {} // replaced in tests
+
+// run is what Check and Run have in common.
+type run struct {
+	Request
+	cfg     *config.Config
+	record  *moves.Record      // nil in Check
+	volumes map[string]*volume // by root, nil if none can be used there
+}
+
+// volume is what is mounted at a destination.
+type volume struct {
+	dev, ino uint64 // of the root
+	uuid     string
+}
+
+func start(req Request) (*run, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	if req.Volume == nil {
+		req.Volume = mount.Lookup
+	}
+	r := &run{Request: req, cfg: cfg, volumes: map[string]*volume{}}
+	for _, e := range req.File.Entries() {
+		root := cfg.Destinations[e.DestinationName].Root
+		if _, known := r.volumes[root]; known || root == "" {
+			continue
+		}
+		r.volumes[root] = nil
+		var found mount.Volume
+		dev, ino, err := steady(root, func() (err error) {
+			found, err = req.Volume(root)
+			return err
+		})
+		// Without the drive, earlier moves to it stay as they are, and the check of the plan says why.
+		if err == nil && found.Mounted {
+			r.volumes[root] = &volume{dev, ino, found.UUID}
+		}
+	}
+	return r, nil
+}
+
+// steady returns what identifies root, if that is the same before and after do.
+func steady(root string, do func() error) (dev, ino uint64, err error) {
+	var before, after unix.Stat_t
+	stat := func(st *unix.Stat_t) error { return walk.Retry(func() error { return unix.Lstat(root, st) }) }
+	missing := stat(&before)
+	if err := do(); err != nil {
+		return 0, 0, err // it can say more than that root is missing
+	}
+	if err := errors.Join(missing, stat(&after)); err != nil {
+		return 0, 0, fmt.Errorf("the destination %q: %w", root, err)
+	}
+	if before.Dev != after.Dev || before.Ino != after.Ino {
+		return 0, 0, fmt.Errorf("another folder or drive came to %q during the check", root)
+	}
+	return uint64(after.Dev), after.Ino, nil
+}
+
+func (r *run) planRequest(cfg *config.Config) plan.Request {
+	return plan.Request{Home: r.Home, Config: cfg, LastUsed: r.LastUsed, Volume: r.Volume}
+}
+
+// Check says what Run would do, without creating or changing anything.
+func Check(ctx context.Context, req Request) (res Checked, err error) {
+	r, err := start(req)
+	if err != nil {
+		return res, err
+	}
+	left := map[string]bool{}
+	for _, e := range req.File.Entries() {
+		left[e.ID] = true
+	}
+	list, err := moves.Read(r.cfg.DataDir, r.cfg.Path)
+	if err != nil {
+		return res, err
+	}
+	res.Notes = list.Notes
+	for _, m := range list.Moves {
+		job, ok := r.job(m)
+		if !ok || m.Plan != req.File.Hash {
+			continue
+		}
+		found, staged := none, exists(job.Staging())
+		if m.State == moves.Verified {
+			files, err := moves.ReadFiles(r.cfg.DataDir, r.cfg.Path, m)
+			if err != nil {
+				return res, err
+			}
+			if found, err = look(ctx, m, moves.Each(files)); err != nil {
+				return res, err
+			}
+			if found == none {
+				if waiting, err := transfer.Waiting(job); err != nil {
+					return res, err
+				} else if err := proven(m); err != nil && !waiting {
+					return res, err
+				}
+			}
+		}
+		switch {
+		case found == all:
+			res.Before = append(res.Before, m)
+		case staged:
+			res.Interrupted = append(res.Interrupted, m)
+		case found == some:
+			return res, incomplete(m)
+		}
+		if found != none { // the check of the plan would refuse it, because its target is taken
+			delete(left, m.Entry)
+		}
+	}
+	if len(left) > 0 {
+		res.Plan, err = req.File.Without(func(e plan.Entry) bool { return !left[e.ID] }).Check(ctx, r.planRequest(r.cfg))
+	}
+	return res, err
+}
+
+// Run copies the entries of the plan if code approves its file. It stops at the first failure. If ctx is
+// cancelled, it stops during a copy or before the next one.
+func Run(ctx context.Context, req Request, code string) (res Result, err error) {
+	if code != req.File.Code {
+		return res, errors.New("the code doesn't approve this file as it is now")
+	}
+	r, err := start(req)
+	if err != nil {
+		return res, err
+	}
+	if r.record, err = moves.Open(r.cfg.DataDir, r.cfg.Path); err != nil {
+		return res, err
+	}
+	defer func() {
+		if failed := r.record.Close(); err == nil {
+			err = failed
+		}
+	}()
+
+	var gone []moves.Move
+	if res.Before, gone, err = r.cleanUp(ctx); err != nil {
+		return res, err
+	}
+	before := map[string]bool{}
+	for _, m := range res.Before {
+		before[m.Entry] = true
+	}
+	left := req.File.Without(func(e plan.Entry) bool { return before[e.ID] })
+	if res.Left = left.Entries(); len(res.Left) == 0 {
+		return res, nil
+	}
+	checked, err := left.Check(ctx, r.planRequest(r.cfg))
+	if err != nil {
+		return res, err
+	}
+	res.Left = checked.Entries
+	for _, m := range gone {
+		job, _ := r.job(m)
+		if err := r.giveUp(m, job); err != nil {
+			return res, err
+		}
+	}
+	for _, e := range checked.Entries {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		copied, err := r.copy(ctx, e)
+		if copied {
+			res.Copied, res.Left = append(res.Copied, e), res.Left[1:]
+			r.report(e, Copied, e.Logical)
+		}
+		if err != nil {
+			return res, err
+		}
+	}
+	return res, nil
+}
+
+func (r *run) report(e plan.Entry, phase Phase, bytes int64) {
+	if r.Progress != nil {
+		r.Progress(Progress{e, phase, bytes})
+	}
+}
+
+// copy checks and copies one entry. Even with an error, copied is true if only the staging folder is left to remove.
+func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
+	r.report(e, Started, 0)
+	cfg, err := config.Load()
+	if err != nil {
+		return false, err
+	}
+	if cfg.DataDir != r.cfg.DataDir {
+		return false, errors.New("data_dir in the config changed during the run, but the record of moves is still in the old one")
+	}
+	var now *plan.Plan
+	dev, ino, err := steady(cfg.Destinations[e.DestinationName].Root, func() (err error) {
+		now, err = r.File.CheckEntry(ctx, r.planRequest(cfg), e)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	hook("rechecked")
+	e = now.Entries[0]
+	d := now.Destinations[0]
+
+	m := moves.Move{Plan: r.File.Hash, Entry: e.ID, Source: e.Source, DestinationName: d.Name, Root: d.Root, Destination: e.Destination,
+		VolumeUUID: d.VolumeUUID, Kind: e.Kind, Files: e.Files, Bytes: e.Named}
+	if m.ID, err = r.record.Begin(m); err != nil {
+		return false, err
+	}
+	hook("begun")
+	job := jobOf(m, dev, ino)
+	var copying, reading int64
+	job.Progress = func(back bool, n int) {
+		if back {
+			reading += int64(n)
+			r.report(e, Reading, reading)
+		} else {
+			copying += int64(n)
+			r.report(e, Copying, copying)
+		}
+	}
+	files, err := transfer.Copy(ctx, job)
+	hook("copied")
+	if err == nil && contents(files) != e.Contents {
+		err = fmt.Errorf("%q changed after the check, so the copy isn't what was approved", e.Source)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return false, also(err, r.giveUp(m, job))
+	}
+	if err := r.record.Verify(m.ID, files); err != nil {
+		return false, fmt.Errorf("%w. The copy stays in %q until the next run", err, job.Staging())
+	}
+	m.State = moves.Verified
+	hook("verified")
+
+	// The rest is quick, so ctx doesn't stop it.
+	if err := transfer.Publish(job); err != nil {
+		hook("not published")
+		if failed := r.unpublished(m, job, err); failed != nil {
+			err = failed
+		}
+		return false, err
+	}
+	hook("published")
+	if err := transfer.Discard(job); err != nil {
+		return true, fmt.Errorf("the copy is complete, but %q was not removed: %w", job.Staging(), err)
+	}
+	hook("discarded")
+	return true, nil
+}
+
+// also adds a second error to err, if there is one, on the same line.
+func also(err, second error) error {
+	if second == nil {
+		return err
+	}
+	return fmt.Errorf("%w; %w", err, second)
+}
+
+var kinds = map[moves.FileKind]uint32{moves.Regular: unix.S_IFREG, moves.Folder: unix.S_IFDIR, moves.Link: unix.S_IFLNK}
+
+// contents is what Entry.Contents would be for the files that were copied.
+func contents(files []moves.File) string {
+	var c plan.Contents
+	for _, f := range files {
+		if f.Path != "." {
+			c.Add(f.Path, kinds[f.Kind], f.Size, unix.NsecToTimespec(f.Mtime))
+		}
+	}
+	return c.Sum()
+}
+
+func jobOf(m moves.Move, dev, ino uint64) transfer.Job {
+	return transfer.Job{ID: m.ID, Source: m.Source, Kind: m.Kind, Root: m.Root, Dev: dev, Ino: ino, Target: m.Destination}
+}

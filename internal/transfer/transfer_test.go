@@ -1244,6 +1244,44 @@ func TestDiscard_LineCutOff(t *testing.T) {
 	j.discarded(t)
 }
 
+func TestDiscard_AsksFirst(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	j.small(t)
+	_, err := Copy(t.Context(), j)
+	must(t, err)
+	before := snapshot(t, j.Root, true)
+	calls := 0
+	refuse := errors.New("refused")
+	j.Discarding = func() error { calls++; return refuse }
+	if err := Discard(j); !errors.Is(err, refuse) || calls != 1 {
+		t.Errorf("err = %v after %d calls", err, calls)
+	}
+	equal(t, "destination", before, snapshot(t, j.Root, true))
+
+	must(t, write(j.entry()+"/mine", ""))
+	if err := Discard(j); err == nil || calls != 1 {
+		t.Errorf("err = %v, asked %d times about a folder that it can't remove", err, calls)
+	}
+	must(t, os.Remove(j.entry()+"/mine"))
+	j.Discarding = func() error { calls++; return nil }
+	j.discarded(t) // which discards twice, the second time without a staging folder
+	if calls != 3 {
+		t.Errorf("asked %d times", calls)
+	}
+}
+
+func TestWaiting(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	for name, want := range map[string]bool{marker: false, partial: true, data: true} {
+		path := j.entry() + "/" + name
+		must(t, os.MkdirAll(path, 0o700))
+		if got, err := Waiting(j); err != nil || got != want {
+			t.Errorf("%s: %t, %v", name, got, err)
+		}
+		must(t, os.Remove(path))
+	}
+}
+
 // Without its drive, the root is an empty folder with another identity.
 func TestJob_Refuses(t *testing.T) {
 	for name, change := range map[string]func(t *testing.T, j *Job){
@@ -1770,6 +1808,21 @@ func TestFlushes_Fail(t *testing.T) {
 					must(t, Publish(j))
 				}
 				must(t, Discard(j))
+			}
+		}
+	})
+}
+
+func TestPublish_NewFoldersArePrivate(t *testing.T) {
+	both(t, func(t *testing.T, j Job) {
+		must(t, os.Mkdir(j.Root+"/archive", 0o755), Publish(j))
+		made := []string{j.Root + "/archive/old"}
+		if j.Kind == plan.Files {
+			made = append(made, j.Target)
+		}
+		for path, want := range map[string]fs.FileMode{j.Root + "/archive": 0o755, made[0]: 0o700, made[len(made)-1]: 0o700} {
+			if st, err := os.Lstat(path); err != nil || st.Mode().Perm() != want {
+				t.Errorf("%s: %v, %v, want %o", path, st.Mode(), err, want)
 			}
 		}
 	})
