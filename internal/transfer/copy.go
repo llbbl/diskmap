@@ -72,7 +72,7 @@ func stampOf(st *unix.Stat_t) stamp {
 	return stamp{idOf(st), uint32(st.Mode), uint64(st.Nlink), st.Size, st.Mtim.Nano(), st.Ctim.Nano()}
 }
 
-var errChanged = errors.New("it was changed or replaced during the copy")
+var errChanged = errors.New("it was changed or replaced")
 
 // unchanged returns an error unless f is what was listed as n.
 func (n *node) unchanged(f *os.File) error {
@@ -216,6 +216,14 @@ func (l *lister) add(dir *os.File, name string, n *node) (err error) {
 	return nil
 }
 
+// openItem opens a file, a folder or a link itself.
+func openItem(dir *os.File, name string, kind moves.FileKind) (*os.File, error) {
+	if kind == moves.Link {
+		return openLink(dir, name)
+	}
+	return openAt(fd(dir), name, unix.O_RDONLY, 0)
+}
+
 func readLink(dir *os.File, name string) (string, error) {
 	for size := 1024; ; size *= 2 {
 		buf := make([]byte, size)
@@ -232,13 +240,15 @@ func readLink(dir *os.File, name string) (string, error) {
 	}
 }
 
-// openSource opens every folder on the way, so that none of them can be a link.
-func (j Job) openSource() (*os.File, error) {
+func (j Job) openSource() (*os.File, error) { return j.openWay(strings.Split(j.Source[1:], "/")) }
+
+// openWay opens every folder on the way from /, so that none of them can be a link.
+func (j Job) openWay(way []string) (*os.File, error) {
 	at, err := openAt(unix.AT_FDCWD, "/", unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
-	for name := range strings.SplitSeq(j.Source[1:], "/") {
+	for _, name := range way {
 		next, err := openAt(fd(at), name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 		shut(at)
 		if err != nil {
@@ -289,6 +299,9 @@ func (j Job) room(need int64) error {
 func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	defer func() {
 		if err != nil {
+			if errors.Is(err, errChanged) {
+				err = fmt.Errorf("%w during the copy", err)
+			}
 			files, err = nil, fmt.Errorf("copy %q: %w", j.Source, err)
 		}
 	}()
@@ -556,7 +569,7 @@ func (c *copier) regular(in, out *os.File, n *node) (err error) {
 	if err := c.note(out, n, to); err != nil {
 		return err
 	}
-	if err := uncached(to); err != nil {
+	if err := noCache(to); err != nil {
 		return err
 	}
 	hook("opened", n.path)
@@ -754,12 +767,7 @@ func (v *verifier) item(want, got *node, dir *os.File) error {
 	var f *os.File
 	if want.kind() != moves.Link || linkAttributes {
 		var err error
-		if want.kind() == moves.Link {
-			f, err = openLink(dir, got.name)
-		} else {
-			f, err = openAt(fd(dir), got.name, unix.O_RDONLY, 0)
-		}
-		if err != nil {
+		if f, err = openItem(dir, got.name, want.kind()); err != nil {
 			return err
 		}
 		defer shut(f)
@@ -781,7 +789,7 @@ func (v *verifier) item(want, got *node, dir *os.File) error {
 			return nil
 		}
 		v.read[idOf(&got.st)] = got.st.Nlink > 1
-		if err := uncached(f); err != nil {
+		if err := noCache(f); err != nil {
 			return err
 		}
 		sum, err := v.hash("reread", f, io.Discard, got)
@@ -814,10 +822,8 @@ func (v *verifier) metadata(want, got *node, f *os.File) error {
 		if err != nil {
 			return fmt.Errorf("%q: %w", want.path, err)
 		}
-		for _, attr := range slices.Sorted(maps.Keys(want.attrs)) {
-			if sum, ok := attrs[attr]; ok && sum == want.attrs[attr] {
-				continue
-			} else if mustKeep(attr) {
+		for _, attr := range lostAttributes(want.attrs, attrs) {
+			if mustKeep(attr) {
 				return fmt.Errorf("%q has another extended attribute %q", want.path, attr)
 			}
 			lost = append(lost, attr)
@@ -845,6 +851,16 @@ func (v *verifier) metadata(want, got *node, f *os.File) error {
 	}
 	want.lost = lost
 	return nil
+}
+
+// lostAttributes returns the names of those that got doesn't have, or not with the same value.
+func lostAttributes(want, got map[string][sha256.Size]byte) (lost []string) {
+	for _, attr := range slices.Sorted(maps.Keys(want)) {
+		if sum, ok := got[attr]; !ok || sum != want[attr] {
+			lost = append(lost, attr)
+		}
+	}
+	return lost
 }
 
 func apart(a, b unix.Timespec) bool {

@@ -1,5 +1,5 @@
 // Package transfer copies one entry of a plan to its destination and checks the copy. It opens the
-// original only for reading, and never deletes, renames or changes it.
+// original only for reading. Only Remove deletes anything of it, after it has read the copy again.
 package transfer
 
 import (
@@ -38,6 +38,8 @@ type Job struct {
 	// Discarding, unless nil, is called by Discard once nothing is in its way, before it removes anything.
 	// If it fails, everything stays.
 	Discarding func() error
+	// Removing is the same for Remove, once all originals and copies are proven, but it must not be nil.
+	Removing func() error
 }
 
 // Staging is the folder of this move at the destination, which exists until Discard.
@@ -68,6 +70,8 @@ var (
 	fsetxattr   = unix.Fsetxattr
 	linkat      = unix.Linkat
 	chown       = setOwner
+	fchmod      = unix.Fchmod
+	noCache     = uncached
 	writeLine   = (*os.File).WriteString
 	rename      = renameNew
 	flushOne    = func(f *os.File, drive bool) error {
