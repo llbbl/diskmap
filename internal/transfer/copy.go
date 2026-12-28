@@ -322,7 +322,7 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 		return nil, err
 	}
 	tree := listed.top
-	hook("listed", "")
+	j.hook("listed", "")
 
 	entry, top, journal, err := j.stage(root, tree)
 	if err != nil {
@@ -332,7 +332,7 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	defer shut(top)
 	defer shut(journal)
 	c := &copier{ctx: ctx, dev: j.Dev, top: top, journal: journal, copied: map[fileID]*node{}, buf: make([]byte, 1<<20),
-		progress: j.Progress}
+		progress: j.Progress, hook: j.hook}
 	if err := c.folder(source, top, tree); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			err = fmt.Errorf("the destination already has this name, maybe in another spelling: %w", err)
@@ -348,7 +348,7 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	if err := flush(journal, top, entry); err != nil {
 		return nil, err
 	}
-	hook("flushed", "")
+	j.hook("flushed", "")
 
 	made, err := list(ctx, top, false, fileID{})
 	if err != nil {
@@ -364,7 +364,7 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("check the copy: %w", err)
 	}
-	hook("checked", "")
+	j.hook("checked", "")
 
 	again, now, err := j.list(ctx)
 	if err != nil {
@@ -387,7 +387,7 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("check the copy again: %w", err)
 	}
-	hook("compared", "")
+	j.hook("compared", "")
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -427,6 +427,7 @@ type copier struct {
 	failed  string // the first item with an error
 
 	progress func(back bool, n int)
+	hook     func(step, path string)
 }
 
 func (c *copier) folder(in, out *os.File, n *node) error {
@@ -435,7 +436,7 @@ func (c *copier) folder(in, out *os.File, n *node) error {
 			c.failed = cmp.Or(c.failed, child.path)
 			return err
 		}
-		hook("copied", child.path)
+		c.hook("copied", child.path)
 	}
 	return nil
 }
@@ -572,7 +573,7 @@ func (c *copier) regular(in, out *os.File, n *node) (err error) {
 	if err := noCache(to); err != nil {
 		return err
 	}
-	hook("opened", n.path)
+	c.hook("opened", n.path)
 	if n.sum, err = c.hash("read", from, into(to), n); err != nil {
 		return err
 	}
@@ -595,7 +596,7 @@ func (c *copier) hash(step string, f *os.File, w io.Writer, n *node) (sum [sha25
 		if err := c.ctx.Err(); err != nil {
 			return 0, err
 		}
-		hook(step, n.path)
+		c.hook(step, n.path)
 		n, err := limited.Read(b)
 		if c.progress != nil {
 			c.progress(step == "reread", n)

@@ -58,7 +58,7 @@ type remover struct {
 // something is renamed over an original between the last look at it and its removal, that goes instead. A
 // program that has an original open for writing loses what it writes from then on.
 func Remove(ctx context.Context, j Job, files []moves.File, resumed bool) (_ Removed, err error) {
-	r := &remover{copier: &copier{ctx: ctx, buf: make([]byte, 1<<20), progress: j.Progress}, job: j,
+	r := &remover{copier: &copier{ctx: ctx, buf: make([]byte, 1<<20), progress: j.Progress, hook: j.hook}, job: j,
 		names: map[uint64]int{}, sums: map[stamp][sha256.Size]byte{}}
 	started := false
 	defer func() {
@@ -407,7 +407,7 @@ func (r *remover) remove() error {
 			return err
 		}
 		if err := r.file(o); err == nil {
-			hook("removed", o.Path)
+			r.hook("removed", o.Path)
 		} else if loose(o.File) && r.ctx.Err() == nil && !errors.Is(err, errWritable) {
 			r.Stayed = append(r.Stayed, o.Path)
 		} else {
@@ -434,7 +434,7 @@ func (r *remover) file(o original) error {
 		return r.inOriginal(o.File, err)
 	}
 	defer shut(f)
-	hook("compared", o.Path)
+	r.hook("compared", o.Path)
 	// Reading the original can take long, so the copy comes after it.
 	if err := r.kept(o, f); err != nil {
 		return r.inCopy(o.File, err)

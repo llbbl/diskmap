@@ -73,7 +73,7 @@ func Remove(ctx context.Context, req Request, code string) (res Removal, err err
 	if _, err := approved(req.File.Hash, list.Moves, code); err != nil {
 		return res, err
 	}
-	hook("approved")
+	r.hook("approved")
 	if r.record, err = moves.Open(r.cfg.DataDir, r.cfg.Path); err != nil {
 		return res, err
 	}
@@ -139,7 +139,7 @@ func (r *run) remove(ctx context.Context, m moves.Move) (got transfer.Removed, s
 	if v.uuid != m.VolumeUUID {
 		return got, false, stay(fmt.Errorf("their copy is on the volume with the UUID %q, but the one at %q has %q", m.VolumeUUID, m.Root, v.uuid))
 	}
-	job := jobOf(m, v.dev, v.ino)
+	job := r.jobOf(m, v.dev, v.ino)
 	// A copy that Publish didn't finish can look complete without being flushed to its drive.
 	if exists(job.Staging()) {
 		return got, false, stay(fmt.Errorf("their copy was interrupted, and %q is left of it. Approve the plan again to finish the copy first", job.Staging()))
@@ -165,13 +165,13 @@ func (r *run) remove(ctx context.Context, m moves.Move) (got transfer.Removed, s
 		if err != nil {
 			return err
 		}
-		hook("removing")
+		r.hook("removing")
 		return nil
 	}
 	if got, err = transfer.Remove(ctx, job, files, resumed); err != nil {
 		return got, stop, err
 	}
-	hook("cleared")
+	r.hook("cleared")
 	// An empty mount folder looks the same, and the record can't tell which volume the originals were on.
 	if resumed && got.Files == 0 && (m.Kind == plan.Files || got.Away) {
 		return got, false, fmt.Errorf("an earlier run began to remove the originals in %q, and none of them is there now. "+

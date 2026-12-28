@@ -58,12 +58,17 @@ func Path() (string, error) {
 	return filepath.Join(home, ".config", "diskmap", "config.toml"), nil
 }
 
-// Load reads the config file and expands every path in it.
+// Load reads the config file that Path finds.
 func Load() (*Config, error) {
 	path, err := Path()
 	if err != nil {
 		return nil, fmt.Errorf("find config: %w", err)
 	}
+	return LoadFile(path)
+}
+
+// LoadFile reads the config file at path and expands every path in it.
+func LoadFile(path string) (*Config, error) {
 	cfg := &Config{Path: path}
 	cfg.Scan.OneFilesystem = true
 	cfg.Rules = defaultRules()

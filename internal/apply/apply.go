@@ -19,13 +19,15 @@ import (
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// Request says what to apply. The config isn't in it, because a run reads it again before each entry.
+// Request says what to apply. It has only the path of the config, because a run reads that again before each entry.
 type Request struct {
 	File     *plan.File
+	config   string                                  // the config file, empty for the one that config.Load finds
 	Home     string                                  // the user's home folder
 	LastUsed report.LastUsed                         // nil if the system has no such dates
 	Volume   func(root string) (mount.Volume, error) // nil for mount.Lookup
 	Progress func(Progress)                          // nil for none. The copy waits for it
+	step     func(string)                            // gets each step in tests, also those of transfer with their path
 }
 
 // Phase says what is being done with an entry.
@@ -63,7 +65,18 @@ type Result struct {
 	Notes  []string     // which staged copies stay
 }
 
-var hook = func(step string) {} // replaced in tests
+func (r Request) hook(step string) {
+	if r.step != nil {
+		r.step(step)
+	}
+}
+
+func (r Request) load() (*config.Config, error) {
+	if r.config == "" {
+		return config.Load()
+	}
+	return config.LoadFile(r.config)
+}
 
 // run is what Check and Run have in common.
 type run struct {
@@ -82,7 +95,7 @@ type volume struct {
 }
 
 func start(req Request) (*run, error) {
-	cfg, err := config.Load()
+	cfg, err := req.load()
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +131,7 @@ func (r *run) mounted(root string) (*volume, error) {
 
 // reload reads the config again, because it can change during a run.
 func (r *run) reload() (*config.Config, error) {
-	cfg, err := config.Load()
+	cfg, err := r.load()
 	if err == nil && cfg.DataDir != r.cfg.DataDir {
 		err = errors.New("data_dir in the config changed during the run, but the record of moves is still in the old one")
 	}
@@ -357,7 +370,7 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	hook("rechecked")
+	r.hook("rechecked")
 	e = now.Entries[0]
 	d := now.Destinations[0]
 	if err := stagingKept(cfg, d.Root); err != nil {
@@ -369,8 +382,8 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	if m.ID, err = r.record.Begin(m); err != nil {
 		return false, err
 	}
-	hook("begun")
-	job := jobOf(m, dev, ino)
+	r.hook("begun")
+	job := r.jobOf(m, dev, ino)
 	var copying, reading int64
 	job.Progress = func(back bool, n int) {
 		if back {
@@ -382,7 +395,7 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 		}
 	}
 	files, err := transfer.Copy(ctx, job)
-	hook("copied")
+	r.hook("copied")
 	if err == nil && contents(files) != e.Contents {
 		err = fmt.Errorf("%q changed after the check, so the copy isn't what was approved", e.Source)
 	}
@@ -396,18 +409,18 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 		return false, fmt.Errorf("%w. The copy stays in %q until the next run", err, job.Staging())
 	}
 	m.State = moves.Verified
-	hook("verified")
+	r.hook("verified")
 
 	// The rest is quick, so ctx doesn't stop it.
 	if err := transfer.Publish(job); err != nil {
-		hook("not published")
+		r.hook("not published")
 		return false, r.unpublished(m, job, files, err)
 	}
-	hook("published")
+	r.hook("published")
 	if err := transfer.Discard(job); err != nil {
 		return true, fmt.Errorf("the copy is complete, but %q was not removed: %w", job.Staging(), err)
 	}
-	hook("discarded")
+	r.hook("discarded")
 	return true, nil
 }
 
@@ -432,6 +445,10 @@ func contents(files []moves.File) string {
 	return c.Sum()
 }
 
-func jobOf(m moves.Move, dev, ino uint64) transfer.Job {
-	return transfer.Job{ID: m.ID, Source: m.Source, Kind: m.Kind, Root: m.Root, Dev: dev, Ino: ino, Target: m.Destination}
+func (r Request) jobOf(m moves.Move, dev, ino uint64) transfer.Job {
+	job := transfer.Job{ID: m.ID, Source: m.Source, Kind: m.Kind, Root: m.Root, Dev: dev, Ino: ino, Target: m.Destination}
+	if r.step != nil {
+		job.Hook = func(step, path string) { r.step(step + " " + path) }
+	}
+	return job
 }

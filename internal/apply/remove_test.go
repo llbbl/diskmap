@@ -26,16 +26,11 @@ import (
 func copied(t *testing.T, kinds ...plan.Kind) *world {
 	t.Helper()
 	base := must1(filepath.EvalSymlinks(t.TempDir()))
-	w := &world{t: t, base: base, home: base + "/home", drive: base + "/drive", data: base + "/data", path: base + "/plan.json", kinds: kinds,
+	w := &world{t: t, base: base, home: base + "/home", drive: base + "/archive", data: base + "/data", path: base + "/plan.json", kinds: kinds,
 		volume: mount.Volume{Mounted: true, UUID: "U-1"}}
 	must(t, os.Mkdir(w.drive, 0o755), os.Mkdir(base+"/conf", 0o755))
 	w.file(w.data+"/index", 1, 1) // the record refuses an empty data_dir
-	t.Setenv("HOME", w.home)
-	t.Setenv("DISKMAP_CONFIG", base+"/conf/config.toml")
 	w.config("")
-	replace(t, &transferFlush, func(*os.File, bool) error { return nil })
-	replace(t, &transferHook, func(step, path string) { w.step(step + " " + path) })
-	replace(t, &hook, w.step)
 
 	saved := plan.Plan{Format: 2}
 	for i, kind := range kinds {
@@ -51,7 +46,8 @@ func copied(t *testing.T, kinds ...plan.Kind) *world {
 		saved.Entries = append(saved.Entries, plan.Entry{ID: fmt.Sprint("e", i), Source: source, DestinationName: "nas", Destination: target, Kind: kind})
 	}
 	must(t, os.WriteFile(w.path, must1(json.Marshal(saved)), 0o600))
-	file := w.request().File
+	req := w.request()
+	file := req.File
 	record := must1(moves.Open(w.data, w.base+"/conf/config.toml"))
 	var st unix.Stat_t
 	must(t, unix.Lstat(w.drive, &st))
@@ -62,7 +58,7 @@ func copied(t *testing.T, kinds ...plan.Kind) *world {
 			m.Files++
 		}
 		m.ID = must1(record.Begin(m))
-		job := jobOf(m, uint64(st.Dev), st.Ino)
+		job := req.jobOf(m, uint64(st.Dev), st.Ino)
 		files, err := transfer.Copy(t.Context(), job)
 		must(t, err, record.Verify(m.ID, files), transfer.Publish(job), transfer.Discard(job))
 	}
@@ -140,6 +136,7 @@ func (w *world) remains(want ...string) {
 const allOfFolder = "a link sub/b"
 
 func TestRemove_BothKinds(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Folder, plan.Files)
 	source, _ := w.entry(0)
 	w.file(source+"/sub/new", 3, 0)
@@ -187,6 +184,7 @@ func TestRemove_BothKinds(t *testing.T) {
 }
 
 func TestRemove_WrongCodeWritesNothing(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Folder)
 	must(t, os.Remove(w.data+"/moves.lock")) // opening the record would make it
 	code := w.code()
@@ -216,6 +214,7 @@ func (w *world) another(root string) {
 
 // The code covers what the rest of the check leaves out, so the check has to name it.
 func TestRemove_CheckNamesAllThatTheCodeCovers(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Folder)
 	w.another(w.base + "/other drive")
 	_, target := w.entry(0)
@@ -235,6 +234,7 @@ func TestRemove_CheckNamesAllThatTheCodeCovers(t *testing.T) {
 
 // Another run can copy an entry between the first look at the record and the lock.
 func TestRemove_CodeCheckedAgainWithTheLock(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Folder)
 	w.on("approved", func() {
 		w.another(w.drive)
@@ -261,6 +261,7 @@ func TestRemove_CodeCheckedAgainWithTheLock(t *testing.T) {
 
 // Each of these blocks one entry before anything of it is removed. The one without a change still goes.
 func TestRemove_Blocked(t *testing.T) {
+	t.Parallel()
 	var w *world
 	var paths []string
 	protect := func(path string) {
@@ -339,6 +340,7 @@ func (w *world) protect(path string) {
 
 // What is protected beside the files of an entry doesn't concern it.
 func TestRemove_ProtectedBeside(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Files)
 	source, _ := w.entry(0)
 	w.protect(source + "/sub")
@@ -350,6 +352,7 @@ func TestRemove_ProtectedBeside(t *testing.T) {
 
 // These concern every entry, so nothing goes.
 func TestRemove_NothingGoes(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		change func(w *world)
 		want   string
@@ -371,6 +374,7 @@ func TestRemove_NothingGoes(t *testing.T) {
 		}, "/moves.db", true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			w := copied(t, plan.Folder, plan.Folder)
 			tc.change(w)
 			res, err := w.remove(t.Context())
@@ -392,8 +396,10 @@ func TestRemove_NothingGoes(t *testing.T) {
 
 // After a run that was killed during the removal, neither a check nor another copy touches the entry.
 func TestRemove_Resumed(t *testing.T) {
+	t.Parallel()
 	for step, left := range map[string]string{"removing": allOfFolder, "removed a": "link sub/b", "removed link": "sub/b"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			w := copied(t, plan.Folder)
 			code := w.code()
 			w.dies(step)
@@ -441,6 +447,7 @@ func TestRemove_Resumed(t *testing.T) {
 }
 
 func TestRemove_ResumedWithNothingThere(t *testing.T) {
+	t.Parallel()
 	for name, prepare := range map[string]func(w *world){
 		"all removed": func(w *world) { w.dies("cleared") },
 		"not mounted": func(w *world) {
@@ -451,6 +458,7 @@ func TestRemove_ResumedWithNothingThere(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			w := copied(t, plan.Files, plan.Folder)
 			source, _ := w.entry(0)
 			prepare(w)
@@ -466,7 +474,9 @@ func TestRemove_ResumedWithNothingThere(t *testing.T) {
 
 // The recorded source folder shows that the drive is there, even without any original in it.
 func TestRemove_ResumedWithOnlyTheFolder(t *testing.T) {
+	t.Parallel()
 	t.Run("killed", func(t *testing.T) {
+		t.Parallel()
 		w := copied(t, plan.Folder)
 		source, _ := w.entry(0)
 		w.dies("removed sub/b")
@@ -484,6 +494,7 @@ func TestRemove_ResumedWithOnlyTheFolder(t *testing.T) {
 		w.has(map[string]int{"done": 1})
 	})
 	t.Run("cancelled", func(t *testing.T) {
+		t.Parallel()
 		w := copied(t, plan.Folder)
 		ctx, cancel := context.WithCancel(t.Context())
 		w.on("removed sub/b", cancel)
@@ -497,6 +508,7 @@ func TestRemove_ResumedWithOnlyTheFolder(t *testing.T) {
 		w.has(map[string]int{"done": 1})
 	})
 	t.Run("done not recorded", func(t *testing.T) {
+		t.Parallel()
 		w := copied(t, plan.Folder)
 		source, _ := w.entry(0)
 		w.file(source+"/new", 1, 0) // keeps the folder
@@ -515,6 +527,7 @@ func TestRemove_ResumedWithOnlyTheFolder(t *testing.T) {
 }
 
 func TestRemove_ResumedWithoutItsRecord(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Folder)
 	w.dies("removed a")
 	for _, path := range []string{w.data + "/moves.db", w.base + "/conf/moves.db", w.data + "/moves.lock", w.base + "/conf/moves.lock"} {
@@ -531,6 +544,7 @@ func TestRemove_ResumedWithoutItsRecord(t *testing.T) {
 }
 
 func TestRemove_StopsOnceBegun(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Folder, plan.Folder)
 	source, _ := w.entry(0)
 	w.on("removed a", func() { rewrite(t, source+"/sub/b") })
@@ -550,6 +564,7 @@ func TestRemove_StopsOnceBegun(t *testing.T) {
 }
 
 func TestRemove_DoneNotRecorded(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Folder, plan.Folder)
 	record := w.base + "/conf/moves.db"
 	w.on("cleared", func() { must(t, os.Rename(record, record+"2")) })
@@ -567,6 +582,7 @@ func TestRemove_DoneNotRecorded(t *testing.T) {
 }
 
 func TestRemove_DataDirChangesBetweenEntries(t *testing.T) {
+	t.Parallel()
 	w := copied(t, plan.Files, plan.Files, plan.Files)
 	data := w.data
 	w.on("cleared", func() {
@@ -582,8 +598,10 @@ func TestRemove_DataDirChangesBetweenEntries(t *testing.T) {
 }
 
 func TestRemove_Cancelled(t *testing.T) {
+	t.Parallel()
 	for step, states := range map[string]map[string]int{"reread a": {"verified": 2}, "cleared": {"done": 1, "verified": 1}} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			w := copied(t, plan.Folder, plan.Folder)
 			ctx, cancel := context.WithCancel(t.Context())
 			w.on(step, cancel)
@@ -598,6 +616,7 @@ func TestRemove_Cancelled(t *testing.T) {
 
 // An entry whose originals are going or gone doesn't keep the rest of its plan from being copied.
 func TestRemove_OtherEntryIsCopiedLater(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	folder := slices.IndexFunc(w.request().File.Entries(), func(e plan.Entry) bool { return e.Kind == plan.Folder })
 	w.skip = w.request().File.Entries()[folder].ID

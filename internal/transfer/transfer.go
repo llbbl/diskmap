@@ -40,6 +40,14 @@ type Job struct {
 	Discarding func() error
 	// Removing is the same for Remove, once all originals and copies are proven, but it must not be nil.
 	Removing func() error
+	// Hook, unless nil, gets each step with the path it is about. It is for tests, which change something then.
+	Hook func(step, path string)
+}
+
+func (j Job) hook(step, path string) {
+	if j.Hook != nil {
+		j.Hook(step, path)
+	}
 }
 
 // Staging is the folder of this move at the destination, which exists until Discard.
@@ -60,9 +68,8 @@ const (
 	data        = "data"
 )
 
-// Tests replace these to change something at a given step, or to imitate other filesystems.
+// Tests replace these to imitate other filesystems.
 var (
-	hook        = func(step, path string) {}
 	into        = func(f *os.File) io.Writer { return f }
 	placeholder = walk.Placeholder
 	lookup      = mount.Lookup
@@ -611,7 +618,7 @@ func (s *staged) walk(dir *os.File, rel string, do purpose) error {
 		if err := unix.Unlinkat(fd(dir), name, flags); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove %q: %w", path, err)
 		}
-		hook("removed", path)
+		s.job.hook("removed", path)
 	}
 	return nil
 }
@@ -790,7 +797,7 @@ func Discard(j Job) (err error) {
 		if err := unix.Unlinkat(fd(s.dir), marker, 0); err != nil {
 			return err
 		}
-		hook("removed", marker)
+		j.hook("removed", marker)
 	}
 	if err := s.inPlace(); err != nil {
 		return err
@@ -971,7 +978,7 @@ func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) e
 		if err := free(to, name); err != nil {
 			return err
 		}
-		hook("publish", name)
+		j.hook("publish", name)
 		s.found = map[string]bool{}
 		if err := errors.Join(s.walk(s.dir, "", check), s.complete()); err != nil {
 			return err
@@ -985,7 +992,7 @@ func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) e
 		if err := move(s.dir, data, to, name); err != nil {
 			return err
 		}
-		hook("published", name)
+		j.hook("published", name)
 	}
 	at, err := openFolder(to, name, s.dev)
 	if err != nil {
@@ -1053,7 +1060,7 @@ func (j Job) publishFiles(s *staged, to *os.File, way []string, waiting bool) er
 		return err
 	}
 	for _, name := range files {
-		hook("publish", name)
+		j.hook("publish", name)
 		if err := j.reaches(way, to); err != nil {
 			return err
 		}
@@ -1063,7 +1070,7 @@ func (j Job) publishFiles(s *staged, to *os.File, way []string, waiting bool) er
 		if err := move(from, name, to, name); err != nil {
 			return err
 		}
-		hook("published", name)
+		j.hook("published", name)
 	}
 	if err := flush(from, to); err != nil {
 		return err

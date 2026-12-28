@@ -10,21 +10,37 @@ Run `just` to see all commands, `just test` while you work, and `just check` bef
 | `just build` | `go build -o bin/diskmap ./cmd/diskmap` |
 | `just test` | `go test -count=1 -timeout 5m ./...` |
 | `just test-race` | `go test -race -count=1 -timeout 5m ./...` |
+| `just test-short` | `go test -short -count=1 -timeout 5m ./...` |
+| `just test-apply run` | `go test -count=1 -timeout 5m -run '^TestRun_' ./internal/apply` |
 | `just vet` | `go vet ./...` |
 | `just lint` | `golangci-lint run ./...` |
 | `just fmt` | `gofmt -w` on the files that git knows |
 | `just format-check` | `gofmt -l` on the same files |
 | `just tidy-check` | `go mod tidy -diff` |
 
-- `just test`, `just test-race` and `just vet` pass on what you add: `just test -run TestReports ./internal/tui`.
+- `just vet` and all `just test` commands pass on what you add: `just test -run TestReports ./internal/tui`.
 - `just check` stops at the first step that fails and changes no source files. It doesn't include `tidy-check`.
 - The race detector needs cgo and a C compiler. On macOS, `xcode-select --install` has one.
 - The tests use made-up files in temporary folders. They never read your config.
 
+## Tests of internal/apply
+
+They are the slowest, so run the area that you change while you work. Add `-race` to look for data races too, or `-short` for a
+sample of the longest tables. CI always runs all of them.
+
+| Change | Run |
+|---|---|
+| What is checked before an entry is copied, in `apply.go` | `just test-apply check` |
+| Copying, recording and publishing, in `apply.go` | `just test-apply run` |
+| Earlier copies and what an interrupted run left, in `earlier.go` | `just test-apply earlier` |
+| Removing originals, in `remove.go` | `just test-apply remove`, and the [recovery tests](#recovery-tests) |
+| `internal/transfer`, `internal/moves` or `internal/plan` | the tests of that package, then `just test-short ./internal/apply` |
+| Anything, before a pull request | `just check` |
+
 ## Linux
 
-Not all packages build on Linux yet. There, `just test`, `just test-race`, `just vet` and `just check` use the packages that CI
-checks on Linux, and print them. `just build` and `just lint` fail.
+Not all packages build on Linux yet. There, `just test`, `just test-race`, `just test-short`, `just vet` and `just check`
+use the packages that CI checks on Linux, and print them. `just build` and `just lint` fail.
 
 ## Recovery tests
 

@@ -26,7 +26,7 @@ func (r *run) job(m moves.Move) (transfer.Job, bool) {
 	if v == nil || v.uuid != m.VolumeUUID {
 		return transfer.Job{}, false
 	}
-	return jobOf(m, v.dev, v.ino), true
+	return r.jobOf(m, v.dev, v.ino), true
 }
 
 // removing reports whether originals of m can be gone, so that it must not be copied again.
@@ -153,7 +153,7 @@ func (r *run) giveUp(m moves.Move, job transfer.Job) error {
 			if err := r.record.Change(m.ID, moves.Failed); err != nil {
 				return err
 			}
-			hook("given up")
+			r.hook("given up")
 			return nil
 		}
 	}
@@ -550,7 +550,7 @@ func (r *run) reads(ctx context.Context, m moves.Move, job transfer.Job) error {
 	if err != nil {
 		return fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
 	}
-	hook("reading")
+	r.hook("reading")
 	kept := fmt.Sprintf("the checked copy of %q from an earlier run stays in %q, because", m.Source, job.Checked())
 	const unreadable = "%s %q can't be read now: %w. Nothing was changed there. The next run tries again"
 	root, err := os.OpenRoot(m.Source)
