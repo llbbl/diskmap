@@ -772,6 +772,12 @@ func TestReports_Protected(t *testing.T) {
 	a.hides("protected")
 	a.seekRow("go/pkg/mod")
 	a.shows("Command: go clean -modcache")
+	protect(`"~/.go/pkg/mod/keep"`) // which the scan didn't see
+	a.press("r")
+	a.seekRow("go/pkg/mod")
+	a.shows("Tool caches: 1 folder, 4.0 GiB\n", "No cleanup command, because it could also clean ~/.go/pkg/mod/keep, which the config protects.")
+	a.hides("Command: ")
+	a.hides("protected  ")
 }
 
 func TestReports_ProtectedCantBeChecked(t *testing.T) {

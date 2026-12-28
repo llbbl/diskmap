@@ -321,7 +321,9 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
 - Reports and the viewer mark what is protected, also a folder that only holds something protected. It counts in the
   totals, but not in what they call eligible for cleanup. Build output is marked for its own folders, not
   for others in the project.
-- They show no cleanup command for a protected cache, nor for another one that the same command cleans.
+- They show no cleanup command for a protected cache, nor for another one that the same command cleans. That goes by
+  the usual cache folders of each tool, whether the scan covered them or not. A cache in a folder of your own, like a
+  custom `GOMODCACHE`, only counts if it is in the scan.
 
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.

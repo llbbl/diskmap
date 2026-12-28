@@ -327,3 +327,19 @@ func TestReport_ProtectedCantBeChecked(t *testing.T) {
 		t.Errorf("printed\n%s", folders)
 	}
 }
+
+func TestReport_CommandOfAProtectedCacheNotScanned(t *testing.T) {
+	caches := []string{gduFolder(".go", gduFolder("pkg", gduFolder("mod", gduFile("x", 4, 1)))), gduFolder(".pnpm-store", gduFile("x", 2, 1)),
+		gduFolder(".npm", gduFile("x", 1, 1))}
+	reportable(t, "/homes/me", "[protect]\npaths = [\"~/go/pkg/mod/keep\", \"~/Library/pnpm\"]\n", caches...)
+	out := reported(t)
+	for _, want := range []string{"\nTool caches: 3 folders, 7.0 GiB\n", "could also clean ~/go/pkg/mod/keep, which the config protects.",
+		"could also clean ~/Library/pnpm, which the config protects.", "Command: npm cache clean --force\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is missing", want)
+		}
+	}
+	if strings.Count(out, "Command: ") != 1 || strings.Contains(out, "protected  ") || t.Failed() {
+		t.Error("\n" + out)
+	}
+}

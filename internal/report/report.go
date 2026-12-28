@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"path/filepath"
 	"slices"
@@ -200,6 +201,13 @@ func (r *Report) load(ctx context.Context, search *FileSearch) error {
 // protect marks the other rows that have to stay, and takes back what caches say about cleaning up.
 func (r *Report) protect(ctx context.Context) error {
 	commands := map[string]string{} // the protected path that each of them could clean
+	// A protected cache counts whether the scan covered it or not, so this goes by the known places.
+	known := classify.CachePaths()
+	for _, path := range slices.Sorted(maps.Keys(known)) {
+		if kept := r.protected(filepath.Join(r.home, path), false); kept != "" && tools[known[path]] != "" {
+			commands[tools[known[path]]] = kept
+		}
+	}
 	for _, rows := range r.rows {
 		for _, row := range rows {
 			if row.Category == index.BuildOutput {

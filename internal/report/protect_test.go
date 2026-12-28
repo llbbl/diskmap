@@ -230,3 +230,20 @@ func TestProtected_LastUsedLongAgo(t *testing.T) {
 		})
 	}
 }
+
+// A protected cache that the scan didn't cover still takes the command from the tool's other folders.
+func TestProtected_CommandOfACacheNotScanned(t *testing.T) {
+	r := openProtected(t, map[string]string{home + "/go/pkg/mod": home + "/go/pkg/mod/keep", home + "/Library/pnpm/store": home + "/Library"}, nil,
+		file(home+"/.go/pkg/mod/x", 4, 1), file(home+"/.pnpm-store/x", 3, 1), file(home+"/.npm/x", 2, 1))
+	rows := page(t, r, Caches)
+	want := []string{"~/go/pkg/mod/keep", "~/Library", ""}
+	for i, row := range rows {
+		kept := want[i] != ""
+		if kept != strings.Contains(row.Explanation, "could also clean "+want[i]+", which the config protects.") || kept == (row.Command != "") || row.Protected != "" {
+			t.Errorf("%s: %q, command %q, protected %q", row.Path, row.Explanation, row.Command, row.Protected)
+		}
+	}
+	if got, want := r.Total(Caches, 0), (Total{3, 9, 0}); got != want {
+		t.Errorf("total = %v, want %v", got, want)
+	}
+}
