@@ -995,9 +995,9 @@ func TestDiscard_Interrupted(t *testing.T) {
 		_, err := Copy(t.Context(), j)
 		must(t, err)
 		steps := 0
-		hook = func(step, _ string) {
+		hook = func(_, path string) {
 			if steps++; steps == i {
-				if !exists(j.entry() + "/marker") {
+				if path != marker && !exists(j.entry()+"/marker") {
 					t.Errorf("the marker was gone after %d items", i)
 				}
 				panic("interrupted")
@@ -1052,6 +1052,95 @@ func TestDiscard_ReplacedMeanwhile(t *testing.T) {
 				t.Error("Discard removed the replacement")
 			}
 		})
+	}
+}
+
+// Folders that are open stay open when one above them moves, also to somewhere outside the destination.
+func TestDiscard_MovedMeanwhile(t *testing.T) {
+	for name, path := range map[string]string{"root": "", "staging folder": stagingName, "folder of the move": stagingName + "/MOVE1",
+		"copy": stagingName + "/MOVE1/partial", "folder": stagingName + "/MOVE1/partial/dir"} {
+		for _, link := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/link %v", name, link), func(t *testing.T) {
+				j := newJob(t, plan.Folder)
+				must(t, os.Mkdir(j.Source+"/dir", 0o755), write(j.Source+"/dir/a", "a"), write(j.Source+"/dir/b", "b"), write(j.Source+"/z", "z"))
+				_, err := Copy(t.Context(), j)
+				must(t, err)
+				from, away := filepath.Join(j.Root, path), filepath.Dir(j.Root)+"/away"
+				var before map[string]string
+				onStep(t, "removed", "partial/dir/a", func() {
+					must(t, os.Rename(from, away))
+					if link {
+						must(t, os.Symlink(away, from))
+					}
+					before = snapshot(t, away, true)
+				})
+				if err := Discard(j); err == nil {
+					t.Error("Discard returned nil")
+				}
+				equal(t, "what was moved away", before, snapshot(t, away, true))
+				if link {
+					must(t, os.Remove(from))
+				}
+				must(t, os.Rename(away, from))
+				j.discarded(t)
+			})
+		}
+	}
+}
+
+// The folder moves when only the marker or nothing is left in it.
+func TestDiscard_MovedAtTheEnd(t *testing.T) {
+	for after, left := range map[string]string{"partial": "/MOVE1/marker", "marker": "/MOVE1"} {
+		t.Run(after, func(t *testing.T) {
+			j := newJob(t, plan.Folder)
+			must(t, write(j.Source+"/a", "a"))
+			_, err := Copy(t.Context(), j)
+			must(t, err)
+			away := filepath.Dir(j.Root) + "/away"
+			onStep(t, "removed", after, func() { must(t, os.Rename(j.Root+"/"+stagingName, away)) })
+			if err := Discard(j); err == nil || !exists(away+left) {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestPublish_StagingMoved(t *testing.T) {
+	both(t, func(t *testing.T, j Job) {
+		away := filepath.Dir(j.Root) + "/away"
+		onStep(t, "publish", map[plan.Kind]string{plan.Folder: "source", plan.Files: "z"}[j.Kind], func() {
+			must(t, os.Rename(j.Root+"/"+stagingName, away))
+		})
+		if err := Publish(j); err == nil || !exists(away+"/MOVE1/data/z") {
+			t.Errorf("err = %v", err)
+		}
+		must(t, os.Rename(away, j.Root+"/"+stagingName), Publish(j), Discard(j))
+	})
+}
+
+// The published folder must be exactly the copy. Later it can be in use.
+func TestPublish_ExtraFile(t *testing.T) {
+	for _, step := range []string{"publish", "published"} {
+		for _, dir := range []string{"", "/dir"} {
+			t.Run(step+dir, func(t *testing.T) {
+				j := newJob(t, plan.Folder)
+				j.small(t)
+				_, err := Copy(t.Context(), j)
+				must(t, err)
+				extra := map[string]string{"publish": j.entry() + "/data", "published": j.Target}[step] + dir + "/extra"
+				onStep(t, step, "source", func() { must(t, write(extra, "foreign")) })
+				if err := Publish(j); err == nil || !strings.Contains(err.Error(), "extra") {
+					t.Errorf("err = %v", err)
+				}
+				if text, err := os.ReadFile(extra); err != nil || string(text) != "foreign" || exists(j.Target) != (step == "published") {
+					t.Errorf("the other file has %q (%v), target: %v", text, err, exists(j.Target))
+				}
+				if step == "publish" {
+					must(t, os.Remove(extra))
+				}
+				must(t, Publish(j), Discard(j))
+			})
+		}
 	}
 }
 
@@ -1303,7 +1392,7 @@ func TestPublish_FileVanishes(t *testing.T) {
 			}
 			hook = func(string, string) {}
 			to := j.Target + "/z"
-			if j.Kind == plan.Files && step == "publish" {
+			if step == "publish" {
 				to = path
 			}
 			must(t, os.Rename(j.Root+"/away", to), Publish(j), Discard(j), os.RemoveAll(j.Target))
@@ -1621,7 +1710,7 @@ func TestFlushes_Folder(t *testing.T) {
 		"flush .", "flush archive", "publish source", "rename data source", "published source", "flush archive/old/source", "flush @", "drive archive/old")
 	inOrder(t, "second Publish", log(Publish(j)),
 		"flush .", "flush archive", "flush archive/old/source", "flush @", "drive archive/old")
-	inOrder(t, "Discard", log(Discard(j)), "drive @", "drive .diskmap-staging")
+	inOrder(t, "Discard", log(Discard(j)), "drive @", "removed marker", "drive .diskmap-staging")
 }
 
 func TestFlushes_SingleFiles(t *testing.T) {
@@ -1634,7 +1723,7 @@ func TestFlushes_SingleFiles(t *testing.T) {
 		"opened a", "flush @/partial/a", "copied a", "opened b", "flush @/partial/b", "copied b",
 		"flush @/marker", "flush @/partial", "drive @", "flushed", "checked", "compared", "rename partial data", "flush @/data", "drive @")
 	inOrder(t, "Discard", log(Discard(j)),
-		"rename data partial", "drive @", "removed partial/a", "removed partial/b", "removed partial", "drive @", "drive .diskmap-staging")
+		"rename data partial", "drive @", "removed partial/a", "removed partial/b", "removed partial", "drive @", "removed marker", "drive .diskmap-staging")
 	_, err = Copy(t.Context(), j)
 	_ = log(err)
 	inOrder(t, "Publish", log(Publish(j)),

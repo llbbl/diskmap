@@ -327,12 +327,37 @@ type item struct {
 
 // staged is the staging folder of a move, with everything that belongs in it.
 type staged struct {
+	job         Job
 	parent, dir *os.File
+	way         []step // from the root to the folder that is being changed
 	dev         uint64
 	marked      bool
 	mode        uint32          // of the source
 	known       map[string]item // by path
 	found       map[string]bool // what walk came across
+}
+
+// step is an open folder and where it was found.
+type step struct {
+	in   *os.File
+	name string
+	f    *os.File
+}
+
+// inPlace returns an error unless the folder that is being changed is still in the staging folder at the
+// destination. An open folder stays open when one above it is moved to somewhere else.
+func (s *staged) inPlace() error {
+	root, err := s.job.open()
+	if err != nil {
+		return err
+	}
+	shut(root)
+	for _, at := range s.way {
+		if err := leadsTo(at.in, at.name, at.f); err != nil {
+			return fmt.Errorf("the staging folder was moved: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *staged) close() {
@@ -345,7 +370,7 @@ func (s *staged) close() {
 
 // staged opens what Copy made. The error is fs.ErrNotExist if there is nothing.
 func (j Job) staged(root *os.File) (_ *staged, err error) {
-	s := &staged{dev: j.Dev, found: map[string]bool{}, known: map[string]item{}}
+	s := &staged{job: j, dev: j.Dev, found: map[string]bool{}, known: map[string]item{}}
 	defer func() {
 		if err != nil {
 			s.close()
@@ -357,6 +382,7 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 	if s.dir, err = openFolder(s.parent, j.ID, j.Dev); err != nil {
 		return nil, err
 	}
+	s.way = []step{{root, stagingName, s.parent}, {s.parent, j.ID, s.dir}}
 	text, id, err := readMarker(s.dir, marker)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, j.unmarked(s)
@@ -486,9 +512,12 @@ func (s *staged) owns(dir *os.File, name, path string, st *unix.Stat_t) (bool, e
 	return err == nil && id == it.id, err
 }
 
-// still returns an error unless name in dir is the item that belongs at path. It comes right before a
-// rename or removal, because the item can have been replaced since walk saw it.
+// still returns an error unless name in dir is the item that belongs at path, and dir is where it was. It
+// comes right before a rename or removal, because both can have changed since walk saw it.
 func (s *staged) still(dir *os.File, name, path string) error {
+	if err := s.inPlace(); err != nil {
+		return err
+	}
 	st, err := lstatAt(dir, name)
 	if err != nil {
 		return err
@@ -518,6 +547,11 @@ func (s *staged) walk(dir *os.File, rel string, do purpose) error {
 	}
 	for _, name := range found {
 		path := filepath.Join(rel, name)
+		if do == remove {
+			if err := s.inPlace(); err != nil {
+				return err
+			}
+		}
 		st, err := lstatAt(dir, name)
 		if do == remove && errors.Is(err, fs.ErrNotExist) {
 			continue // macOS removes a ._ file with its owner
@@ -532,7 +566,7 @@ func (s *staged) walk(dir *os.File, rel string, do purpose) error {
 			if do == find {
 				continue
 			}
-			return fmt.Errorf("%q in the staging folder doesn't belong to the move, or nothing shows that it does", path)
+			return fmt.Errorf("%q doesn't belong to the move, or nothing shows that it does", path)
 		}
 		if do != remove {
 			s.found[path] = true
@@ -575,6 +609,10 @@ func (s *staged) below(dir *os.File, name, path string, ino uint64, do purpose) 
 		if err := unix.Fchmod(fd(f), 0o700); err != nil {
 			return fmt.Errorf("make %q writable: %w", path, err)
 		}
+	}
+	if do == remove {
+		s.way = append(s.way, step{dir, name, f})
+		defer func() { s.way = s.way[:len(s.way)-1] }()
 	}
 	return s.walk(f, path, do)
 }
@@ -632,8 +670,9 @@ func Discard(j Job) (err error) {
 		if err := unix.Unlinkat(fd(s.dir), marker, 0); err != nil {
 			return err
 		}
+		hook("removed", marker)
 	}
-	if err := leadsTo(s.parent, j.ID, s.dir); err != nil {
+	if err := s.inPlace(); err != nil {
 		return err
 	}
 	if err := unix.Unlinkat(fd(s.parent), j.ID, unix.AT_REMOVEDIR); err != nil {
@@ -670,7 +709,8 @@ func (j Job) unpublished(root *os.File, s *staged) error {
 
 // Publish moves the checked copy to its target without replacing anything. Copy must have succeeded.
 // If Publish fails or is interrupted, it can be repeated: it goes on where it stopped. It returns nil
-// only if everything is at the target. The marker stays until Discard.
+// only if everything is at the target. The marker stays until Discard. A folder must hold nothing else
+// when it is published, but a repeated call accepts other files there, because it can be in use by then.
 func Publish(j Job) (err error) {
 	defer func() {
 		if err != nil {
@@ -705,11 +745,6 @@ func Publish(j Job) (err error) {
 		}
 		defer shut(to)
 		return j.publishFiles(s, to, way, waiting)
-	}
-	if waiting {
-		if err := s.complete(); err != nil {
-			return err
-		}
 	}
 	last := len(way) - 1
 	to, err := j.follow(root, way[:last], waiting)
@@ -801,6 +836,10 @@ func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) e
 			return err
 		}
 		hook("publish", name)
+		s.found = map[string]bool{}
+		if err := errors.Join(s.walk(s.dir, "", check), s.complete()); err != nil {
+			return err
+		}
 		if err := j.reaches(way, to); err != nil {
 			return err
 		}
@@ -824,7 +863,11 @@ func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) e
 	}
 	// What was there before the rename says nothing about now.
 	s.found = map[string]bool{}
-	if err := errors.Join(s.walk(at, data, find), s.complete()); err != nil {
+	others := find
+	if waiting {
+		others = check
+	}
+	if err := errors.Join(s.walk(at, data, others), s.complete()); err != nil {
 		return err
 	}
 	if err := s.restore(at); err != nil {
@@ -868,6 +911,7 @@ func (j Job) publishFiles(s *staged, to *os.File, way []string, waiting bool) er
 	if err := free(to, files...); err != nil {
 		return err
 	}
+	s.way = append(s.way, step{s.dir, data, from})
 	// The others must have been published before.
 	if err := errors.Join(s.walk(to, data, find), s.complete()); err != nil {
 		return err
@@ -892,6 +936,7 @@ func (j Job) publishFiles(s *staged, to *os.File, way []string, waiting bool) er
 	if err := errors.Join(s.walk(to, data, find), s.complete(), j.reaches(way, to)); err != nil {
 		return err
 	}
+	s.way = s.way[:len(s.way)-1]
 	if err := s.still(s.dir, data, data); err != nil {
 		return err
 	}
