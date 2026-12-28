@@ -294,11 +294,14 @@ var tools = map[string]string{
 	"go-build": "go clean -cache",
 	"go-mod":   "go clean -modcache",
 	"pnpm":     "pnpm store prune",
+	"uv":       "uv cache prune",
+	"bun":      "bun pm cache rm",
+	"nuget":    "dotnet nuget locals global-packages --clear",
 }
 
 func (r *Report) addTag(t index.Tag) *Row {
 	row := &Row{Section: Review, Category: t.Kind, Dir: t.Dir, Path: t.Path, Rules: []string{t.Rule},
-		Allocated: t.Allocated, Incomplete: t.Incomplete}
+		Allocated: t.Allocated, Incomplete: t.Incomplete, FilesOnly: t.Rule == index.OwnFiles}
 	switch {
 	case !r.recorded():
 		row.Unknown = index.NotRecorded
@@ -315,12 +318,18 @@ func (r *Report) addTag(t index.Tag) *Row {
 		row.Section, row.Command = Caches, tools[t.Rule]
 		switch t.Rule {
 		case "go-build":
-			row.InUse, row.Explanation = true, "Its cleanup command removes all but the fuzz cache."
-		case "go-mod":
+			row.InUse, row.Explanation = true, "Its cleanup command clears all but the fuzz cache."
+		case "go-mod", "nuget":
 			row.InUse, row.Explanation = true, "Its cleanup command clears all of it."
 		case "pnpm":
 			row.InUse, row.Explanation = true, "Its cleanup command removes only packages that no project uses."
-		case "cargo":
+		case "uv":
+			row.InUse, row.Explanation = true, "Its cleanup command removes only unused entries and cached environments."
+		case "bun":
+			row.Explanation = "Its cleanup command clears all of it."
+		case "poetry-envs":
+			row.Explanation = "Environments, not downloads. A project may still use them."
+		case "cargo", "gradle":
 			row.InUse, row.Explanation = true, "No cleanup command is known."
 		case "npm":
 			row.Explanation = "Its cleanup command removes only downloaded packages (_cacache), not _npx or _logs."
@@ -483,11 +492,11 @@ func (r *Report) findUnused(ctx context.Context, nodes []node, owners map[int64]
 			return false
 		}
 		n := &nodes[t.Dir]
-		n.user, n.files = n.user || t.Rule != index.UserFiles, n.files || t.Rule == index.UserFiles
+		n.user, n.files = n.user || t.Rule != index.OwnFiles, n.files || t.Rule == index.OwnFiles
 		if n.within {
 			return true
 		}
-		if t.Rule != index.UserFiles {
+		if t.Rule != index.OwnFiles {
 			n.search = true
 			return true
 		}
@@ -541,7 +550,7 @@ func (r *Report) judge(newest int64, unclear bool) (old, undecided bool) {
 func (r *Report) addUnused(dir, allocated int64, newest time.Time, filesOnly bool) *Row {
 	rule := "folder"
 	if filesOnly {
-		rule = index.UserFiles
+		rule = index.OwnFiles
 	}
 	row := &Row{Section: Unused, Category: index.UserData, Dir: dir, Rules: []string{rule},
 		Allocated: allocated, FilesOnly: filesOnly, Unknown: NotChecked}

@@ -787,3 +787,20 @@ func TestKeysOf(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// Files in the cache folder of Poetry stay, also if a mirror covers them.
+func TestMake_PoetryCache(t *testing.T) {
+	for name, folders := range map[string][]string{"only files": nil, "with folders": {"artifacts", "virtualenvs"}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.mirror(w.home+"/.cache", w.drive+"/cache")
+			w.file(w.home+"/.cache/pypoetry/loose", big, 800)
+			for _, folder := range folders {
+				w.file(w.home+"/.cache/pypoetry/"+folder+"/x", big, 800)
+			}
+			if got := w.moves(w.make()); got != "folder Documents/old > Docs/old" {
+				t.Errorf("moves = %s", got)
+			}
+		})
+	}
+}

@@ -267,6 +267,11 @@ func TestRun_HomeFolder(t *testing.T) {
 		home + "/.npm/x/package.json@1", home + "/.cargo/registry/src/x/Cargo.toml@1", home + "/.cargo/config@1",
 		home + "/.cache/go-build/x@1", home + "/.cache/some/target/CACHEDIR.TAG@1", home + "/.cache/file@1",
 		home + "/go/pkg/mod/x/go.mod@1", home + "/go/bin/x@1",
+		home + "/.go/pkg/mod/x/go.mod@1", home + "/.go/src/app/go.mod@1", home + "/.go/src/app/node_modules/x@1",
+		home + "/.bun/install/cache/x/package.json@1", home + "/.nuget/packages/x@1", home + "/.gradle/caches/x@1", home + "/.cache/uv/x@1",
+		home + "/.cache/pypoetry/virtualenvs/x/pyvenv.cfg@1", home + "/.cache/pypoetry/artifacts/x@1", home + "/.cache/pypoetry/loose@1",
+		home + "/Library/Caches/pypoetry/virtualenvs/venv/pyvenv.cfg@1", home + "/Library/Caches/pypoetry/virtualenvs/venv/x/pyproject.toml@1",
+		home + "/Library/Caches/pypoetry/cache/x@1", home + "/Library/Caches/pypoetry/artifacts/x@1", home + "/Library/Caches/pypoetry/loose@1",
 		home + "/Library/Caches/go-build/x@1", home + "/Library/Caches/app/node_modules/x@1",
 		home + "/Library/pnpm/store/x@1", home + "/Library/Preferences/x@1",
 		home + "/Library/Application Support/editor/package.json@1", home + "/Library/Application Support/editor/node_modules/x@1",
@@ -276,16 +281,30 @@ func TestRun_HomeFolder(t *testing.T) {
 	}
 	projects := []string{home + "/Work/app: go, 9 days"}
 	tags := []string{
+		home + "/.bun/install/cache: cache bun",
 		home + "/.cache/go-build: cache go-build",
+		home + "/.cache/pypoetry/artifacts: cache other",
+		home + "/.cache/pypoetry/virtualenvs: cache poetry-envs",
+		home + "/.cache/pypoetry: cache files",
 		home + "/.cache/some: cache other",
+		home + "/.cache/uv: cache uv",
 		home + "/.cache: user files",
 		home + "/.cargo/registry: cache cargo",
 		home + "/.cargo: user files",
+		home + "/.go/pkg/mod: cache go-mod",
+		home + "/.go/src/app/node_modules: build node_modules of unknown",
+		home + "/.go/src/app: user files",
+		home + "/.gradle/caches: cache gradle",
 		home + "/.npm: cache npm",
+		home + "/.nuget/packages: cache nuget",
 		home + "/Documents: user folder",
 		home + "/Library/Application Support: review application-support",
 		home + "/Library/Caches/app: cache other",
 		home + "/Library/Caches/go-build: cache go-build",
+		home + "/Library/Caches/pypoetry/artifacts: cache other",
+		home + "/Library/Caches/pypoetry/cache: cache other",
+		home + "/Library/Caches/pypoetry/virtualenvs: cache poetry-envs",
+		home + "/Library/Caches/pypoetry: cache files",
 		home + "/Library/pnpm/store: cache pnpm",
 		home + "/Work/empty: user folder",
 		home + "/Work/notes: user folder (incomplete)",
@@ -332,6 +351,15 @@ func TestRun_RootsInsideSomething(t *testing.T) {
 		"caches folder": {
 			roots: []string{home + "/Library/Caches"}, entries: []string{home + "/Library/Caches/app/x@1"},
 			tags: []string{home + "/Library/Caches/app: cache other"}},
+		"cache folder of Poetry": {
+			roots: []string{home + "/.cache/pypoetry"}, entries: []string{home + "/.cache/pypoetry/cache/x@1", home + "/.cache/pypoetry/virtualenvs/x@1"},
+			tags: []string{home + "/.cache/pypoetry/cache: cache other", home + "/.cache/pypoetry/virtualenvs: cache poetry-envs"}},
+		"only files in the cache folder of Poetry": {
+			roots: []string{home}, entries: []string{home + "/.cache/pypoetry/x@1", home + "/Library/Caches/pypoetry/pyproject.toml@1"},
+			tags: []string{home + "/.cache/pypoetry: cache files", home + "/Library/Caches/pypoetry: cache files"}},
+		"below the environments of Poetry": {
+			roots: []string{home + "/.cache/pypoetry/virtualenvs/x"}, entries: []string{home + "/.cache/pypoetry/virtualenvs/x/pyproject.toml@1"},
+			tags: []string{home + "/.cache/pypoetry/virtualenvs/x: cache poetry-envs"}},
 		"user data": {
 			roots: []string{home + "/Documents/x"}, entries: []string{home + "/Documents/x/y@1"},
 			tags: []string{home + "/Documents/x: user folder"}},

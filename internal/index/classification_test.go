@@ -288,3 +288,21 @@ func TestOpen_Version2DoesNotSayWhichFilesWereExcluded(t *testing.T) {
 		})
 	}
 }
+
+func TestClassification_OfEarlierRulesIsNone(t *testing.T) {
+	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}}, nil)
+	if err := openIndex(t, path).Classify(t.Context(), Classification{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("UPDATE classification SET version = 1")
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openIndex(t, path).Classification(); !errors.Is(err, ErrUnclassified) {
+		t.Errorf("err = %v", err)
+	}
+}

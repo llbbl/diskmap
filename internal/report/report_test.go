@@ -247,6 +247,8 @@ func TestOpen_UnusedUserData(t *testing.T) {
 		"files next to a project, one undated":  {items: []item{file(docs+"/x", gib, 400), {path: docs + "/y", undated: true}, file(docs+"/a/go.mod", gib, 400)}, undecided: 1},
 		"files next to a project, some missing": {items: []item{file(docs+"/x", gib, 400), {path: docs, skip: index.Unreadable}, file(docs+"/a/go.mod", 1, 400)}, undecided: 1},
 		"not user data": {items: []item{file(home+"/p/go.mod", 1, 400), file(home+"/p/data/x", gib, 400), file(home+"/p/node_modules/x", gib, 400),
+			file(home+"/.go/pkg/mod/x", gib, 400), file(home+"/.bun/install/cache/x", gib, 400), file(home+"/.nuget/packages/x", gib, 400), file(home+"/.gradle/caches/x", gib, 400),
+			file(home+"/.cache/uv/x", gib, 400), file(home+"/.cache/pypoetry/virtualenvs/x", gib, 400), file(home+"/.cache/pypoetry/cache/x", gib, 400),
 			file(home+"/.npm/x", gib, 400), file(home+"/Library/Application Support/x", gib, 400), file(home+"/Library/Mail/x", gib, 400), file("/other/x", gib, 400)}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -359,6 +361,8 @@ func TestOpen_CachesAndReview(t *testing.T) {
 	r := of(t,
 		file(home+"/.npm/x", 6, 500), file(home+"/go/pkg/mod/x", 5, 500), file(library+"/Caches/go-build/x", 4, 500),
 		file(library+"/pnpm/store/x", 3, 500), file(home+"/.cargo/registry/x", 2, 500), file(library+"/Caches/app/x", 1, 500),
+		file(home+"/.cache/uv/x", 12, 500), file(home+"/.bun/install/cache/x", 11, 500), file(home+"/.nuget/packages/x", 10, 500), file(home+"/.gradle/caches/x", 9, 500),
+		file(library+"/Caches/pypoetry/virtualenvs/venv/pyvenv.cfg", 8, 500), file(library+"/Caches/pypoetry/virtualenvs/venv/node_modules/x", 20, 500), file(library+"/Caches/pypoetry/cache/x", 7, 500),
 		file(library+"/Application Support/app/x", 9*gib, 900), file(library+"/Application Support/app/node_modules/x", gib, 900))
 	want := map[string]struct {
 		inUse   bool
@@ -366,9 +370,11 @@ func TestOpen_CachesAndReview(t *testing.T) {
 	}{
 		"npm": {false, "npm cache clean --force"}, "go-mod": {true, "go clean -modcache"}, "go-build": {true, "go clean -cache"},
 		"pnpm": {true, "pnpm store prune"}, "cargo": {true, ""}, "other": {false, ""},
+		"uv": {true, "uv cache prune"}, "bun": {false, "bun pm cache rm"}, "nuget": {true, "dotnet nuget locals global-packages --clear"},
+		"gradle": {true, ""}, "poetry-envs": {false, ""},
 	}
 	rows := page(t, r, Caches)
-	if len(rows) != len(want) || !slices.IsSortedFunc(rows, func(a, b Row) int { return int(b.Allocated - a.Allocated) }) {
+	if len(rows) != len(want)+1 || !slices.IsSortedFunc(rows, func(a, b Row) int { return int(b.Allocated - a.Allocated) }) { // two are "other"
 		t.Errorf("caches = %q", lines(rows))
 	}
 	for _, row := range rows {
@@ -377,7 +383,12 @@ func TestOpen_CachesAndReview(t *testing.T) {
 			t.Errorf("%s: %+v", row.Path, row)
 		}
 	}
-	for rule, want := range map[string]string{"npm": "not _npx or _logs", "go-build": "all but the fuzz cache", "go-mod": "clears all of it"} {
+	if total := r.Total(Caches, 0); total.Allocated != 98 {
+		t.Errorf("total = %v", total)
+	}
+	for rule, want := range map[string]string{"npm": "not _npx or _logs", "go-build": "all but the fuzz cache", "go-mod": "clears all of it",
+		"uv": "only unused entries and cached environments", "bun": "clears all of it", "nuget": "clears all of it", "gradle": "No cleanup command",
+		"poetry-envs": "not downloads. A project may still use them"} {
 		if i := slices.IndexFunc(rows, func(r Row) bool { return r.Rules[0] == rule }); !strings.Contains(rows[i].Explanation, want) {
 			t.Errorf("%s: %q", rule, rows[i].Explanation)
 		}
@@ -432,6 +443,24 @@ func TestOpen_Unclassified(t *testing.T) {
 	path := build(t, now, []string{"/"}, file("/x", 1, 1))
 	if _, err := Open(t.Context(), Request{Path: path, Home: home}); !errors.Is(err, index.ErrUnclassified) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOpen_FilesInThePoetryCache(t *testing.T) {
+	poetry := home + "/.cache/pypoetry"
+	r := of(t, file(poetry+"/artifacts/x", 2*gib, 500), file(poetry+"/virtualenvs/x", 3*gib, 500), file(poetry+"/x", gib, 500), file(poetry+"/y", 5, 500))
+	rows := page(t, r, Caches)
+	same(t, "caches", lines(rows), fmt.Sprintf("%s/virtualenvs %d", poetry, 3*gib), fmt.Sprintf("%s/artifacts %d", poetry, 2*gib), fmt.Sprintf("%s %d", poetry, gib+5))
+	for _, row := range rows {
+		if row.FilesOnly != (row.Path == poetry) {
+			t.Errorf("%+v", row)
+		}
+	}
+	if total := r.Total(Caches, 0); total.Allocated != 6*gib+5 {
+		t.Errorf("total = %v", total)
+	}
+	if total := r.Total(Unused, 0); total.Rows != 0 {
+		t.Errorf("unused = %v", total)
 	}
 }
 
