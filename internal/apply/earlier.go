@@ -2,8 +2,10 @@ package apply
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"iter"
 	"os"
@@ -42,7 +44,7 @@ func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error
 		if !ok {
 			continue
 		}
-		found, err := r.settle(m, job)
+		found, err := r.settle(ctx, m, job)
 		if err == nil && found == none {
 			err = proven(m)
 		}
@@ -89,7 +91,7 @@ func (r *run) giveUp(m moves.Move, job transfer.Job) error {
 
 // settle ends a move that was interrupted. If it is one of this file, all or none say whether its copy is
 // at the target. In every other case, there is nothing more to do, and it returns some.
-func (r *run) settle(m moves.Move, job transfer.Job) (extent, error) {
+func (r *run) settle(stop context.Context, m moves.Move, job transfer.Job) (extent, error) {
 	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
 	// A move of another plan stays as it is where one of this plan is an error.
 	leave := func(err error) (extent, error) {
@@ -129,6 +131,14 @@ func (r *run) settle(m moves.Move, job transfer.Job) (extent, error) {
 		if left, err := os.ReadDir(job.Staging()); err != nil {
 			return some, err
 		} else if len(left) > 0 {
+			// Only reading the files again can take long, so only that stops with the run.
+			if why, published, err := intact(stop, m, job, r.record.Files(m.ID)); err != nil {
+				return leave(err)
+			} else if why != "" && published {
+				return leave(changed(m, job, why))
+			} else if why != "" {
+				return some, r.giveUp(m, job) // something else has its place, so the check of the plan refuses it
+			}
 			if err := r.held(m, job, true, r.record.Files(m.ID)); err != nil {
 				return leave(err)
 			}
@@ -215,51 +225,89 @@ const (
 	all
 )
 
-// look compares the target of a move with its recorded files by kind, size and time.
-func look(ctx context.Context, m moves.Move, files iter.Seq2[moves.File, error]) (extent, error) {
-	root, err := os.OpenRoot(m.Root)
-	if err != nil {
-		return none, err
+// place is the drive of a move, and where its copy belongs there.
+type place struct {
+	root   *os.Root
+	top    fs.FileInfo
+	target string // below the root
+}
+
+func open(m moves.Move) (p place, err error) {
+	if p.target, err = filepath.Rel(m.Root, m.Destination); err != nil {
+		return p, err
 	}
-	defer func() { _ = root.Close() }() // it was only read
-	top, err := root.Lstat(".")
-	if err != nil {
-		return none, err
+	if p.root, err = os.OpenRoot(m.Root); err != nil {
+		return p, err
 	}
-	target, err := filepath.Rel(m.Root, m.Destination)
-	if err != nil {
-		return none, err
+	if p.top, err = p.root.Lstat("."); err != nil {
+		_ = p.root.Close() // it was only read
 	}
-	way, at := target, "."
+	return p, err
+}
+
+// above is the folder that the items of a move are put into.
+func (p place) above(m moves.Move) string {
 	if m.Kind == plan.Folder {
-		way = filepath.Dir(target)
+		return filepath.Dir(p.target)
 	}
-	for name := range strings.SplitSeq(way, "/") {
+	return p.target
+}
+
+// way says whether the folders that lead to path are there. It is some if one of them is a link or on
+// another drive, because what is behind that says nothing about the copy.
+func (p place) way(path string) (extent, error) {
+	at := "."
+	for name := range strings.SplitSeq(path, "/") {
 		at = filepath.Join(at, name)
-		if st, err := root.Lstat(at); walk.Gone(err) {
+		if st, err := p.root.Lstat(at); walk.Gone(err) {
 			return none, nil
 		} else if err != nil {
 			return none, err
-		} else if !st.IsDir() || device(st) != device(top) {
-			return some, nil // what is behind a link or a mount says nothing about the copy
+		} else if !st.IsDir() || device(st) != device(p.top) {
+			return some, nil
 		}
+	}
+	return all, nil
+}
+
+// has says what is at path: nothing, f as it was recorded by kind, size and time, or something else.
+func (p place) has(path string, f moves.File) (extent, error) {
+	st, err := p.root.Lstat(path)
+	if walk.Gone(err) {
+		return none, nil
+	} else if err != nil {
+		return none, err
+	}
+	same, err := matches(p.root, path, f, st)
+	if err != nil || !same || device(st) != device(p.top) {
+		return some, err
+	}
+	return all, nil
+}
+
+// look compares the target of a move with its recorded files by kind, size and time.
+func look(ctx context.Context, m moves.Move, files iter.Seq2[moves.File, error]) (extent, error) {
+	p, err := open(m)
+	if err != nil {
+		return none, err
+	}
+	defer func() { _ = p.root.Close() }() // it was only read
+	if there, err := p.way(p.above(m)); there != all || err != nil {
+		return there, err
 	}
 	found, missing := false, false
 	for f, err := range files {
 		if err = errors.Join(err, ctx.Err()); err != nil {
 			return none, err
 		}
-		path := filepath.Join(target, f.Path)
-		st, err := root.Lstat(path)
-		if walk.Gone(err) {
-			missing = missing || !finder(f)
-		} else if err != nil {
+		switch at, err := p.has(filepath.Join(p.target, f.Path), f); {
+		case err != nil:
 			return none, err
-		} else if same, err := matches(root, path, f, st); err != nil {
-			return none, err
-		} else if !same || device(st) != device(top) {
+		case at == some:
 			return some, nil
-		} else {
+		case at == none:
+			missing = missing || !finder(f)
+		default:
 			found = true
 		}
 		if found && missing {
@@ -270,6 +318,90 @@ func look(ctx context.Context, m moves.Move, files iter.Seq2[moves.File, error])
 		return all, nil
 	}
 	return none, nil
+}
+
+// intact returns why the rest of a copy can't go to its target, or nothing if every recorded file is as
+// recorded in one place: at the target, or in the staging folder. It reads the files there again, because
+// the size and time of a file survive a change of its content. published is whether a part of the copy
+// has left the staging folder, so that it can't just be made again.
+func intact(ctx context.Context, m moves.Move, job transfer.Job, files iter.Seq2[moves.File, error]) (why string, published bool, err error) {
+	say := func(format string, path string) {
+		if why == "" {
+			why = fmt.Sprintf(format, path)
+		}
+	}
+	p, err := open(m)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = p.root.Close() }() // it was only read
+	staged, err := filepath.Rel(m.Root, job.Checked())
+	if err != nil {
+		return "", false, err
+	}
+	for _, path := range []string{p.above(m), staged} {
+		if there, err := p.way(path); err != nil {
+			return "", false, err
+		} else if there == some {
+			return fmt.Sprintf("%q is not a folder of that drive", filepath.Join(m.Root, path)), true, nil
+		}
+	}
+	for f, err := range files {
+		if err = errors.Join(err, ctx.Err()); err != nil {
+			return "", false, err
+		}
+		here, err := p.has(filepath.Join(p.target, f.Path), f)
+		if err != nil {
+			return "", false, err
+		}
+		there, err := p.has(filepath.Join(staged, f.Path), f)
+		if err != nil {
+			return "", false, err
+		}
+		if f.Kind == moves.Folder {
+			if here != all && there != all {
+				say("the folder %q is neither at the target nor in the staging folder", f.Path)
+			}
+			continue
+		}
+		// With its copy still in the staging folder, what has its name at the target is something else.
+		published = published || there == none && (here != none || !finder(f))
+		switch {
+		case there == some:
+			say("%q in the staging folder is not what was copied", f.Path)
+		case there == all && here != none:
+			say("something else is at the target as %q, and its copy is still in the staging folder", f.Path)
+		case here == some:
+			say("%q at the target is not what was copied", f.Path)
+		case here == none && there == none && !finder(f):
+			say("%q is neither at the target nor in the staging folder", f.Path)
+		case there == all && f.Kind == moves.Regular && why == "":
+			if sum, err := digest(p.root, filepath.Join(staged, f.Path)); err != nil {
+				return "", false, err
+			} else if sum != f.SHA256 {
+				say("%q in the staging folder has other content than what was copied", f.Path)
+			}
+		}
+	}
+	return why, published, nil
+}
+
+func digest(root *os.Root, path string) (sum [sha256.Size]byte, err error) {
+	f, err := root.Open(path)
+	if err != nil {
+		return sum, err
+	}
+	defer func() { _ = f.Close() }() // it was only read
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return [sha256.Size]byte(h.Sum(nil)), err
+}
+
+// changed is the error for an interrupted copy that is no longer what was recorded.
+func changed(m moves.Move, job transfer.Job, why string) error {
+	return fmt.Errorf("it was interrupted and can't be finished, because %s. Nothing was changed, and the original is still there. "+
+		"Either put that right, or to have it copied again, delete %q and what this copy put at %q by hand. Then run this again",
+		why, job.Staging(), m.Destination)
 }
 
 func device(st fs.FileInfo) uint64 { return uint64(st.Sys().(*syscall.Stat_t).Dev) }

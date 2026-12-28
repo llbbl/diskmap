@@ -43,6 +43,9 @@ type Job struct {
 // Staging is the folder of this move at the destination, which exists until Discard.
 func (j Job) Staging() string { return filepath.Join(StagingIn(j.Root), j.ID) }
 
+// Checked is where the staging folder has the copy from when it was checked until it is at the target.
+func (j Job) Checked() string { return filepath.Join(j.Staging(), data) }
+
 // StagingIn is the folder at a destination that holds the staging folders of all moves.
 func StagingIn(root string) string { return filepath.Join(root, stagingName) }
 
@@ -508,8 +511,11 @@ func (s *staged) missing() (paths []string) {
 }
 
 func (s *staged) complete() error {
-	if gone := s.missing(); len(gone) > 0 {
-		return fmt.Errorf("%q is missing from the copy", gone[0])
+	for _, path := range s.missing() {
+		// Finder removes and rewrites this file as it likes, also in a copy that is half at its target.
+		if s.known[data+"/"+path].kind != moves.Regular || filepath.Base(path) != ".DS_Store" {
+			return fmt.Errorf("%q is missing from the copy", path)
+		}
 	}
 	return nil
 }

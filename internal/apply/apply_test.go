@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +53,7 @@ type world struct {
 	base, home, drive, data string
 	old, videos             string            // sources
 	path                    string            // of the plan
+	whole                   string            // of the plan with all entries, once only has made others
 	originals               map[string]string // before the first run
 	volume                  mount.Volume
 	steps                   []string // that hook had
@@ -666,7 +668,7 @@ func TestRun_TargetTaken(t *testing.T) {
 		_, err := w.run(t.Context())
 		w.fails(err, "exist", ".diskmap-staging")
 		_, err = w.run(t.Context())
-		w.fails(err, `"notes": file already exists`, "a part of it is already at the target", ".diskmap-staging")
+		w.fails(err, `something else is at the target as "notes"`, "Nothing was changed", ".diskmap-staging")
 		if st, err := os.Lstat(foreign); err != nil || st.Size() != 3 {
 			t.Errorf("%v, %v", st, err)
 		}
@@ -998,6 +1000,8 @@ func TestRun_ForeignLooksLikeTheCopy(t *testing.T) {
 		must(t, os.Chtimes(w.drive+"/Videos/"+name, st.ModTime(), st.ModTime()))
 	}
 	foreign := snapshot(t, w.drive+"/Videos")
+	_, err := w.check()
+	w.fails(err, "something is already at its target")
 	w.crashes("given up")
 	res, err := w.run(t.Context())
 	w.fails(err, "something is already at its target")
@@ -1149,4 +1153,136 @@ func TestRun_ProtectedTargetOfFinishedCopy(t *testing.T) {
 		t.Errorf("the check: %v", err)
 	}
 	w.ends(1, 0)
+}
+
+// only saves the plan again with the entries of one kind, as another file.
+func (w *world) only(kind plan.Kind) {
+	w.t.Helper()
+	var doc map[string]json.RawMessage
+	var entries []json.RawMessage
+	must(w.t, json.Unmarshal(must1(os.ReadFile(w.whole)), &doc), json.Unmarshal(doc["entries"], &entries))
+	doc["entries"] = must1(json.Marshal(slices.DeleteFunc(entries, func(e json.RawMessage) bool {
+		return !bytes.Contains(e, fmt.Appendf(nil, `"kind":%q`, kind)) && !bytes.Contains(e, fmt.Appendf(nil, `"kind": %q`, kind))
+	})))
+	w.path = filepath.Join(filepath.Dir(w.whole), string(kind)+".json")
+	must(w.t, os.WriteFile(w.path, must1(json.Marshal(doc)), 0o600))
+}
+
+// rewrite changes the content of a file and keeps its size, time and permissions.
+func rewrite(t *testing.T, path string) {
+	t.Helper()
+	st := must1(os.Stat(path))
+	must(t, os.Chmod(path, 0o600), os.WriteFile(path, bytes.Repeat([]byte("z"), int(st.Size())), 0o600), os.Chmod(path, st.Mode()),
+		os.Chtimes(path, st.ModTime(), st.ModTime()))
+}
+
+// changes are what can happen to a copy that is partly at its target, with what a run says about each.
+var changes = map[string]struct {
+	step string
+	do   func(t *testing.T, target, staged string)
+	want string
+}{
+	"staged file rewritten":     {"published clip", func(t *testing.T, _, staged string) { rewrite(t, staged+"/notes") }, `"notes" in the staging folder has other content`},
+	"staged file cut":           {"published clip", func(t *testing.T, _, staged string) { must(t, os.Truncate(staged+"/notes", 1)) }, `"notes" in the staging folder is not what was copied`},
+	"published file cut":        {"published clip", func(t *testing.T, target, _ string) { must(t, os.Truncate(target+"/clip", 1)) }, `"clip" at the target is not what was copied`},
+	"published name of a link":  {"published notes", func(t *testing.T, target, _ string) { rewrite(t, target+"/notes") }, `"notes again" in the staging folder has other content`},
+	"published file gone":       {"published clip", func(t *testing.T, target, _ string) { must(t, os.Remove(target+"/clip")) }, `"clip" is neither at the target nor in the staging folder`},
+	"staged file gone":          {"published clip", func(t *testing.T, _, staged string) { must(t, os.Remove(staged+"/notes")) }, `"notes" is neither at the target nor in the staging folder`},
+	"something else in the way": {"published clip", func(t *testing.T, target, _ string) { must(t, os.WriteFile(target+"/notes", nil, 0o600)) }, `something else is at the target as "notes"`},
+}
+
+// The rest of a copy only goes to its target if all of it is still what was recorded.
+func TestRun_ChangedLeftover(t *testing.T) {
+	for name, tc := range changes {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, plan.Files)
+			w.crashes(tc.step)
+			tc.do(t, w.drive+"/Videos", must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data"))[0])
+			drive, states := snapshot(t, w.drive), w.states()
+			_, err := w.check()
+			w.fails(err, tc.want)
+			for range 2 {
+				_, err = w.run(t.Context())
+				w.fails(err, "an earlier copy of", tc.want, "Nothing was changed", w.drive+"/.diskmap-staging")
+				equal(t, "the drive", drive, snapshot(t, w.drive))
+				if got := w.states(); !maps.Equal(got, states) {
+					t.Errorf("the record had %v and has %v", states, got)
+				}
+			}
+		})
+	}
+}
+
+// Another plan's changed copy stays as it is, and doesn't keep this plan from its own entries.
+func TestRun_ChangedLeftoverOfAnotherPlan(t *testing.T) {
+	for name, tc := range changes {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.whole = w.path
+			w.only(plan.Files)
+			w.crashes(tc.step)
+			staged := must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data"))[0]
+			tc.do(t, w.drive+"/Videos", staged)
+			left := [2]map[string]string{snapshot(t, w.drive+"/Videos"), snapshot(t, filepath.Dir(staged))}
+			w.only(plan.Folder)
+			if _, err := w.check(); err != nil {
+				t.Errorf("the check: %v", err)
+			}
+			for i := range 2 {
+				res, err := w.run(t.Context())
+				if err != nil || len(res.Copied) != 1-i || len(res.Before) != i || len(res.Left) != 0 {
+					t.Errorf("run %d: %+v, %v", i, res, err)
+				}
+				equal(t, "the target of the other plan", left[0], snapshot(t, w.drive+"/Videos"))
+				equal(t, "the staging folder of the other plan", left[1], snapshot(t, filepath.Dir(staged)))
+			}
+			if got := w.states(); got["verified"] != 2 || len(got) != 1 {
+				t.Errorf("the record has %v", got)
+			}
+		})
+	}
+}
+
+// Finder removes its file as it likes, so the rest of the copy still goes to the target.
+func TestRun_FinderFileGoneFromLeftover(t *testing.T) {
+	for _, other := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another plan %t", other), func(t *testing.T) {
+			w := newWorld(t)
+			w.whole = w.path
+			w.only(plan.Files)
+			w.crashes("published clip")
+			must(t, os.Remove(w.drive+"/Videos/.DS_Store"))
+			if other {
+				w.only(plan.Folder)
+			}
+			for i := range 2 {
+				res, err := w.run(t.Context())
+				if err != nil || len(res.Left) != 0 {
+					t.Fatalf("run %d: %+v, %v", i, res, err)
+				}
+				if before := !other || i == 1; before != (len(res.Before) == 1) || before == (len(res.Copied) == 1) {
+					t.Errorf("run %d: %d before, %d copied", i, len(res.Before), len(res.Copied))
+				}
+			}
+			for _, name := range []string{"clip", "notes", "notes again"} {
+				if _, err := os.Lstat(w.drive + "/Videos/" + name); err != nil {
+					t.Error(err)
+				}
+			}
+			if left, err := filepath.Glob(w.drive + "/.diskmap-staging/*"); err != nil || len(left) != 0 {
+				t.Errorf("staging has %q, %v", left, err)
+			}
+		})
+	}
+}
+
+// The check without approval says the same as a run about a finished copy that was changed.
+func TestCheck_ChangedBeforeTheStagingFolderWasRemoved(t *testing.T) {
+	w := newWorld(t, plan.Files)
+	w.crashes("removed marker")
+	must(t, os.Truncate(w.drive+"/Videos/clip", 1))
+	_, err := w.check()
+	w.fails(err, "isn't all as it was recorded")
+	_, err = w.run(t.Context())
+	w.fails(err, "isn't all as it was recorded")
 }

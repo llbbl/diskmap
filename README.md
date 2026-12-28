@@ -249,6 +249,9 @@ diskmap apply <plan> --approve <code>   # copy
 - The first failure stops the run. So does Ctrl-C, which removes the unfinished copy. After that, or after a crash, run the same
   command again: it cleans up, leaves out what was copied before and copies the rest. After a power loss or if the drive was
   pulled out, it can stop instead and name a staging folder for you to delete by hand.
+- A copy that was stopped while it was renamed is only finished if all of it is still as recorded: what is at the target
+  by name, size and time, and what is still in the staging folder by content too. If not, the run stops, changes nothing
+  and says what differs. A copy of another plan file in that state is left alone.
 - Folders that have to be made above a target are private to you. Names, times, links, hard links and extended attributes must
   arrive. Permissions and owners are kept if the destination allows it.
 

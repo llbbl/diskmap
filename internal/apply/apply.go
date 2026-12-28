@@ -171,23 +171,33 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 				}
 			}
 		}
+		var rest []os.DirEntry
 		if staged {
 			// As in settle: the rest of a copy only goes to the target if a part of it is there.
-			rest, err := os.ReadDir(job.Staging())
-			if err != nil {
+			if rest, err = os.ReadDir(job.Staging()); err != nil {
 				return res, err
 			}
-			if err := r.held(m, job, found != none && len(rest) > 0, moves.Each(files)); err != nil {
+			publish := found != none && len(rest) > 0
+			if publish {
+				if why, published, err := intact(ctx, m, job, moves.Each(files)); err != nil {
+					return res, err
+				} else if why != "" && published {
+					return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, changed(m, job, why))
+				} else if why != "" {
+					found, publish = none, false // a run gives it up, and the check of the plan says what is in its place
+				}
+			}
+			if err := r.held(m, job, publish, moves.Each(files)); err != nil {
 				return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
 			}
 		}
 		switch {
 		case found == all:
 			res.Before = append(res.Before, m)
+		case found == some && len(rest) == 0:
+			return res, incomplete(m)
 		case staged:
 			res.Interrupted = append(res.Interrupted, m)
-		case found == some:
-			return res, incomplete(m)
 		}
 		if found != none { // the check of the plan would refuse it, because its target is taken
 			delete(left, m.Entry)
