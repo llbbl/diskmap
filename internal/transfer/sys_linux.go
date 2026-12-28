@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -27,6 +28,35 @@ func renameNew(from int, name string, to int, newName string) error {
 
 // uncached drops what the cache has of a file. Only flushed data can be dropped.
 func uncached(f *os.File) error { return unix.Fadvise(int(f.Fd()), 0, 0, unix.FADV_DONTNEED) }
+
+// openLink opens a symlink itself, only to change its owner and times.
+func openLink(dir *os.File, name string) (*os.File, error) {
+	var n int
+	if err := walk.Retry(func() (err error) {
+		n, err = unix.Openat(fd(dir), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("open %q: %w", name, err)
+	}
+	return os.NewFile(uintptr(n), name), nil
+}
+
+// setOwner changes only the open item, whatever its name leads to by now.
+func setOwner(f *os.File, uid, gid int) error {
+	return unix.Fchownat(fd(f), "", uid, gid, unix.AT_EMPTY_PATH)
+}
+
+// setTimes changes only the open item, like setOwner. It needs Linux 5.8.
+func setTimes(f *os.File, accessed, modified unix.Timespec) error {
+	return unix.UtimesNanoAt(fd(f), "", []unix.Timespec{accessed, modified}, unix.AT_EMPTY_PATH)
+}
+
+// born returns the creation time, because the number of a deleted file is soon used again. An empty
+// name means the open item itself.
+func born(dir int, name string) (int64, error) {
+	created, _, err := details(dir, name, nil)
+	return created.Nano(), err
+}
 
 // details returns the creation time and the flags of an item, zero if the system doesn't know them.
 func details(dir int, name string, _ *unix.Stat_t) (created unix.Timespec, flags uint32, err error) {

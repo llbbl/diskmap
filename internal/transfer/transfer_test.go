@@ -27,6 +27,8 @@ import (
 const (
 	odd  = "a\x1b[2J\n\u202e \u00e9"
 	attr = "user.diskmap.test" // Linux needs the prefix
+	// The start of a file in which macOS keeps attributes.
+	double = "\x00\x05\x16\x07\x00\x02\x00\x00"
 )
 
 func must(t *testing.T, errs ...error) {
@@ -551,6 +553,8 @@ func TestCopy_DestinationFails(t *testing.T) {
 		err := unix.Lstat(path, &st)
 		return errors.Join(err, do(), unix.UtimesNanoAt(unix.AT_FDCWD, path, []unix.Timespec{st.Atim, st.Mtim}, unix.AT_SYMLINK_NOFOLLOW))
 	}
+	foreign := map[string]string{"name taken": "z", "folder taken": "dir", "link taken": "link", "extra file": "dir/new", "extra ._ file": "._z", "text file called ._z": "._z", "replaced by an equal file": "z",
+		"other link target": "link", "link for a file": "z", "hard link broken": "dir/hard", "two files became one": "twin2"}
 	for name, c := range map[string]struct {
 		prepare func(*testing.T, Job)
 		want    string
@@ -568,6 +572,16 @@ func TestCopy_DestinationFails(t *testing.T) {
 				return writer(func(b []byte) (int, error) { _, err := f.Write(b[:len(b)-1]); return len(b), err })
 			})
 		}, "another size"},
+		"no room for the marker": {func(t *testing.T, _ Job) {
+			lines := 0
+			replace(t, &writeLine, func(f *os.File, line string) (int, error) {
+				if lines++; lines > 2 {
+					n, _ := f.WriteString(line[:len(line)/2])
+					return n, unix.ENOSPC
+				}
+				return f.WriteString(line)
+			})
+		}, "no space"},
 		"no attributes": {func(t *testing.T, _ Job) {
 			replace(t, &fsetxattr, func(int, string, []byte, int) error { return unix.ENOTSUP })
 		}, "can't keep the attribute"},
@@ -585,13 +599,18 @@ func TestCopy_DestinationFails(t *testing.T) {
 				}
 			})
 		}, "without the risk of replacing"},
-		"name taken":     {in("copied", "a", func(p string) error { return write(p+"/z", "") }), "already has this name"},
-		"folder taken":   {in("copied", "a", func(p string) error { return os.Mkdir(p+"/dir", 0o700) }), "already has this name"},
-		"link taken":     {in("copied", "a", func(p string) error { return os.Symlink("a", p+"/link") }), "already has this name"},
-		"extra file":     {in("flushed", "", func(p string) error { return write(p+"/dir/new", "") }), "another modification time"},
-		"extra ._ file":  {in("flushed", "", func(p string) error { return keepTime(p, func() error { return write(p+"/._z", "") }) }), "only in the copy"},
-		"missing":        {in("flushed", "", func(p string) error { return keepTime(p, func() error { return os.Remove(p + "/z") }) }), "is missing"},
-		"other spelling": {in("flushed", "", func(p string) error { return keepTime(p, func() error { return os.Rename(p+"/z", p+"/Z") }) }), "is missing"},
+		"name taken":   {in("copied", "a", func(p string) error { return write(p+"/z", "") }), "already has this name"},
+		"folder taken": {in("copied", "a", func(p string) error { return os.Mkdir(p+"/dir", 0o700) }), "already has this name"},
+		"link taken":   {in("copied", "a", func(p string) error { return os.Symlink("a", p+"/link") }), "already has this name"},
+		"extra file":   {in("flushed", "", func(p string) error { return write(p+"/dir/new", "") }), "another modification time"},
+		"replaced by an equal file": {in("copied", "z", func(p string) error {
+			at := time.Unix(1400000000, 987654321)
+			return errors.Join(os.Rename(p+"/z", p+"/../../away"), write(p+"/z", "last"), unix.Lsetxattr(p+"/z", attr, []byte("tag"), 0), os.Chtimes(p+"/z", at, at))
+		}), "was replaced"},
+		"text file called ._z": {in("opened", "z", func(p string) error { return write(p+"/._z", "mine") }), "only in the copy"},
+		"extra ._ file":        {in("flushed", "", func(p string) error { return keepTime(p, func() error { return write(p+"/._z", "") }) }), "only in the copy"},
+		"missing":              {in("flushed", "", func(p string) error { return keepTime(p, func() error { return os.Remove(p + "/z") }) }), "is missing"},
+		"other spelling":       {in("flushed", "", func(p string) error { return keepTime(p, func() error { return os.Rename(p+"/z", p+"/Z") }) }), "is missing"},
 		"other content": {in("flushed", "", func(p string) error {
 			return keepTime(p+"/z", func() error { return write(p+"/z", "LAST") })
 		}), "another content"},
@@ -639,17 +658,15 @@ func TestCopy_DestinationFails(t *testing.T) {
 				t.Errorf("a failed copy was published: %v", err)
 			}
 			equal(t, "original", before, snapshot(t, j.Source, true))
-			if strings.Contains(name, "extra file") {
-				if err := Discard(j); err == nil || !exists(j.entry()+"/partial/dir/new") || !exists(j.entry()+"/partial/a") {
-					t.Errorf("Discard with an unknown file: %v", err)
+			if path := foreign[name]; path != "" {
+				path = j.entry() + "/partial/" + path
+				if err := Discard(j); err == nil || !exists(path) || !exists(j.entry()+"/partial/a") {
+					t.Errorf("Discard with something that Copy didn't make: %v", err)
 				}
-				must(t, os.Remove(j.entry()+"/partial/dir/new"))
+				must(t, os.Remove(path))
 			}
 			if name == "other spelling" {
 				must(t, os.Rename(j.entry()+"/partial/Z", j.entry()+"/partial/z"))
-			}
-			if name == "link for a file" {
-				must(t, os.Remove(j.entry()+"/partial/z"))
 			}
 			j.discarded(t)
 		})
@@ -675,7 +692,7 @@ func TestCopy_OwnerNotKept(t *testing.T) {
 	j := newJob(t, plan.Folder)
 	j.small(t)
 	must(t, os.Chmod(j.Source+"/z", 0o640), os.Chmod(j.Source+"/dir/b", 0o664), os.Chmod(j.Source, 0o550))
-	replace(t, &fchownat, func(int, string, int, int, int) error { return unix.EPERM })
+	replace(t, &chown, func(*os.File, int, int) error { return unix.EPERM })
 	files, err := Copy(t.Context(), j)
 	must(t, err)
 	for _, f := range files {
@@ -765,7 +782,7 @@ func TestCopy_MarkerFirst(t *testing.T) {
 			}
 			text, err := os.ReadFile(j.entry() + "/" + newMarker)
 			must(t, err)
-			if want := "diskmap move MOVE1 folder\n755\nfile \"a\"\nfolder \"dir\"\nfile \"dir/b\"\nfile \"dir/hard\"\nlink \"link\"\nfile \"z\"\n"; string(text) != want {
+			if want := "diskmap move MOVE1 folder\n755\nfile \"a\"\nfolder \"dir\"\nfile \"dir/b\"\nfile \"dir/hard\"\nlink \"link\"\nfile \"z\"\nmade "; !strings.HasPrefix(string(text), want) {
 				t.Errorf("the marker is %q", text)
 			}
 		}
@@ -875,7 +892,32 @@ func TestPublish_SingleFilesNeverReplace(t *testing.T) {
 
 func TestDiscard_Refuses(t *testing.T) {
 	for name, prepare := range map[string]func(*testing.T, Job) error{
-		"unknown file":            func(_ *testing.T, j Job) error { return write(j.entry()+"/new", "") },
+		"unknown file": func(_ *testing.T, j Job) error { return write(j.entry()+"/new", "") },
+		"other file with the same name": func(_ *testing.T, j Job) error {
+			return errors.Join(os.Rename(j.entry()+"/data/z", j.Root+"/away"), write(j.entry()+"/data/z", "mine"))
+		},
+		"other file after a deletion": func(_ *testing.T, j Job) error { // its number can be the same
+			return errors.Join(os.Remove(j.entry()+"/data/z"), write(j.entry()+"/data/z", "mine"))
+		},
+		"other folder with the same name": func(_ *testing.T, j Job) error {
+			return errors.Join(os.Rename(j.entry()+"/data/dir", j.Root+"/away"), os.Mkdir(j.entry()+"/data/dir", 0o755))
+		},
+		"other folder for the copy": func(_ *testing.T, j Job) error {
+			return errors.Join(os.Rename(j.entry()+"/data", j.Root+"/away"), os.CopyFS(j.entry()+"/data", os.DirFS(j.Root+"/away")))
+		},
+		"text file with a ._ name": func(_ *testing.T, j Job) error { return write(j.entry()+"/data/._z", "mine") },
+		"later ._ file":            func(_ *testing.T, j Job) error { return write(j.entry()+"/data/._z", double) },
+		"no line for a file": func(_ *testing.T, j Job) error {
+			text, err := os.ReadFile(j.entry() + "/marker")
+			lines := slices.DeleteFunc(strings.SplitAfter(string(text), "\n"), func(l string) bool {
+				return strings.HasPrefix(l, "made ") && strings.HasSuffix(l, " \"z\"\n")
+			})
+			return errors.Join(err, write(j.entry()+"/marker", strings.Join(lines, "")))
+		},
+		"line for an unlisted file": func(_ *testing.T, j Job) error {
+			text, err := os.ReadFile(j.entry() + "/marker")
+			return errors.Join(err, write(j.entry()+"/marker", string(text)+"made 1 2 \"new\"\n"))
+		},
 		"unknown file in data":    func(_ *testing.T, j Job) error { return write(j.entry()+"/data/dir/new", "") },
 		"unknown pipe":            func(_ *testing.T, j Job) error { return unix.Mkfifo(j.entry()+"/data/dir/new", 0o600) },
 		"unknown pipe at the top": func(_ *testing.T, j Job) error { return unix.Mkfifo(j.entry()+"/new", 0o600) },
@@ -945,48 +987,85 @@ func TestDiscard_Refuses(t *testing.T) {
 
 // After an interruption at any point, what is left can still be matched and removed.
 func TestDiscard_Interrupted(t *testing.T) {
-	j := newJob(t, plan.Folder)
-	j.small(t)
-	must(t, os.Chmod(j.Source+"/dir", 0o500), write(j.Root+"/other", "stays"))
-	before := snapshot(t, j.Source, true)
-	t.Cleanup(func() { hook = func(string, string) {} })
-	for i := 1; ; i++ {
-		_, err := Copy(t.Context(), j)
-		must(t, err, write(j.entry()+"/data/._z", "made by the system"))
-		steps := 0
-		hook = func(step, _ string) {
-			if steps++; steps == i {
-				if !exists(j.entry() + "/marker") {
-					t.Errorf("the marker was gone after %d items", i)
+	for _, doubles := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with ._ files %v", doubles), func(t *testing.T) {
+			j := newJob(t, plan.Folder)
+			j.small(t)
+			must(t, os.Chmod(j.Source+"/dir", 0o500), write(j.Root+"/other", "stays"))
+			before := snapshot(t, j.Source, true)
+			t.Cleanup(func() { hook = func(string, string) {} })
+			for i := 1; ; i++ {
+				if doubles {
+					hook = func(step, path string) {
+						if step == "opened" {
+							dir, name := filepath.Split(path)
+							must(t, write(j.entry()+"/partial/"+dir+"._"+name, double))
+						}
+					}
 				}
-				panic("interrupted")
+				if _, err := Copy(t.Context(), j); (err != nil) != doubles {
+					t.Fatalf("Copy: %v", err)
+				}
+				steps := 0
+				hook = func(step, _ string) {
+					if steps++; steps == i {
+						if !exists(j.entry() + "/marker") {
+							t.Errorf("the marker was gone after %d items", i)
+						}
+						panic("interrupted")
+					}
+				}
+				stopped := func() (stopped bool) {
+					defer func() { stopped = recover() != nil }()
+					must(t, Discard(j))
+					return false
+				}()
+				hook = func(string, string) {}
+				j.discarded(t)
+				if !stopped {
+					if i < 8 {
+						t.Errorf("only %d steps", i)
+					}
+					break
+				}
 			}
-		}
-		stopped := func() (stopped bool) {
-			defer func() { stopped = recover() != nil }()
-			must(t, Discard(j))
-			return false
-		}()
-		hook = func(string, string) {}
-		j.discarded(t)
-		if !stopped {
-			if i < 8 {
-				t.Errorf("only %d steps", i)
+			equal(t, "original", before, snapshot(t, j.Source, true))
+			if !exists(j.Root + "/other") {
+				t.Error("something else in the root is gone")
 			}
-			break
-		}
+		})
 	}
-	// A stop before the marker is complete leaves nothing of value.
-	must(t, os.MkdirAll(j.entry()+"/partial", 0o700), write(j.entry()+"/marker.new", "diskmap mo"))
-	j.discarded(t)
+}
+
+// A stop before the marker is complete leaves nothing of value.
+func TestDiscard_WithoutMarker(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	for _, text := range []string{"", "diskmap mo", j.title() + "\n755\nfile"} {
+		must(t, os.MkdirAll(j.entry()+"/partial", 0o700), write(j.entry()+"/marker.new", text))
+		j.discarded(t)
+	}
 	must(t, os.MkdirAll(j.entry()+"/partial", 0o700), write(j.entry()+"/partial/a", ""))
 	if err := Discard(j); err == nil || !exists(j.entry()+"/partial/a") {
 		t.Errorf("Discard of data without a marker: %v", err)
 	}
-	equal(t, "original", before, snapshot(t, j.Source, true))
-	if !exists(j.Root + "/other") {
-		t.Error("something else in the root is gone")
+	must(t, os.Remove(j.entry()+"/partial/a"), write(j.entry()+"/marker.new", "mine"))
+	if err := Discard(j); err == nil || !exists(j.entry()+"/marker.new") {
+		t.Errorf("Discard of another file called marker.new: %v", err)
 	}
+}
+
+// A stop can cut off the last line of the marker, and then the file it was about is unknown.
+func TestDiscard_LineCutOff(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	j.small(t)
+	_, err := Copy(t.Context(), j)
+	text, readErr := os.ReadFile(j.entry() + "/marker")
+	must(t, err, readErr, write(j.entry()+"/marker", string(text[:len(text)-3])))
+	if err := Discard(j); err == nil || !strings.Contains(err.Error(), "\"data/z\"") || !exists(j.entry()+"/data/a") {
+		t.Errorf("err = %v", err)
+	}
+	must(t, os.Remove(j.entry()+"/data/z"))
+	j.discarded(t)
 }
 
 // Without its drive, the root is an empty folder with another identity.
@@ -1089,21 +1168,167 @@ func TestPublish_Incomplete(t *testing.T) {
 			t.Errorf("without z: %v", err)
 		}
 		must(t, os.Rename(j.Root+"/z", j.entry()+"/data/z"), Publish(j))
-		for name, change := range map[string]func() error{
-			"z is a folder now":   func() error { return errors.Join(os.Remove(j.Target+"/z"), os.Mkdir(j.Target+"/z", 0o755)) },
-			"z is gone":           func() error { return os.RemoveAll(j.Target + "/z") },
-			"the target is empty": func() error { return errors.Join(os.RemoveAll(j.Target), os.Mkdir(j.Target, 0o755)) },
-			"no target":           func() error { return os.RemoveAll(j.Target) },
+		away := j.Root + "/away"
+		z := func() error { return os.Rename(j.Target+"/z", away) }
+		for name, c := range map[string]struct {
+			change func() error
+			back   string
+		}{
+			"z is a folder now":     {func() error { return errors.Join(z(), os.Mkdir(j.Target+"/z", 0o755)) }, j.Target + "/z"},
+			"z is another file now": {func() error { return errors.Join(z(), write(j.Target+"/z", "last")) }, j.Target + "/z"},
+			"z is gone":             {z, j.Target + "/z"},
+			"the target is empty":   {func() error { return errors.Join(os.Rename(j.Target, away), os.Mkdir(j.Target, 0o755)) }, j.Target},
+			"the target is a copy":  {func() error { return errors.Join(os.Rename(j.Target, away), os.CopyFS(j.Target, os.DirFS(away))) }, j.Target},
+			"no target":             {func() error { return os.Rename(j.Target, away) }, j.Target},
 		} {
-			must(t, change())
+			must(t, c.change())
+			before := snapshot(t, j.Root, true)
 			if err := Publish(j); err == nil {
 				t.Errorf("Publish returned nil, but %s", name)
 			}
-			must(t, os.RemoveAll(j.Target), os.MkdirAll(j.Target+"/dir", 0o755), write(j.Target+"/a", ""),
-				write(j.Target+"/dir/b", ""), os.Symlink("a", j.Target+"/link"), write(j.Target+"/z", ""))
-			must(t, Publish(j))
+			equal(t, name, before, snapshot(t, j.Root, true))
+			must(t, os.RemoveAll(c.back), os.Rename(away, c.back), Publish(j))
 		}
 	})
+}
+
+// Another folder at the target must keep its permissions, also if it has the same names.
+func TestPublish_OtherFolderAtTheTarget(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	must(t, write(j.Source+"/a", "a"), os.Chmod(j.Source, 0o555))
+	_, err := Copy(t.Context(), j)
+	must(t, err, Publish(j), os.Chmod(j.Target, 0o755), os.Rename(j.Target, j.Root+"/away"), os.Mkdir(j.Target, 0o755), write(j.Target+"/a", "b"))
+	before := snapshot(t, j.Target, true)
+	if err := Publish(j); err == nil {
+		t.Error("Publish returned nil")
+	}
+	equal(t, "other folder", before, snapshot(t, j.Target, true))
+}
+
+func TestPublish_TargetSwapped(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	must(t, write(j.Source+"/a", "a"), os.Chmod(j.Source, 0o555))
+	_, err := Copy(t.Context(), j)
+	must(t, err)
+	onStep(t, "published", "", func() { must(t, os.Rename(j.Target, j.Root+"/away"), os.Mkdir(j.Target, 0o755)) })
+	if err := Publish(j); err == nil {
+		t.Error("Publish returned nil")
+	}
+	if st, err := os.Stat(j.Target); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("the other folder has the mode %v now (%v)", st.Mode(), err)
+	}
+	must(t, os.Remove(j.Target), os.Rename(j.Root+"/away", j.Target), Publish(j))
+}
+
+// A folder on the way takes along what is published into it.
+func TestPublish_WayMoves(t *testing.T) {
+	for _, step := range []string{"publish", "published"} {
+		t.Run(step, func(t *testing.T) {
+			both(t, func(t *testing.T, j Job) {
+				archive, away := j.Root+"/archive", j.Root+" away"
+				source := snapshot(t, j.Source, true)
+				path := "" // the first file, or the last one
+				if step == "published" {
+					path = map[plan.Kind]string{plan.Folder: "source", plan.Files: "z"}[j.Kind]
+				}
+				onStep(t, step, path, func() { must(t, os.Rename(archive, away)) })
+				if err := Publish(j); err == nil || exists(j.Target) {
+					t.Errorf("err = %v", err)
+				}
+				if step == "publish" && !exists(j.entry()+"/data/a") {
+					t.Error("it was published although the way had changed")
+				}
+				if err := Publish(j); err == nil && step == "published" {
+					t.Error("the second try returned nil without the folder")
+				} else if err == nil {
+					must(t, os.RemoveAll(archive))
+					return // it made the folders again
+				}
+				must(t, os.RemoveAll(archive), os.Rename(away, archive), Publish(j))
+				equal(t, "original", source, snapshot(t, j.Source, true))
+			})
+		})
+	}
+}
+
+// Owner, permissions and times must go to the copy, and not to what has its name by then.
+func TestCopy_OutputSwapped(t *testing.T) {
+	for _, step := range []string{"opened", "read"} {
+		t.Run(step, func(t *testing.T) {
+			j := newJob(t, plan.Folder)
+			j.small(t)
+			at := time.Unix(1200000000, 0)
+			must(t, os.Chtimes(j.Source+"/dir/b", at, at), os.Chmod(j.Source+"/z", 0o600))
+			z := j.entry() + "/partial/z"
+			onStep(t, step, "z", func() { must(t, os.Rename(z, j.Root+"/away"), os.Link(j.Source+"/dir/b", z)) })
+			if _, err := Copy(t.Context(), j); err == nil {
+				t.Error("Copy returned nil")
+			}
+			if st, err := os.Stat(j.Source + "/dir/b"); err != nil || !st.ModTime().Equal(at) || st.Mode().Perm() != 0o644 {
+				t.Errorf("the original has the time %v and mode %v now (%v)", st.ModTime(), st.Mode(), err)
+			}
+			if err := Discard(j); err == nil || !exists(z) {
+				t.Errorf("Discard took the link for the copy: %v", err)
+			}
+		})
+	}
+}
+
+// Something changes the copy after it was read back.
+func TestCopy_ChangesAfterReading(t *testing.T) {
+	swap := func(j Job) error {
+		p := j.entry() + "/partial"
+		return errors.Join(os.Rename(p, j.Root+"/away"), os.CopyFS(p, os.DirFS(j.Root+"/away")))
+	}
+	for name, c := range map[string]struct {
+		step, path string
+		do         func(j Job) error
+	}{
+		"earlier file":            {"reread", "z", func(j Job) error { return write(j.entry()+"/partial/dir/b", "SECOND") }},
+		"earlier file at the end": {"checked", "", func(j Job) error { return write(j.entry()+"/partial/dir/b", "SECOND") }},
+		"new file":                {"checked", "", func(j Job) error { return write(j.entry()+"/partial/dir/new", "") }},
+		"other folder":            {"checked", "", swap},
+		"other folder later":      {"compared", "", swap},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJob(t, plan.Folder)
+			j.small(t)
+			onStep(t, c.step, c.path, func() { must(t, c.do(j)) })
+			if files, err := Copy(t.Context(), j); err == nil || files != nil {
+				t.Errorf("Copy returned %d files and %v", len(files), err)
+			}
+			if err := Publish(j); err == nil || exists(j.Target) {
+				t.Errorf("it was published: %v", err)
+			}
+			if c.step == "checked" && exists(j.entry()+"/data") {
+				t.Error("it was renamed although it had changed")
+			}
+		})
+	}
+}
+
+// Discard must not touch a folder that takes the place of one of its own while it works.
+func TestDiscard_FolderSwapped(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	j.small(t)
+	_, err := Copy(t.Context(), j)
+	must(t, err)
+	calls, dir := 0, j.entry()+"/partial/dir"
+	replace(t, &fstatat, func(at int, name string, st *unix.Stat_t, flags int) error {
+		err := unix.Fstatat(at, name, st, flags)
+		if name == "dir" {
+			if calls++; calls == 2 { // the first is only the check
+				must(t, os.Rename(dir, j.Root+"/away"), os.Mkdir(dir, 0o755))
+			}
+		}
+		return err
+	})
+	if err := Discard(j); err == nil {
+		t.Error("Discard returned nil")
+	}
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("the other folder has the mode %v now (%v)", st.Mode(), err)
+	}
 }
 
 func TestDiscard_AfterPartOfPublish(t *testing.T) {
@@ -1127,9 +1352,20 @@ func TestDiscard_AfterPartOfPublish(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 	equal(t, "root", before, snapshot(t, j.Root, true))
-	must(t, Publish(j))
-	// As if it was stopped before it removed the empty folder.
-	must(t, os.Mkdir(j.entry()+"/data", 0o700))
+	func() { // it is stopped before it removes the empty folder
+		hook = func(step, path string) {
+			if step == "published" && path == "z" {
+				panic("interrupted")
+			}
+		}
+		defer func() {
+			hook = func(string, string) {}
+			if recover() == nil {
+				t.Fatal("it was not interrupted")
+			}
+		}()
+		must(t, Publish(j))
+	}()
 	if err := Discard(j); err == nil {
 		t.Error("Discard didn't refuse although Publish wasn't through")
 	}
@@ -1251,9 +1487,9 @@ func TestFlushes_Folder(t *testing.T) {
 		"opened a", "flush @/partial/a", "copied a",
 		"opened dir/b", "flush @/partial/dir/b", "copied dir/b", "copied dir/hard", "flush @/partial/dir", "copied dir",
 		"copied link", "opened z", "flush @/partial/z", "copied z",
-		"flush @/partial", "flush @/partial", "drive @", "flushed", "checked", "rename partial data", "flush @/data", "drive @")
+		"flush @/partial", "flush @/marker", "flush @/partial", "drive @", "flushed", "checked", "compared", "rename partial data", "flush @/data", "drive @")
 	inOrder(t, "Publish", log(Publish(j)),
-		"flush .", "flush archive", "publish source", "rename data source", "flush archive/old/source", "flush @", "drive archive/old")
+		"flush .", "flush archive", "publish source", "rename data source", "published source", "flush archive/old/source", "flush @", "drive archive/old")
 	inOrder(t, "second Publish", log(Publish(j)),
 		"flush .", "flush archive", "flush archive/old/source", "flush @", "drive archive/old")
 	inOrder(t, "Discard", log(Discard(j)), "drive @", "drive .diskmap-staging")
@@ -1267,13 +1503,13 @@ func TestFlushes_SingleFiles(t *testing.T) {
 	inOrder(t, "Copy", log(err),
 		"listed", "flush @/marker.new", "rename marker.new marker", "flush @", "flush .diskmap-staging", "drive .",
 		"opened a", "flush @/partial/a", "copied a", "opened b", "flush @/partial/b", "copied b",
-		"flush @/partial", "drive @", "flushed", "checked", "rename partial data", "flush @/data", "drive @")
+		"flush @/marker", "flush @/partial", "drive @", "flushed", "checked", "compared", "rename partial data", "flush @/data", "drive @")
 	inOrder(t, "Discard", log(Discard(j)),
 		"rename data partial", "drive @", "removed partial/a", "removed partial/b", "removed partial", "drive @", "drive .diskmap-staging")
 	_, err = Copy(t.Context(), j)
 	_ = log(err)
 	inOrder(t, "Publish", log(Publish(j)),
-		"flush .", "flush archive", "flush archive/old", "publish a", "rename a a", "publish b", "rename b b",
+		"flush .", "flush archive", "flush archive/old", "publish a", "rename a a", "published a", "publish b", "rename b b", "published b",
 		"flush @/data", "drive archive/old/source", "drive @")
 	inOrder(t, "second Publish", log(Publish(j)),
 		"flush .", "flush archive", "flush archive/old", "drive archive/old/source")

@@ -44,6 +44,7 @@ type node struct {
 	attrs map[string][sha256.Size]byte
 	acl   bool
 	lost  []string
+	made  identity // of the copy
 }
 
 func kindName(kind uint32) moves.FileKind {
@@ -310,17 +311,23 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	tree := listed.top
 	hook("listed", "")
 
-	entry, err := j.stage(root, tree)
+	entry, top, err := j.stage(root, tree)
 	if err != nil {
 		return nil, err
 	}
 	defer shut(entry)
-	top, err := openFolder(entry, partial, j.Dev)
+	defer shut(top)
+	journal, err := openAt(fd(entry), marker, unix.O_WRONLY|unix.O_APPEND, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer shut(top)
-	c := &copier{ctx: ctx, dev: j.Dev, top: top, copied: map[fileID]*node{}, buf: make([]byte, 1<<20)}
+	defer shut(journal)
+	c := &copier{ctx: ctx, dev: j.Dev, top: top, journal: journal, copied: map[fileID]*node{}, buf: make([]byte, 1<<20)}
+	for _, name := range []string{marker, partial} {
+		if err := c.double(entry, name, "../"+name); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.folder(source, top, tree); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			err = fmt.Errorf("the destination already has this name, maybe in another spelling: %w", err)
@@ -328,12 +335,12 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 		return nil, fmt.Errorf("%q: %w", c.failed, err)
 	}
 	if j.Kind == plan.Folder {
-		if err := finish(source, top, entry, partial, tree); err != nil {
+		if err := finish(source, top, tree); err != nil {
 			return nil, err
 		}
 	}
 	// Reading back must show what is stored.
-	if err := flush(top, entry); err != nil {
+	if err := flush(journal, top, entry); err != nil {
 		return nil, err
 	}
 	hook("flushed", "")
@@ -367,11 +374,28 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 			files = append(files, n.file())
 		}
 	})
-	// Some systems don't rename a folder that isn't writable. Publish restores the permissions.
-	if err := chmod(entry, partial, j.Dev, func(mode uint32) uint32 { return mode | 0o200 }); err != nil {
+	// An item can change after it was read back, while the others still are.
+	after, err := list(ctx, top, false, fileID{})
+	if err == nil {
+		err = same(made.top, after.top, false)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check the copy again: %w", err)
+	}
+	hook("compared", "")
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Some systems don't rename a folder that isn't writable. Publish restores the permissions.
+	if mode := uint32(after.top.st.Mode) & 0o7777; mode&0o200 == 0 {
+		if err := unix.Fchmod(fd(top), mode|0o200); err != nil {
+			return nil, fmt.Errorf("make the copy writable: %w", err)
+		}
+	}
 	if err := move(entry, partial, entry, data); err != nil {
+		return nil, err
+	}
+	if err := leadsTo(entry, data, top); err != nil {
 		return nil, err
 	}
 	return files, flush(top, entry)
@@ -388,17 +412,18 @@ func (n *node) file() moves.File {
 }
 
 type copier struct {
-	ctx    context.Context
-	dev    uint64
-	top    *os.File         // of the copy
-	copied map[fileID]*node // what has several hard links, by its first name
-	buf    []byte
-	failed string // the first item with an error
+	ctx     context.Context
+	dev     uint64
+	top     *os.File         // of the copy
+	journal *os.File         // the marker, open for more lines
+	copied  map[fileID]*node // what has several hard links, by its first name
+	buf     []byte
+	failed  string // the first item with an error
 }
 
 func (c *copier) folder(in, out *os.File, n *node) error {
 	for _, child := range n.children {
-		if err := c.item(in, out, child); err != nil {
+		if err := errors.Join(c.item(in, out, child), c.double(out, child.name, child.path)); err != nil {
 			c.failed = cmp.Or(c.failed, child.path)
 			return err
 		}
@@ -415,14 +440,14 @@ func (c *copier) item(in, out *os.File, n *node) error {
 		return c.subfolder(in, out, n)
 	}
 	if first, ok := c.copied[idOf(&n.st)]; ok {
-		n.sum, n.attrs, n.acl = first.sum, first.attrs, first.acl
-		return c.hardLink(first, out, n.name)
+		n.sum, n.attrs, n.acl, n.made = first.sum, first.attrs, first.acl, first.made
+		return c.hardLink(first, out, n)
 	}
 	if n.st.Nlink > 1 {
 		c.copied[idOf(&n.st)] = n
 	}
 	if n.kind() == moves.Link {
-		return link(in, out, n)
+		return c.link(in, out, n)
 	}
 	return c.regular(in, out, n)
 }
@@ -444,20 +469,93 @@ func (c *copier) subfolder(in, out *os.File, n *node) error {
 		return err
 	}
 	defer shut(to)
+	if err := c.note(out, n, to); err != nil {
+		return err
+	}
 	if err := c.folder(from, to, n); err != nil {
 		return err
 	}
-	return finish(from, to, out, n.name, n)
+	return finish(from, to, n)
 }
 
-func link(in, out *os.File, n *node) error {
+// note writes to the marker that Copy made the open item f. It only just did, so f must be empty and
+// have no other name, or else it was replaced since.
+func (c *copier) note(dir *os.File, n *node, f *os.File) error {
+	st, err := fstat(f)
+	if err != nil {
+		return err
+	}
+	empty := st.Nlink == 1 && (n.kind() == moves.Link || st.Size == 0)
+	if n.kind() == moves.Folder {
+		found, err := names(f)
+		if err != nil {
+			return err
+		}
+		empty = len(found) == 0
+	}
+	if kindOf(&st) != kindOf(&n.st) || !empty {
+		return errors.New("it was replaced at the destination")
+	}
+	if n.made, err = identify(f, "", &st); err != nil {
+		return err
+	}
+	return c.noted(dir, n)
+}
+
+func (c *copier) noted(dir *os.File, n *node) error {
+	_, err := writeLine(c.journal, madeLine(n.made, n.path))
+	if err == nil {
+		return nil
+	}
+	// Discard would refuse it, and there is nothing in it yet.
+	if st, statErr := lstatAt(dir, n.name); statErr == nil && st.Ino == n.made.ino {
+		flags := 0
+		if n.kind() == moves.Folder {
+			flags = unix.AT_REMOVEDIR
+		}
+		_ = unix.Unlinkat(fd(dir), n.name, flags)
+	}
+	return fmt.Errorf("write to the marker: %w", err)
+}
+
+// double writes to the marker that macOS made a ._ file for an item, where a filesystem has no place for
+// attributes. Its first bytes tell it from a file that only has such a name.
+func (c *copier) double(dir *os.File, name, path string) error {
+	name = "._" + name
+	f, err := openAt(fd(dir), name, unix.O_RDONLY, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer shut(f)
+	start := make([]byte, 4)
+	if _, err := io.ReadFull(f, start); err != nil || !bytes.Equal(start, []byte{0, 5, 0x16, 7}) {
+		return nil // Discard will refuse it
+	}
+	id, err := identityOf(f)
+	if err == nil {
+		_, err = writeLine(c.journal, madeLine(id, filepath.Join(filepath.Dir(path), name)))
+	}
+	return err
+}
+
+func (c *copier) link(in, out *os.File, n *node) error {
 	if err := unix.Symlinkat(n.target, fd(out), n.name); err != nil {
 		return err
 	}
-	if !linkAttributes {
-		return finish(nil, nil, out, n.name, n)
+	to, err := openLink(out, n.name)
+	if err != nil {
+		return err
 	}
-	from, err := openAt(fd(in), n.name, unix.O_RDONLY|linkFlag, 0)
+	defer shut(to)
+	if err := c.note(out, n, to); err != nil {
+		return err
+	}
+	if !linkAttributes {
+		return finish(nil, to, n)
+	}
+	from, err := openLink(in, n.name)
 	if err != nil {
 		return err
 	}
@@ -465,12 +563,7 @@ func link(in, out *os.File, n *node) error {
 	if err := n.unchanged(from); err != nil {
 		return err
 	}
-	to, err := openAt(fd(out), n.name, unix.O_RDONLY|linkFlag, 0)
-	if err != nil {
-		return err
-	}
-	defer shut(to)
-	return finish(from, to, out, n.name, n)
+	return finish(from, to, n)
 }
 
 func (c *copier) regular(in, out *os.File, n *node) (err error) {
@@ -487,6 +580,9 @@ func (c *copier) regular(in, out *os.File, n *node) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, to.Close()) }()
+	if err := c.note(out, n, to); err != nil {
+		return err
+	}
 	if err := uncached(to); err != nil {
 		return err
 	}
@@ -494,7 +590,7 @@ func (c *copier) regular(in, out *os.File, n *node) (err error) {
 	if n.sum, err = c.hash("read", from, into(to), n); err != nil {
 		return err
 	}
-	if err := finish(from, to, out, n.name, n); err != nil {
+	if err := finish(from, to, n); err != nil {
 		return err
 	}
 	return n.unchanged(from)
@@ -522,7 +618,7 @@ func (c *copier) hash(step string, f *os.File, w io.Writer, n *node) (sum [sha25
 	return [sha256.Size]byte(h.Sum(nil)), err
 }
 
-func (c *copier) hardLink(first *node, out *os.File, name string) error {
+func (c *copier) hardLink(first *node, out *os.File, n *node) error {
 	dir, err := openFolder(c.top, ".", c.dev)
 	if err != nil {
 		return err
@@ -537,16 +633,16 @@ func (c *copier) hardLink(first *node, out *os.File, name string) error {
 		dir = next
 	}
 	defer shut(dir)
-	if err := linkat(fd(dir), first.name, fd(out), name, 0); err != nil {
+	if err := linkat(fd(dir), first.name, fd(out), n.name, 0); err != nil {
 		return fmt.Errorf("make a hard link to %q: %w", first.path, err)
 	}
-	return nil
+	return c.noted(out, n)
 }
 
 // finish gives a copy what belongs to it besides its contents, and flushes it. Folders come after
-// everything in them, because filling one changes its time. in and out are nil for a link without
-// attributes.
-func finish(in, out, parent *os.File, name string, n *node) (err error) {
+// everything in them, because filling one changes its time. All of it goes through the open copy, because
+// its name could lead to another file by now. in is nil for a link without attributes.
+func finish(in, out *os.File, n *node) (err error) {
 	if in != nil {
 		if n.attrs, err = attributes(in, out); err != nil {
 			return err
@@ -558,19 +654,14 @@ func finish(in, out, parent *os.File, name string, n *node) (err error) {
 	// A destination may refuse the owner, permissions and creation time. The check notes what is missing.
 	mode := uint32(n.st.Mode) & 0o7777
 	_, posix := n.attrs["system.posix_acl_access"]
-	if fchownat(fd(parent), name, int(n.st.Uid), int(n.st.Gid), unix.AT_SYMLINK_NOFOLLOW) != nil || n.acl || posix {
+	if chown(out, int(n.st.Uid), int(n.st.Gid)) != nil || n.acl || posix {
 		mode = narrowed(mode)
 	}
 	if n.kind() != moves.Link {
 		_ = unix.Fchmod(fd(out), mode)
 	}
-	if err := walk.Retry(func() error {
-		return unix.UtimesNanoAt(fd(parent), name, []unix.Timespec{n.st.Atim, n.st.Mtim}, unix.AT_SYMLINK_NOFOLLOW)
-	}); err != nil {
+	if err := walk.Retry(func() error { return setTimes(out, n.st.Atim, n.st.Mtim) }); err != nil {
 		return fmt.Errorf("set the time: %w", err)
-	}
-	if out == nil {
-		return nil
 	}
 	_ = setCreated(out, n.created)
 	if n.kind() == moves.Link {
@@ -680,12 +771,13 @@ func (v *verifier) item(want, got *node, dir *os.File) error {
 	}
 	var f *os.File
 	if want.kind() != moves.Link || linkAttributes {
-		flags := 0
-		if want.kind() == moves.Link {
-			flags = linkFlag
-		}
 		var err error
-		if f, err = openAt(fd(dir), got.name, unix.O_RDONLY|flags, 0); err != nil {
+		if want.kind() == moves.Link {
+			f, err = openLink(dir, got.name)
+		} else {
+			f, err = openAt(fd(dir), got.name, unix.O_RDONLY, 0)
+		}
+		if err != nil {
 			return err
 		}
 		defer shut(f)
@@ -695,6 +787,9 @@ func (v *verifier) item(want, got *node, dir *os.File) error {
 	}
 	if err := v.metadata(want, got, f); err != nil {
 		return err
+	}
+	if got.st.Ino != want.made.ino {
+		return fmt.Errorf("%q was replaced", want.path)
 	}
 	switch want.kind() {
 	case moves.Folder:

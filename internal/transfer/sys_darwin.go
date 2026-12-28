@@ -27,6 +27,27 @@ func uncached(f *os.File) error {
 	return err
 }
 
+// openLink opens a symlink itself.
+func openLink(dir *os.File, name string) (*os.File, error) {
+	return openAt(fd(dir), name, unix.O_RDONLY|linkFlag, 0)
+}
+
+// setOwner changes only the open item, whatever its name leads to by now.
+func setOwner(f *os.File, uid, gid int) error { return unix.Fchown(fd(f), uid, gid) }
+
+// setTimes changes only the open item, like setOwner.
+func setTimes(f *os.File, accessed, modified unix.Timespec) error {
+	var buf []byte
+	for _, t := range []unix.Timespec{modified, accessed} {
+		buf = binary.NativeEndian.AppendUint64(buf, uint64(t.Sec))
+		buf = binary.NativeEndian.AppendUint64(buf, uint64(t.Nsec))
+	}
+	return attrCall(syscall.SYS_FSETATTRLIST, f, 0x400|0x1000, buf) // ATTR_CMN_MODTIME and ATTR_CMN_ACCTIME
+}
+
+// born is always 0, because APFS doesn't use the number of a deleted file again.
+func born(int, string) (int64, error) { return 0, nil }
+
 // details returns the creation time and the flags of an item, without those that only say how it is stored.
 func details(_ int, _ string, st *unix.Stat_t) (created unix.Timespec, flags uint32, err error) {
 	return st.Btim, st.Flags &^ (unix.UF_COMPRESSED | unix.UF_TRACKED | unix.SF_SYNTHETIC), nil
