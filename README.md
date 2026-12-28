@@ -322,8 +322,9 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
   totals, but not in what they call eligible for cleanup. Build output is marked for its own folders, not
   for others in the project.
 - They show no cleanup command for a protected cache, nor for another one that the same command cleans. That goes by
-  the usual cache folders of each tool, whether the scan covered them or not. A cache in a folder of your own, like a
-  custom `GOMODCACHE`, only counts if it is in the scan.
+  the usual cache folders of each tool by name, whether the scan covered them or not. diskmap doesn't know a cache in a
+  folder of your own, like a custom `GOMODCACHE` or a usual folder that is a link to another drive, so protecting that
+  doesn't take the command away from the tool's other folders.
 
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.

@@ -2,12 +2,16 @@ package report
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
 )
@@ -245,5 +249,30 @@ func TestProtected_CommandOfACacheNotScanned(t *testing.T) {
 	}
 	if got, want := r.Total(Caches, 0), (Total{3, 9, 0}); got != want {
 		t.Errorf("total = %v, want %v", got, want)
+	}
+}
+
+func TestProtected_CommandWithHomeThroughALink(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, link := base+"/real", base+"/link"
+	if err := errors.Join(os.Mkdir(real, 0o755), os.Symlink(real, link)); err != nil {
+		t.Fatal(err)
+	}
+	path := build(t, now, []string{"/"}, file(link+"/.go/pkg/mod/x", 4, 1))
+	if _, err := classify.Run(t.Context(), classify.Request{Path: path, Home: link, Rules: rules, Now: now}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(t.Context(), Request{Path: path, Home: link, Rules: rules, Protected: func(path string, _ bool) string {
+		return map[string]string{real + "/go/pkg/mod": real + "/go"}[path]
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if rows := page(t, r, Caches); len(rows) != 1 || rows[0].Command != "" || !strings.Contains(rows[0].Explanation, "could also clean") {
+		t.Errorf("%+v", rows)
 	}
 }

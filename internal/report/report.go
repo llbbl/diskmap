@@ -203,9 +203,15 @@ func (r *Report) protect(ctx context.Context) error {
 	commands := map[string]string{} // the protected path that each of them could clean
 	// A protected cache counts whether the scan covered it or not, so this goes by the known places.
 	known := classify.CachePaths()
+	homes := []string{r.home}
+	if real, err := filepath.EvalSymlinks(r.home); err == nil && real != r.home {
+		homes = append(homes, real) // the config can name either
+	}
 	for _, path := range slices.Sorted(maps.Keys(known)) {
-		if kept := r.protected(filepath.Join(r.home, path), false); kept != "" && tools[known[path]] != "" {
-			commands[tools[known[path]]] = kept
+		for _, home := range homes {
+			if kept := r.protected(filepath.Join(home, path), false); kept != "" && tools[known[path]] != "" {
+				commands[tools[known[path]]] = kept
+			}
 		}
 	}
 	for _, rows := range r.rows {
