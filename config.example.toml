@@ -9,6 +9,11 @@ one_filesystem = true   # the default; false also scans drives and shares mounte
 # Cloud-synced placeholders report misleading sizes.
 exclude = ["~/Library/CloudStorage", "~/Library/Mobile Documents"]
 
+# These are scanned and reported, but diskmap never moves them, anything in them or a folder that
+# holds them, and never moves anything into them. A project is its folder.
+[protect]
+paths = []              # such as ["~/Documents/taxes", "~/Projects/app"]
+
 [rules]
 stale_days = 90         # build output is stale when its project is untouched this long
 nas_after_days = 365    # user data unused this long is offered for archive storage

@@ -78,8 +78,8 @@ func TestCheck_HealthySetupIsAllOK(t *testing.T) {
 			t.Errorf("unexpected finding %+v", f)
 		}
 	}
-	if len(findings) != 17 {
-		t.Errorf("%d findings, want 17: %+v", len(findings), findings)
+	if len(findings) != 18 {
+		t.Errorf("%d findings, want 18: %+v", len(findings), findings)
 	}
 }
 
@@ -101,6 +101,16 @@ func TestCheck_EachProblem(t *testing.T) {
 			p.Volume = func(string) (Volume, error) { return Volume{}, syscall.EIO }
 		}, Fail, "data_dir", "could not be checked", "opens in Finder"},
 		{"data_dir full", func(_ *config.Config, p *Probes) { setVolume(p, "/data", func(v *Volume) { v.Free = gib - 1 }) }, Fail, "data_dir", "is full", "Free up"},
+
+		{"protected path missing", func(c *config.Config, _ *Probes) { c.Protect.Paths = []string{"/keep"} }, Warn, "protect", "nothing is at /keep. The name stays protected", "mistyped"},
+		{"protected path in a file", func(c *config.Config, p *Probes) {
+			c.Protect.Paths = []string{"/keep"}
+			p.SameFile = func(a, _ string) (bool, error) { return false, map[bool]error{true: syscall.ENOTDIR}[a == "/keep"] }
+		}, Warn, "protect", "nothing is at /keep", "mistyped"},
+		{"protected path unreadable", func(c *config.Config, p *Probes) {
+			c.Protect.Paths = []string{"/keep"}
+			p.SameFile = func(a, _ string) (bool, error) { return false, map[bool]error{true: syscall.EACCES}[a == "/keep"] }
+		}, Fail, "protect", "/keep", "Sharing & Permissions"},
 
 		{"same move logs", func(_ *config.Config, p *Probes) {
 			p.SameFile = func(a, _ string) (bool, error) { return a == "/data", nil }
@@ -436,5 +446,20 @@ func TestFindings_MirrorWithoutRoot(t *testing.T) {
 	got := findings(Probes{Timeout: time.Minute})
 	if len(got) != 1 || got[0].Level != Fail || !strings.Contains(got[0].Message, "destinations.nas.mirror: root is not set") {
 		t.Errorf("findings %+v", got)
+	}
+}
+
+func TestCheck_ListsProtectedPaths(t *testing.T) {
+	cfg, p := healthy()
+	cfg.Protect.Paths = []string{"/keep/a", "/keep/b"}
+	p.SameFile = func(a, b string) (bool, error) { return a == b, nil }
+	var got []string
+	for _, f := range check(cfg, *p) {
+		if f.Subject == "protect" && f.Level == OK {
+			got = append(got, f.Message)
+		}
+	}
+	if len(got) != 2 || !strings.HasPrefix(got[0], "/keep/a stays") || !strings.HasPrefix(got[1], "/keep/b stays") {
+		t.Errorf("protected paths: %q", got)
 	}
 }

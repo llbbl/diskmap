@@ -24,6 +24,10 @@ type Config struct {
 		// OneFilesystem is true unless the config says otherwise.
 		OneFilesystem bool `toml:"one_filesystem"`
 	} `toml:"scan"`
+	Protect struct {
+		// Paths are files and folders that nothing may move or write into, with everything below them.
+		Paths []string `toml:"paths"`
+	} `toml:"protect"`
 	Rules        Rules                  `toml:"rules"`
 	Destinations map[string]Destination `toml:"destinations"`
 }
@@ -81,6 +85,20 @@ func Load() (*Config, error) {
 	for i, p := range cfg.Scan.Exclude {
 		if cfg.Scan.Exclude[i], err = expand(p); err != nil {
 			return nil, fmt.Errorf("config scan.exclude: %w", err)
+		}
+	}
+	// Other unknown keys are ignored, but a mistyped protection must not look like a working one.
+	for _, key := range md.Undecoded() {
+		if slices.ContainsFunc(key, func(name string) bool { return strings.HasPrefix(strings.ToLower(name), "protect") }) {
+			return nil, fmt.Errorf("config: unknown setting %s. Protected files and folders go in paths under [protect]", key)
+		}
+	}
+	for i, p := range cfg.Protect.Paths {
+		if p == "" {
+			return nil, errors.New("config protect.paths: a path is empty")
+		}
+		if cfg.Protect.Paths[i], err = expand(p); err != nil {
+			return nil, fmt.Errorf("config protect.paths: %w", err)
 		}
 	}
 	for name, d := range cfg.Destinations {

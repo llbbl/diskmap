@@ -133,6 +133,7 @@ func check(cfg *config.Config, p Probes) []Finding {
 	c.dataDir(cfg)
 	c.scanRoots(cfg.Scan.Roots)
 	c.fullDiskAccess()
+	c.protected(cfg.Protect.Paths)
 	if len(cfg.Destinations) == 0 {
 		c.add(Fail, "destinations", "none are set, so no drive was checked",
 			"Add a [destinations.<name>] section with a root to the config, and check the spelling if there is one.")
@@ -252,6 +253,25 @@ func (c *checker) fullDiskAccess() {
 	default:
 		c.add(Unknown, subject, fmt.Sprintf("could not tell whether it is on (%v)", err),
 			"Look in System Settings > Privacy & Security > Full Disk Access. The app you run diskmap from, usually your terminal, should be on.")
+	}
+}
+
+func (c *checker) protected(paths []string) {
+	const subject = "protect"
+	if len(paths) == 0 {
+		c.add(OK, subject, "no files or folders are set", "")
+	}
+	for _, path := range paths {
+		there, err := ask(c.Timeout, func() (bool, error) { return c.SameFile(path, path) })
+		switch {
+		case err != nil && !errors.Is(err, syscall.ENOTDIR):
+			c.problem(subject, path, err, fullDiskAccess, Fail)
+		case !there:
+			c.add(Warn, subject, "nothing is at "+path+". The name stays protected",
+				"Correct the path in the config if it is mistyped, connect the drive it is on, or remove the entry if you don't need it any more.")
+		default:
+			c.add(OK, subject, path+" stays where it is, with everything in it", "")
+		}
 	}
 }
 
