@@ -289,15 +289,17 @@ func TestCheck_AfterChanges(t *testing.T) {
 			w.check(os.RemoveAll(w.old))
 			w.mirror(w.home+"/Videos", w.drive+"/V")
 		}, []string{"~/Documents/old: ", "~/Videos/film: its target is now " /* and the ID differs */}},
-		"no mirror":     {func(w *world, _ string) { clear(w.cfg.Destinations["nas"].Mirror) }, []string{"no mirror in the config covers it"}},
-		"excluded":      {func(w *world, _ string) { w.cfg.Scan.Exclude = []string{w.old} }, []string{"which the config excludes"}},
-		"rules":         {func(w *world, _ string) { w.cfg.Rules.NASAfterDays++ }, []string{"[rules] in the config differ"}},
-		"drive gone":    {func(w *world, _ string) { w.check(os.Remove(w.drive)) }, []string{"destination nas at ", "it is not connected"}},
-		"drive full":    {func(w *world, _ string) { w.volume.Free = gib }, []string{"doesn't have enough room: ", "1.0 GiB free, and 1.0 GiB must stay free", "remove entries from the file"}},
-		"plain folder":  {func(w *world, _ string) { w.volume.Mounted = false }, []string{"plain folder"}},
-		"other drive":   {func(w *world, _ string) { w.volume.UUID = "U-2" }, []string{`Destination nas is now the volume with the UUID "U-2", not "U-1"`}},
-		"index deleted": {func(w *world, path string) { w.check(os.Remove(index(w, path))) }, []string{"gone or was replaced", newPlan}},
-		"index damaged": {func(w *world, path string) { w.file(index(w, path), 100, 1) }, []string{"gone or was replaced", newPlan}},
+		"no mirror":        {func(w *world, _ string) { clear(w.cfg.Destinations["nas"].Mirror) }, []string{"no mirror in the config covers it"}},
+		"excluded":         {func(w *world, _ string) { w.cfg.Scan.Exclude = []string{w.old} }, []string{"which the config excludes"}},
+		"protected":        {func(w *world, _ string) { w.cfg.Protect.Paths = []string{w.old + "/sub"} }, []string{"it contains ", "which the config protects"}},
+		"target protected": {func(w *world, _ string) { w.cfg.Protect.Paths = []string{w.drive + "/Docs"} }, []string{"its target ", "which the config protects"}},
+		"rules":            {func(w *world, _ string) { w.cfg.Rules.NASAfterDays++ }, []string{"[rules] in the config differ"}},
+		"drive gone":       {func(w *world, _ string) { w.check(os.Remove(w.drive)) }, []string{"destination nas at ", "it is not connected"}},
+		"drive full":       {func(w *world, _ string) { w.volume.Free = gib }, []string{"doesn't have enough room: ", "1.0 GiB free, and 1.0 GiB must stay free", "remove entries from the file"}},
+		"plain folder":     {func(w *world, _ string) { w.volume.Mounted = false }, []string{"plain folder"}},
+		"other drive":      {func(w *world, _ string) { w.volume.UUID = "U-2" }, []string{`Destination nas is now the volume with the UUID "U-2", not "U-1"`}},
+		"index deleted":    {func(w *world, path string) { w.check(os.Remove(index(w, path))) }, []string{"gone or was replaced", newPlan}},
+		"index damaged":    {func(w *world, path string) { w.file(index(w, path), 100, 1) }, []string{"gone or was replaced", newPlan}},
 		"index is a link": {func(w *world, path string) {
 			at := index(w, path)
 			w.check(os.Rename(at, at+"2"))

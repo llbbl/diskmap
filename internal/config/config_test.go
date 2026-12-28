@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -202,6 +203,36 @@ func TestLoad_Mirror(t *testing.T) {
 		write(t, path, "[destinations.nas]\n"+bad)
 		if _, err := Load(); err == nil {
 			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestLoad_Protect(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "c.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	for body, want := range map[string][]string{
+		"":                      nil,
+		"[protect]":             nil,
+		"[protect]\npaths = []": {},
+		"[protect]\npaths = ['~/a/', '/b/../c', '~']": {home + "/a", "/c", home},
+		"protect.paths = ['/a']\n[scan]\nroots = []":  {"/a"},
+		"[other]\nkey = 1":                            nil,
+	} {
+		write(t, path, body)
+		if cfg, err := Load(); err != nil || !slices.Equal(cfg.Protect.Paths, want) {
+			t.Errorf("%q: %+v, %v, want %q", body, cfg, err, want)
+		}
+	}
+	for _, bad := range []string{
+		"protect = ['/a']", "protect = '/a'", "[[protect]]\npaths = ['/a']", "[protect]\npaths = '/a'", "[protect]\npaths = [1]",
+		"[protect]\npaths = ['']", "[protect]\npaths = ['a']", "[protect]\npath = ['/a']", "[protect]\nprojects = ['/a']",
+		"[protected]\npaths = ['/a']", "[scan]\nprotect = ['/a']", "[destinations.nas]\nprotect = ['/a']", "[other]\nprotect.paths = ['/a']",
+	} {
+		write(t, path, bad)
+		if cfg, err := Load(); err == nil {
+			t.Errorf("%q was accepted as %+v", bad, cfg.Protect)
 		}
 	}
 }

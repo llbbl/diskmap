@@ -81,6 +81,46 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 	return nil
 }
 
+// checkNames returns an error if e would write into something protected at target, or make it.
+func (p *planner) checkNames(e Entry, target string) error {
+	keys := Keys(target)
+	for _, r := range p.reserved {
+		n := min(len(r.keys), len(keys))
+		switch {
+		case !r.target || !slices.Equal(r.keys[:n], keys[:n]):
+		case n == len(r.keys):
+			return fmt.Errorf("its target %s is in %s", e.Destination, r.what)
+		case e.Kind == Folder || slices.ContainsFunc(e.names, func(name string) bool { return nameKey(name) == r.keys[n] }):
+			return fmt.Errorf("its target %s would hold %s", e.Destination, r.what)
+		}
+	}
+	return nil
+}
+
+// checkWay does the same for where the target really is, and by the folders on the way there.
+func (p *planner) checkWay(e Entry) error {
+	target, err := Resolve(e.Destination)
+	if err != nil {
+		return fmt.Errorf("its target can't be checked: %w", err)
+	}
+	if err := p.checkNames(e, target); err != nil {
+		return err
+	}
+	for at := target; ; at = filepath.Dir(at) {
+		var st unix.Stat_t
+		if err := lstat(at, &st); err == nil {
+			if why := p.protected[idOf(&st)]; why.target {
+				return fmt.Errorf("its target %s is in %s", e.Destination, why.what)
+			}
+		} else if !walk.Gone(err) {
+			return fmt.Errorf("its target can't be checked: %w", err)
+		}
+		if at == filepath.Dir(at) {
+			return nil
+		}
+	}
+}
+
 func list(dir string) ([]string, error) {
 	f, err := os.Open(dir)
 	if err != nil {

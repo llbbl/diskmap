@@ -3,18 +3,21 @@ package rusttargets
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/plan"
 )
 
 type project struct {
@@ -27,6 +30,7 @@ type project struct {
 type runner struct {
 	dest    config.Destination
 	exclude []string
+	protect []string
 	logs    [2]string
 	out     io.Writer
 	// root is the drive found when the run started, so a drive that vanishes is noticed
@@ -59,6 +63,7 @@ func newRunner(cfg *config.Config, out io.Writer) (*runner, error) {
 	return &runner{
 		dest:    dest,
 		exclude: cfg.Scan.Exclude,
+		protect: cfg.Protect.Paths,
 		logs: [2]string{
 			filepath.Join(cfg.DataDir, "moves.jsonl"),
 			filepath.Join(filepath.Dir(cfg.Path), "moves.jsonl"),
@@ -82,7 +87,12 @@ func (r *runner) run(paths []string, apply bool) error {
 	if !ok {
 		return fmt.Errorf("destination %s is not mounted", r.dest.Root)
 	}
-	// Before prepare, which creates missing folders.
+	// Both before prepare, which creates missing folders.
+	if path, err := r.protected(r.dest.RustTargets, false); err != nil {
+		return err
+	} else if path != "" {
+		return fmt.Errorf("rust_targets %s is in %s, which the config protects", r.dest.RustTargets, path)
+	}
 	if err := r.checkContained(r.dest.RustTargets); err != nil {
 		return err
 	}
@@ -160,14 +170,21 @@ func (r *runner) handle(p project, apply bool) (int64, error) {
 		return -1, nil
 	}
 
-	src, dest, verb := target, "", "move   "
-	if st == stateCleanup {
-		src, dest, verb = old, link, "finish "
-	} else {
-		var ours bool
+	src, dest, verb, ours := target, link, "move   ", false
+	if st != stateCleanup {
 		if dest, ours, err = r.chooseDest(p); err != nil {
 			return -1, err
 		}
+	}
+	if path, err := r.protected(dest, true); err != nil {
+		return -1, err
+	} else if path != "" {
+		r.printf("skipped %s: the config protects %s, and the copy would go to %s\n", target, path, dest)
+		return -1, nil
+	}
+	if st == stateCleanup {
+		src, verb = old, "finish "
+	} else {
 		if st == stateRenamed {
 			src, verb = old, "resume "
 		} else if exists(dest) {
@@ -241,29 +258,39 @@ func (r *runner) discover(roots []string) ([]project, error) {
 	}
 	// Compared as files, not strings: the same folder can be spelled with other letter case or
 	// through /System/Volumes/Data.
-	var excluded []fs.FileInfo
-	for _, path := range append([]string{r.dest.RustTargets}, r.exclude...) {
-		info, err := os.Stat(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("check excluded folder: %w", err)
-		}
-		excluded = append(excluded, info)
+	kept := []struct {
+		why   string
+		paths []string
+		found []fs.FileInfo
+		holds map[inode]bool // projects whose target is or holds one of the paths
+	}{
+		{why: "protected", paths: r.protect},
+		{why: "excluded", paths: append([]string{r.dest.RustTargets}, r.exclude...)},
 	}
-	isExcluded := func(info fs.FileInfo) bool {
-		for _, e := range excluded {
-			if os.SameFile(e, info) {
-				return true
+	for i := range kept {
+		k := &kept[i]
+		for _, path := range k.paths {
+			info, err := os.Stat(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("check %s folder: %w", k.why, err)
+			}
+			k.found = append(k.found, info)
+		}
+		if k.holds, err = excludedTargets(k.paths); err != nil {
+			return nil, err
+		}
+	}
+	// whyKept is empty if info may be searched.
+	whyKept := func(info fs.FileInfo) string {
+		for _, k := range kept {
+			if slices.ContainsFunc(k.found, func(f fs.FileInfo) bool { return os.SameFile(f, info) }) {
+				return k.why
 			}
 		}
-		return false
-	}
-
-	keep, err := excludedTargets(append([]string{r.dest.RustTargets}, r.exclude...))
-	if err != nil {
-		return nil, err
+		return ""
 	}
 
 	var projects []project
@@ -280,10 +307,12 @@ func (r *runner) discover(roots []string) ([]project, error) {
 		}
 		if st != stateNone && !seen[inodeOf(info)] {
 			seen[inodeOf(info)] = true
-			if keep[inodeOf(info)] {
-				target, _ := paths(dir)
-				r.printf("skipped %s: it is excluded or holds something that is\n", target)
-				return nil
+			for _, k := range kept {
+				if k.holds[inodeOf(info)] {
+					target, _ := paths(dir)
+					r.printf("skipped %s: it is %s or holds something that is\n", target, k.why)
+					return nil
+				}
 			}
 			projects = append(projects, project{dir: dir})
 		}
@@ -295,19 +324,19 @@ func (r *runner) discover(roots []string) ([]project, error) {
 		if err != nil {
 			return nil, err
 		}
-		skip := false
+		skip := ""
 		for dir := root; ; dir = filepath.Dir(dir) {
 			info, err := os.Stat(dir)
 			if err != nil {
 				return nil, err
 			}
-			skip = skip || isExcluded(info)
+			skip = cmp.Or(skip, whyKept(info))
 			if dir == filepath.Dir(dir) {
 				break
 			}
 		}
-		if skip {
-			r.printf("skipped %s: excluded\n", root)
+		if skip != "" {
+			r.printf("skipped %s: %s\n", root, skip)
 			continue
 		}
 		// Naming a project means that project only, not others nested inside it.
@@ -340,7 +369,10 @@ func (r *runner) discover(roots []string) ([]project, error) {
 				r.printf("warning not searched: %v\n", err)
 				return filepath.SkipDir
 			}
-			if isExcluded(info) {
+			if why := whyKept(info); why != "" {
+				if why == "protected" {
+					r.printf("skipped %s: protected\n", path)
+				}
 				return filepath.SkipDir
 			}
 			return nil
@@ -397,6 +429,31 @@ func excludedTargets(excluded []string) (map[inode]bool, error) {
 		}
 	}
 	return found, nil
+}
+
+// protected returns the protected path that path is or is in, or that it holds if holds is set. The
+// names decide, because both can be missing.
+func (r *runner) protected(path string, holds bool) (string, error) {
+	at, err := plan.Resolve(path)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range r.protect {
+		to, err := plan.Resolve(p)
+		if err != nil {
+			return "", fmt.Errorf("check protected folder: %w", err)
+		}
+		for _, a := range []string{path, at} {
+			for _, b := range []string{p, to} {
+				a, b := plan.Keys(a), plan.Keys(b)
+				n := min(len(a), len(b))
+				if slices.Equal(a[:n], b[:n]) && (n == len(b) || holds) {
+					return p, nil
+				}
+			}
+		}
+	}
+	return "", nil
 }
 
 // projectName is the repo's name plus the path inside it, or the path below home

@@ -94,6 +94,15 @@ func resolve(path string) (at string, st unix.Stat_t, err error) {
 	return at, st, err
 }
 
+// Resolve returns where path leads, or would lead if everything on the way existed.
+func Resolve(path string) (string, error) {
+	at, _, err := resolve(path)
+	if walk.Gone(err) || errors.Is(err, errCloud) {
+		err = nil
+	}
+	return at, err
+}
+
 // source is a folder that is where the index has it.
 type source struct {
 	path  string // the short one, if macOS has two
@@ -142,7 +151,7 @@ func (p *planner) locate(path string, files bool) (source, error) {
 	if top {
 		return s, errors.New("it is the top folder of a volume")
 	}
-	keys := keysOf(s.path)
+	keys := Keys(s.path)
 	for _, r := range p.reserved {
 		if n := len(r.keys); n == len(keys) && slices.Equal(r.keys, keys) {
 			return s, errors.New("it is " + r.what)
@@ -180,10 +189,10 @@ func (p *planner) descend(path string) (places []place, top bool, err error) {
 			return nil, false, fmt.Errorf("%s is in the cloud, and a check would download it", at)
 		}
 		id, rel := idOf(&st), strings.Trim(strings.TrimPrefix(path, at), "/")
-		if what, ok := p.protected[id]; ok && rel == "" {
-			return nil, false, errors.New("it is " + what)
+		if why, ok := p.protected[id]; ok && rel == "" {
+			return nil, false, errors.New("it is " + why.what)
 		} else if ok {
-			return nil, false, errors.New("it is inside " + what)
+			return nil, false, errors.New("it is inside " + why.what)
 		}
 		top = len(places) == 0 || places[len(places)-1].id.dev != id.dev
 		places = append(places, place{id, rel})
@@ -257,10 +266,10 @@ type hardLink struct {
 func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
 	i := &inspection{planner: p, from: from, links: map[fileID]*hardLink{}, live: classify.NewLive(p.Home),
 		found: tree{large: map[report.Checked]bool{}}}
-	keys := keysOf(from.path)
+	keys := Keys(from.path)
 	for _, r := range p.reserved {
 		if len(r.keys) > len(keys) && slices.Equal(r.keys[:len(keys)], keys) {
-			i.reserved = append(i.reserved, reserved{r.keys[len(keys):], r.what})
+			i.reserved = append(i.reserved, reserved{r.keys[len(keys):], r.keep})
 		}
 	}
 	top, err := i.above()
@@ -370,11 +379,11 @@ func (i *inspection) item(in folder, rel string, st *unix.Stat_t) error {
 		}
 		return nil
 	}
-	if what, ok := i.protected[id]; ok {
-		return errors.New("it contains " + what)
+	if why, ok := i.protected[id]; ok {
+		return errors.New("it contains " + why.what)
 	}
 	for _, r := range i.reserved {
-		if len(r.keys) == strings.Count(rel, "/")+1 && slices.Equal(r.keys, keysOf(rel)) {
+		if len(r.keys) == strings.Count(rel, "/")+1 && slices.Equal(r.keys, Keys(rel)) {
 			return errors.New("it contains " + r.what)
 		}
 	}
