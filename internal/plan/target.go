@@ -61,7 +61,7 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 	}
 	taken := make(map[string]string, len(present))
 	for _, name := range present {
-		taken[nameKey(name)] = name
+		taken[NameKey(name)] = name
 	}
 	for _, name := range wanted {
 		if ctx.Err() != nil {
@@ -74,7 +74,7 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 		} else if !walk.Gone(err) {
 			return fmt.Errorf("its target can't be checked: %w", err)
 		}
-		if other, found := taken[nameKey(name)]; found {
+		if other, found := taken[NameKey(name)]; found {
 			return fmt.Errorf("its target %s differs from %s only in case or Unicode form", filepath.Join(at, name), filepath.Join(at, other))
 		}
 	}
@@ -151,7 +151,7 @@ func (e Entry) collides(o Entry) bool {
 
 var fold = cases.Fold()
 
-// nameKey is the same for names that differ only in case or Unicode form.
-func nameKey(name string) string { return norm.NFD.String(fold.String(norm.NFD.String(name))) }
+// NameKey is the same for names that differ only in case or Unicode form.
+func NameKey(name string) string { return norm.NFD.String(fold.String(norm.NFD.String(name))) }
 
-func sameName(a, b string) bool { return nameKey(a) == nameKey(b) }
+func sameName(a, b string) bool { return NameKey(a) == NameKey(b) }

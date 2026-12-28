@@ -140,7 +140,7 @@ func keysOf(path string) []string {
 	var keys []string
 	for name := range strings.SplitSeq(path, "/") {
 		if name != "" {
-			keys = append(keys, nameKey(name))
+			keys = append(keys, NameKey(name))
 		}
 	}
 	return keys
