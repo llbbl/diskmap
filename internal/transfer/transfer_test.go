@@ -655,6 +655,42 @@ func TestCopy_NotesLoss(t *testing.T) {
 	}
 }
 
+// Without its owner, a copy can have another group, which must not get more than everyone has.
+func TestCopy_OwnerNotKept(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	j.small(t)
+	must(t, os.Chmod(j.Source+"/z", 0o640), os.Chmod(j.Source+"/dir/b", 0o664), os.Chmod(j.Source, 0o550))
+	replace(t, &fchownat, func(int, string, int, int, int) error { return unix.EPERM })
+	files, err := Copy(t.Context(), j)
+	must(t, err)
+	for _, f := range files {
+		if strings.Contains(f.Lost, "permissions") != slices.Contains([]string{".", "z", "dir/b"}, f.Path) {
+			t.Errorf("%q lost %q", f.Path, f.Lost)
+		}
+	}
+	must(t, Publish(j), os.Chmod(j.Target, 0o700), Publish(j)) // as if it was stopped before the last change
+	for path, want := range map[string]fs.FileMode{"": 0o500, "/z": 0o600, "/dir/b": 0o644, "/dir": 0o755} {
+		if st, err := os.Stat(j.Target + path); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%q has the mode %v, want %v (%v)", path, st.Mode(), want, err)
+		}
+	}
+}
+
+func TestCopy_StagingOfAnotherUser(t *testing.T) {
+	j := newJob(t, plan.Folder)
+	j.small(t)
+	replace(t, &fstatat, func(dir int, name string, st *unix.Stat_t, flags int) error {
+		err := unix.Fstatat(dir, name, st, flags)
+		if name == j.ID {
+			st.Uid++
+		}
+		return err
+	})
+	if _, err := Copy(t.Context(), j); err == nil || !strings.Contains(err.Error(), "another user") || exists(j.entry()+"/marker") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestCopy_CancelledAtEveryStep(t *testing.T) {
 	steps := 0
 	hook = func(string, string) { steps++ }
@@ -757,6 +793,7 @@ func TestPublish_Refuses(t *testing.T) {
 			replace(t, &rename, func(int, string, int, string) error { return unix.ENOTSUP })
 		}, unix.ENOTSUP},
 		"unknown file in the copy": {func(t *testing.T, j *Job) { must(t, write(j.entry()+"/data/dir/new", "")) }, nil},
+		"unknown pipe in the copy": {func(t *testing.T, j *Job) { must(t, unix.Mkfifo(j.entry()+"/data/dir/new", 0o600)) }, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newJob(t, plan.Folder)
@@ -823,8 +860,14 @@ func TestPublish_SingleFilesNeverReplace(t *testing.T) {
 
 func TestDiscard_Refuses(t *testing.T) {
 	for name, prepare := range map[string]func(*testing.T, Job) error{
-		"unknown file":         func(_ *testing.T, j Job) error { return write(j.entry()+"/new", "") },
-		"unknown file in data": func(_ *testing.T, j Job) error { return write(j.entry()+"/data/dir/new", "") },
+		"unknown file":            func(_ *testing.T, j Job) error { return write(j.entry()+"/new", "") },
+		"unknown file in data":    func(_ *testing.T, j Job) error { return write(j.entry()+"/data/dir/new", "") },
+		"unknown pipe":            func(_ *testing.T, j Job) error { return unix.Mkfifo(j.entry()+"/data/dir/new", 0o600) },
+		"unknown pipe at the top": func(_ *testing.T, j Job) error { return unix.Mkfifo(j.entry()+"/new", 0o600) },
+		"unknown kind in the marker": func(_ *testing.T, j Job) error {
+			text, err := os.ReadFile(j.entry() + "/marker")
+			return errors.Join(err, write(j.entry()+"/marker", string(text)+"pipe \"new\"\n"))
+		},
 		"other kind": func(_ *testing.T, j Job) error {
 			return errors.Join(os.Remove(j.entry()+"/data/z"), os.Mkdir(j.entry()+"/data/z", 0o755))
 		},

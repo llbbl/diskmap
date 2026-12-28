@@ -52,6 +52,7 @@ var (
 	fstatat     = unix.Fstatat
 	fsetxattr   = unix.Fsetxattr
 	linkat      = unix.Linkat
+	fchownat    = unix.Fchownat
 	rename      = renameNew
 	flushOne    = func(f *os.File, drive bool) error {
 		if drive {
@@ -217,6 +218,17 @@ func (j Job) stage(root *os.File, tree *node) (entry *os.File, err error) {
 			shut(entry)
 		}
 	}()
+	// Another owner of the staging folder could replace the checked copy. The new folder shows how the
+	// destination names this user, which can differ from the local ID.
+	shared, err := fstat(staging)
+	if err != nil {
+		return nil, err
+	}
+	if own, err := lstatAt(staging, j.ID); err != nil {
+		return nil, err
+	} else if own.Uid != shared.Uid {
+		return nil, fmt.Errorf("the folder %s at the destination belongs to another user", stagingName)
+	}
 	if err := unix.Mkdirat(fd(entry), partial, 0o700); err != nil {
 		return nil, err
 	}
@@ -317,7 +329,7 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 	for line := range strings.Lines(list) {
 		kind, quoted, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 		path, err := strconv.Unquote(quoted)
-		if err != nil {
+		if err != nil || !slices.Contains([]string{string(moves.Regular), string(moves.Folder), string(moves.Link)}, kind) {
 			return nil, fmt.Errorf("the marker is damaged at %q", line)
 		}
 		s.known[partial+"/"+path], s.known[data+"/"+path] = moves.FileKind(kind), moves.FileKind(kind)
@@ -344,7 +356,8 @@ func (s *staged) complete() error {
 }
 
 func (s *staged) knows(path string, kind uint32) bool {
-	if s.known[path] == kindName(kind) {
+	// A pipe or socket has no kind, like a path that isn't listed.
+	if listed, ok := s.known[path]; ok && listed == kindName(kind) {
 		return true
 	}
 	dir, name := filepath.Split(path)
@@ -632,7 +645,7 @@ func (s *staged) publishFolder(to *os.File, name string, waiting bool) error {
 	}
 	// An earlier try may have been stopped before this.
 	if err := s.chmod(to, name, func(mode uint32) uint32 {
-		if s.mode&0o200 == 0 && mode&0o777 == s.mode&0o777|0o200 {
+		if was := mode & 0o777 &^ 0o200; mode&0o200 != 0 && (was == s.mode&0o777 || was == narrowed(s.mode)&0o777) {
 			return mode &^ 0o200
 		}
 		return mode

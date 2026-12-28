@@ -553,8 +553,9 @@ func finish(in, out, parent *os.File, name string, n *node) (err error) {
 	}
 	// A destination may refuse the owner, permissions and creation time. The check notes what is missing.
 	mode := uint32(n.st.Mode) & 0o7777
-	if unix.Fchownat(fd(parent), name, int(n.st.Uid), int(n.st.Gid), unix.AT_SYMLINK_NOFOLLOW) != nil {
-		mode &^= unix.S_ISUID | unix.S_ISGID // they would mean another user now
+	_, posix := n.attrs["system.posix_acl_access"]
+	if fchownat(fd(parent), name, int(n.st.Uid), int(n.st.Gid), unix.AT_SYMLINK_NOFOLLOW) != nil || n.acl || posix {
+		mode = narrowed(mode)
 	}
 	if n.kind() != moves.Link {
 		_ = unix.Fchmod(fd(out), mode)
@@ -575,6 +576,12 @@ func finish(in, out, parent *os.File, name string, n *node) (err error) {
 		return fmt.Errorf("flush: %w", err)
 	}
 	return nil
+}
+
+// narrowed returns the permissions for a copy that may get another owner or group, or loses an ACL. The
+// group can do no more than everyone, and nothing runs as another user.
+func narrowed(mode uint32) uint32 {
+	return mode &^ (unix.S_ISUID | unix.S_ISGID | 0o070&^(mode&0o007<<3))
 }
 
 // attributes returns a hash of each extended attribute of in, and copies them to out unless it is nil.
