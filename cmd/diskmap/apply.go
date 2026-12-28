@@ -18,7 +18,8 @@ import (
 	"github.com/llbbl/diskmap/internal/text"
 )
 
-const originalsStay = "The originals are still there. Nothing was deleted."
+// The originals can be gone without diskmap, so this only says what it did.
+const originalsUntouched = "diskmap didn't change or delete any original."
 
 // applyPlan checks a saved plan, and copies what is in it if the code for that is given.
 func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, volume volumeLookup, out io.Writer) error {
@@ -58,9 +59,7 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 
 	checked, err := apply.Check(ctx, req)
 	p := printer{home: home}
-	for _, note := range checked.Notes {
-		p.WriteString("Warning: " + text.Clean(note) + "\n") // not wrapped, so that its paths can be copied
-	}
+	p.warnings(checked.Notes)
 	p.earlier("Copied before with this file", checked.Before)
 	p.earlier("Interrupted before. The next run cleans up or finishes these first", checked.Interrupted)
 	if err != nil {
@@ -68,7 +67,7 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 		return errors.Join(applyError(ctx, "the check was stopped, and nothing was copied", err), failed)
 	}
 	if len(checked.Before) == len(file.Entries()) {
-		p.line(0, "Everything in this plan was copied before. %s", originalsStay)
+		p.line(0, "Everything in this plan was copied before.\n%s", originalsUntouched)
 		_, err = io.WriteString(out, p.String())
 		return err
 	}
@@ -102,6 +101,12 @@ func applyError(ctx context.Context, stopped string, err error) error {
 	return errors.New(text.Clean(err.Error()))
 }
 
+func (p *printer) warnings(notes []string) {
+	for _, note := range notes {
+		p.WriteString("Warning: " + text.Clean(note) + "\n") // not wrapped, so that its paths can be copied
+	}
+}
+
 func (p *printer) earlier(title string, list []moves.Move) {
 	if len(list) == 0 {
 		return
@@ -120,11 +125,13 @@ func copyPlan(ctx context.Context, req apply.Request, code string, out io.Writer
 	req.Progress = shown.progress
 	res, err := apply.Run(ctx, req, code)
 	shown.clear()
+	p := printer{home: req.Home}
+	p.warnings(res.Notes)
 	if err != nil && len(res.Before)+len(res.Copied)+len(res.Left) == 0 {
-		return fmt.Errorf("nothing was copied: %w", applyError(ctx, "stopped", err))
+		_, failed := io.WriteString(out, p.String())
+		return errors.Join(fmt.Errorf("nothing was copied: %w", applyError(ctx, "stopped", err)), failed)
 	}
 
-	p := printer{home: req.Home}
 	p.earlier("Copied before with this file", res.Before)
 	var size int64
 	for _, e := range res.Copied {
@@ -143,7 +150,7 @@ func copyPlan(ctx context.Context, req apply.Request, code string, out io.Writer
 			p.WriteString("  " + text.Clean(e.Place(p.home)) + "\n")
 		}
 	}
-	p.line(0, "%s", originalsStay)
+	p.line(0, "%s", originalsUntouched)
 	if err != nil {
 		err = applyError(ctx, "stopped before everything was copied", err)
 	}

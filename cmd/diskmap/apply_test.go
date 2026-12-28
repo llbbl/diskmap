@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -185,9 +186,10 @@ func TestApply_WrongCode(t *testing.T) {
 //go:linkname planLstat github.com/llbbl/diskmap/internal/plan.lstat
 var planLstat func(path string, st *unix.Stat_t) error
 
-func TestApply_Copies(t *testing.T) {
-	const odd = "old\x1b[2J\u202e"
-	base := planned(t, "Documents/"+odd, "Documents/other")
+// copyable is like savedPlan, with a drive that can be written to.
+func copyable(t *testing.T, folders ...string) (base, path string, volume volumeLookup) {
+	t.Helper()
+	base = planned(t, folders...)
 	real := planLstat
 	t.Cleanup(func() { planLstat = real })
 	planLstat = func(at string, st *unix.Stat_t) error { // the drive seems to be another volume
@@ -197,16 +199,102 @@ func TestApply_Copies(t *testing.T) {
 		}
 		return err
 	}
-	volume := func(root string) (mount.Volume, error) {
+	volume = func(root string) (mount.Volume, error) {
 		var st unix.Stat_t
 		err := planLstat(root, &st)
 		return mount.Volume{Mounted: true, UUID: "U-1", Device: uint64(st.Dev), Free: 100 << 30, Total: 200 << 30}, err
 	}
-	var out strings.Builder
-	if err := printPlan(t.Context(), []string{"--save"}, longAgo, volume, &out); err != nil {
+	if err := printPlan(t.Context(), []string{"--save"}, longAgo, volume, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	path := list(t, base+"/data/plans")[0]
+	return base, list(t, base+"/data/plans")[0], volume
+}
+
+// interrupted records a copy of an entry that was stopped, and returns its staging folder.
+func interrupted(t *testing.T, base, hash string, e plan.Entry) (staging string) {
+	t.Helper()
+	record, err := moves.Open(base+"/data", os.Getenv("DISKMAP_CONFIG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := record.Begin(moves.Move{Plan: hash, Entry: e.ID, Source: e.Source, DestinationName: "nas", Root: base + "/drive",
+		Destination: e.Destination, VolumeUUID: "U-1", Kind: e.Kind, Files: 1, Bytes: 1})
+	staging = base + "/drive/.diskmap-staging/" + id
+	if err := errors.Join(err, record.Close(), os.MkdirAll(staging+"/partial", 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	return staging
+}
+
+// Nothing here knows if the originals are still there, so no output may say so.
+func TestApply_OriginalGone(t *testing.T) {
+	base, path, volume := copyable(t, "Documents/old")
+	file, err := plan.Read(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	try := func(says bool, args ...string) error {
+		t.Helper()
+		var out strings.Builder
+		err := applyPlan(t.Context(), append([]string{path}, args...), longAgo, volume, &out)
+		if all := out.String() + fmt.Sprint(err); strings.Contains(all, "still there") || strings.Contains(all, "Nothing was deleted") ||
+			strings.Contains(all, "\ndiskmap didn't change or delete any original.\n") != says {
+			t.Errorf("printed\n%s", all)
+		}
+		return err
+	}
+	source, away := file.Entries()[0].Source, base+"/away"
+	interrupted(t, base, file.Hash, file.Entries()[0])
+	if err := os.Rename(source, away); err != nil {
+		t.Fatal(err)
+	}
+	if try(false) == nil || try(true, "--approve", file.Code) == nil {
+		t.Error("the plan still holds without its original")
+	}
+	if err := errors.Join(os.Rename(away, source), try(true, "--approve", file.Code), os.RemoveAll(source)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(try(true), try(true, "--approve", file.Code)); err != nil {
+		t.Errorf("copied before: %v", err)
+	}
+}
+
+func TestApply_LeftoverOfAnotherPlan(t *testing.T) {
+	base, path, volume := copyable(t, "Documents/old")
+	file, err := plan.Read(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := file.Entries()[0]
+	e.Source = "/homes/me/x\x1b[2J"
+	staging := interrupted(t, base, "other", e)
+	if err := os.WriteFile(staging+"/partial/mine", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mine := interrupted(t, base, file.Hash, file.Entries()[0])
+	if err := os.WriteFile(mine+"/partial/mine", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err = applyPlan(t.Context(), []string{path, "--approve", file.Code}, longAgo, volume, &out)
+	if err == nil || !strings.Contains(err.Error(), mine) || !strings.HasPrefix(out.String(), "Warning: an earlier copy of ") {
+		t.Errorf("%v, printed\n%s", err, out.String())
+	}
+	if err := os.Remove(mine + "/partial/mine"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{path}, {path, "--approve", file.Code}, {path, "--approve", file.Code}} {
+		var out strings.Builder
+		err := applyPlan(t.Context(), args, longAgo, volume, &out)
+		if err != nil || strings.Count(out.String(), "Warning: an earlier copy of ") != 1 || !strings.Contains(out.String(), staging) || strings.Contains(out.String(), "\x1b") {
+			t.Errorf("%v, printed\n%s", err, out.String())
+		}
+	}
+}
+
+func TestApply_Copies(t *testing.T) {
+	const odd = "old\x1b[2J\u202e"
+	base, path, volume := copyable(t, "Documents/"+odd, "Documents/other")
 	file, err := plan.Read(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
@@ -240,35 +328,26 @@ func TestApply_Copies(t *testing.T) {
 	if err := os.Rename(second, second+"2"); err != nil {
 		t.Fatal(err)
 	}
-	record, err := moves.Open(base+"/data", os.Getenv("DISKMAP_CONFIG"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := file.Entries()[0]
-	id, err := record.Begin(moves.Move{Plan: file.Hash, Entry: first.ID, Source: first.Source, DestinationName: "nas", Root: base + "/drive",
-		Destination: first.Destination, VolumeUUID: "U-1", Kind: first.Kind, Files: 1, Bytes: 1})
-	if err := errors.Join(err, record.Close(), os.MkdirAll(base+"/drive/.diskmap-staging/"+id+"/partial", 0o700)); err != nil {
-		t.Fatal(err)
-	}
+	interrupted(t, base, file.Hash, file.Entries()[0])
 	printed, err := try()
 	expect(printed+fmt.Sprint(err), err, true, "Interrupted before. The next run cleans up or finishes these first:\n", "the plan no longer holds:\n  ~/Documents/")
 	printed, err = try("--approve", file.Code)
-	expect(printed+fmt.Sprint(err), err, true, "Nothing was copied.\nNot copied:\n  ~/Documents/", "\n"+originalsStay+"\nthe plan no longer holds:\n  ~/Documents/")
+	expect(printed+fmt.Sprint(err), err, true, "Nothing was copied.\nNot copied:\n  ~/Documents/", "\n"+originalsUntouched+"\nthe plan no longer holds:\n  ~/Documents/")
 	if err := os.Rename(second+"2", second); err != nil {
 		t.Fatal(err)
 	}
 	printed, err = try("--approve", file.Code)
 	expect(printed, err, false,
 		"Copying ~/Documents/old\\x1b[2J\\u202e, 200 MiB\n  to "+base+"/drive/Docs/old\\x1b[2J\\u202e\n  Copied and checked 200 MiB in ",
-		"\nCopied and checked 2 folders with 400 MiB.\nThe originals are still there. Nothing was deleted.\n")
+		"\nCopied and checked 2 folders with 400 MiB.\n"+originalsUntouched+"\n")
 	if st, err := os.Stat(base + "/drive/Docs/other/x"); err != nil || st.Size() != 200<<20 {
 		t.Errorf("%v, %v", st, err)
 	}
 
 	printed, err = try()
-	expect(printed, err, false, "Copied before with this file:\n     200 MiB  ~/Documents/", "\nEverything in this plan was copied before. The originals are still there.")
+	expect(printed, err, false, "Copied before with this file:\n     200 MiB  ~/Documents/", "\nEverything in this plan was copied before.\n"+originalsUntouched)
 	printed, err = try("--approve", file.Code)
-	expect(printed, err, false, "Copied before with this file:\n     200 MiB  ~/Documents/", "\nEverything in this plan was copied before.\nThe originals are still there.")
+	expect(printed, err, false, "Copied before with this file:\n     200 MiB  ~/Documents/", "\nEverything in this plan was copied before.\n"+originalsUntouched)
 
 	if err := os.RemoveAll(base + "/drive/Docs/other"); err != nil {
 		t.Fatal(err)
@@ -280,7 +359,7 @@ func TestApply_Copies(t *testing.T) {
 		return longAgo(ctx, paths)
 	}, volume, &stopped)
 	if !errors.Is(err, context.Canceled) || !strings.Contains(stopped.String(), "Copied before with this file:\n     200 MiB  ~/Documents/old") ||
-		!strings.Contains(stopped.String(), "Nothing was copied.\nNot copied:\n  ~/Documents/other\nThe originals are still there.") {
+		!strings.Contains(stopped.String(), "Nothing was copied.\nNot copied:\n  ~/Documents/other\n"+originalsUntouched) {
 		t.Errorf("err = %v, printed\n%s", err, stopped.String())
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	"golang.org/x/sys/unix"
 
@@ -50,7 +49,7 @@ type Checked struct {
 	Plan        *plan.Plan   // of the entries that are left to copy, nil if there are none
 	Before      []moves.Move // what earlier runs of the same file copied
 	Interrupted []moves.Move // what an earlier run of it left, and the next one cleans up or finishes
-	Notes       []string     // what is wrong with the record of moves
+	Notes       []string     // what is wrong with the record of moves, and which copies of other plans are left over
 }
 
 // Result says how far a run got.
@@ -58,6 +57,7 @@ type Result struct {
 	Before []moves.Move // as in Checked
 	Copied []plan.Entry // in this run
 	Left   []plan.Entry // not copied, first the one that stopped the run
+	Notes  []string     // which copies of other plans are left over
 }
 
 var hook = func(step string) {} // replaced in tests
@@ -68,6 +68,7 @@ type run struct {
 	cfg     *config.Config
 	record  *moves.Record      // nil in Check
 	volumes map[string]*volume // by root, nil if none can be used there
+	notes   []string
 }
 
 // volume is what is mounted at a destination.
@@ -149,54 +150,25 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 		return res, err
 	}
 	res.Notes = list.Notes
+	defer func() { res.Notes = append(res.Notes, r.notes...) }()
 	for _, m := range list.Moves {
 		job, ok := r.job(m)
-		if !ok || m.Plan != req.File.Hash {
+		if !ok {
 			continue
 		}
-		found, staged := none, exists(job.Staging())
-		var files []moves.File
-		if m.State == moves.Verified {
-			if files, err = moves.ReadFiles(r.cfg.DataDir, r.cfg.Path, m); err != nil {
-				return res, err
+		found, err := r.preview(ctx, m, job)
+		if m.Plan != req.File.Hash {
+			if err != nil {
+				r.skipped(ctx, m, job)
 			}
-			if found, err = look(ctx, m, moves.Each(files)); err != nil {
-				return res, err
-			}
-			if found == none {
-				if waiting, err := transfer.Waiting(job); err != nil {
-					return res, err
-				} else if err := proven(m); err != nil && !waiting {
-					return res, err
-				}
-			}
+			continue
 		}
-		var rest []os.DirEntry
-		if staged {
-			// As in settle: the rest of a copy only goes to the target if a part of it is there.
-			if rest, err = os.ReadDir(job.Staging()); err != nil {
-				return res, err
-			}
-			publish := found != none && len(rest) > 0
-			if publish {
-				if why, published, err := intact(ctx, m, job, moves.Each(files)); err != nil {
-					return res, err
-				} else if why != "" && published {
-					return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, changed(m, job, why))
-				} else if why != "" {
-					found, publish = none, false // a run gives it up, and the check of the plan says what is in its place
-				}
-			}
-			if err := r.held(m, job, publish, moves.Each(files)); err != nil {
-				return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
-			}
+		if err != nil {
+			return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
 		}
-		switch {
-		case found == all:
+		if found == all {
 			res.Before = append(res.Before, m)
-		case found == some && len(rest) == 0:
-			return res, incomplete(m)
-		case staged:
+		} else if exists(job.Staging()) {
 			res.Interrupted = append(res.Interrupted, m)
 		}
 		if found != none { // the check of the plan would refuse it, because its target is taken
@@ -236,7 +208,9 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 	}()
 
 	var gone []moves.Move
-	if res.Before, gone, err = r.cleanUp(ctx); err != nil {
+	res.Before, gone, err = r.cleanUp(ctx)
+	res.Notes = r.notes
+	if err != nil {
 		return res, err
 	}
 	before := map[string]bool{}
@@ -348,10 +322,7 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	// The rest is quick, so ctx doesn't stop it.
 	if err := transfer.Publish(job); err != nil {
 		hook("not published")
-		if failed := r.unpublished(m, job, err); failed != nil {
-			err = failed
-		}
-		return false, err
+		return false, r.unpublished(m, job, files, err)
 	}
 	hook("published")
 	if err := transfer.Discard(job); err != nil {

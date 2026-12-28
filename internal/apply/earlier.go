@@ -45,6 +45,11 @@ func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error
 			continue
 		}
 		found, err := r.settle(ctx, m, job)
+		if err != nil && m.Plan != r.File.Hash {
+			// The run of its own plan says why. If only the removal failed, the record has it as failed now.
+			r.skipped(ctx, m, job)
+			continue
+		}
 		if err == nil && found == none {
 			err = proven(m)
 		}
@@ -59,6 +64,13 @@ func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error
 		}
 	}
 	return before, gone, nil
+}
+
+// skipped notes an interrupted copy of another plan that is left over. If ctx is why, nothing is wrong with it.
+func (r *run) skipped(ctx context.Context, m moves.Move, job transfer.Job) {
+	if ctx.Err() == nil {
+		r.notes = append(r.notes, fmt.Sprintf("an earlier copy of %q from another plan was interrupted, and what is left of it stays. Its staging folder is %q", m.Source, job.Staging()))
+	}
 }
 
 // proven returns an error if nothing shows that the drive of a copy that is gone is the one it was on.
@@ -83,26 +95,33 @@ func (r *run) giveUp(m moves.Move, job transfer.Job) error {
 			return nil
 		}
 	}
-	if err := transfer.Discard(job); err != nil {
-		return fmt.Errorf("the rest of the copy stays in %q: %w", job.Staging(), err)
+	return stays(job, transfer.Discard(job))
+}
+
+// disposable returns the error with which giveUp would refuse, and changes nothing.
+func disposable(job transfer.Job) error {
+	asked := errors.New("only asked")
+	job.Discarding = func() error { return asked }
+	if err := transfer.Discard(job); !errors.Is(err, asked) {
+		return stays(job, err)
 	}
 	return nil
 }
 
+func stays(job transfer.Job, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("the rest of the copy stays in %q: %w", job.Staging(), err)
+}
+
 // settle ends a move that was interrupted. If it is one of this file, all or none say whether its copy is
 // at the target. In every other case, there is nothing more to do, and it returns some.
-func (r *run) settle(stop context.Context, m moves.Move, job transfer.Job) (extent, error) {
+func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (extent, error) {
 	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
-	// A move of another plan stays as it is where one of this plan is an error.
-	leave := func(err error) (extent, error) {
-		if mine {
-			return some, err
-		}
-		return some, nil
-	}
 	if staged {
 		if err := r.held(m, job, false, nil); err != nil {
-			return leave(err)
+			return some, err
 		}
 	}
 	switch {
@@ -111,59 +130,86 @@ func (r *run) settle(stop context.Context, m moves.Move, job transfer.Job) (exte
 	case m.State == moves.Failed, !mine && !staged:
 		return some, nil
 	}
-	// ctx isn't for this: stopping between two steps would only leave the same work for the next run.
-	ctx := context.Background()
-	found, err := look(ctx, m, r.record.Files(m.ID))
-	if err != nil && !mine {
-		return some, nil // the run of the other plan will say why
-	} else if err != nil {
-		return some, err
-	}
-	if found == none {
-		waiting, err := transfer.Waiting(job)
+	if staged {
+		rest, err := os.ReadDir(job.Staging())
 		if err != nil {
-			return some, err
-		} else if waiting {
-			return some, r.giveUp(m, job)
+			return some, unread(m, job, err)
 		}
-	} else if staged {
 		// Discard removes the marker last, so Publish was done with a staging folder that is empty.
-		if left, err := os.ReadDir(job.Staging()); err != nil {
-			return some, err
-		} else if len(left) > 0 {
-			// Only reading the files again can take long, so only that stops with the run.
-			if why, published, err := intact(stop, m, job, r.record.Files(m.ID)); err != nil {
-				return leave(err)
-			} else if why != "" && published {
-				return leave(changed(m, job, why))
-			} else if why != "" {
-				return some, r.giveUp(m, job) // something else has its place, so the check of the plan refuses it
+		if len(rest) > 0 {
+			if found, err := leftover(ctx, m, job, r.record.Files(m.ID)); err != nil {
+				return some, err
+			} else if found == none {
+				return some, r.giveUp(m, job)
 			}
 			if err := r.held(m, job, true, r.record.Files(m.ID)); err != nil {
-				return leave(err)
+				return some, err
 			}
-			// It only goes on with what it had begun. If something else is in the way, it changes nothing.
 			if err := transfer.Publish(job); err != nil {
-				return some, r.unpublished(m, job, err)
+				return some, unfinished(m, job, err)
 			}
 		}
 		if err := transfer.Discard(job); err != nil {
 			return some, fmt.Errorf("%q was not removed: %w", job.Staging(), err)
 		}
-		if !mine {
-			return some, nil
-		}
-		if found, err = look(ctx, m, r.record.Files(m.ID)); err != nil {
+	}
+	if !mine {
+		return some, nil
+	}
+	// Only leftover reads whole files, so only that stops with ctx. The rest is quick, and stopping between
+	// two steps would leave the same work for the next run.
+	return finished(context.Background(), m, r.record.Files(m.ID))
+}
+
+// preview says how much of a move is at its target, or will be after settle. It finds the errors of settle and
+// cleanUp that show without writing, and changes nothing. As with settle, some is for all moves of other plans.
+func (r *run) preview(ctx context.Context, m moves.Move, job transfer.Job) (extent, error) {
+	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
+	if !mine && !staged {
+		return some, nil
+	}
+	if staged {
+		if err := r.held(m, job, false, nil); err != nil {
 			return some, err
+		}
+	}
+	if m.State != moves.Verified {
+		return none, disposable(job)
+	}
+	files, err := moves.ReadFiles(r.cfg.DataDir, r.cfg.Path, m)
+	if err != nil {
+		return some, err
+	}
+	if staged {
+		rest, err := os.ReadDir(job.Staging())
+		if err != nil {
+			return some, unread(m, job, err)
+		}
+		if len(rest) > 0 {
+			found, err := leftover(ctx, m, job, moves.Each(files))
+			if err != nil || found == none {
+				return found, err
+			}
+			return found, r.held(m, job, true, moves.Each(files))
 		}
 	}
 	if !mine {
 		return some, nil
 	}
-	if found == some {
-		return some, incomplete(m)
+	found, err := finished(ctx, m, moves.Each(files))
+	if err == nil && found == none {
+		err = proven(m)
 	}
-	return found, nil
+	return found, err
+}
+
+// finished returns all or none for a copy that has no staging folder, or an error if it was changed.
+func finished(ctx context.Context, m moves.Move, files iter.Seq2[moves.File, error]) (extent, error) {
+	found, err := look(ctx, m, files)
+	if err == nil && found == some {
+		err = incomplete(m)
+	}
+	return found, err
 }
 
 // held returns an error if the config protects what ending m changes: its staging folder and, with
@@ -197,18 +243,21 @@ func (r *run) held(m moves.Move, job transfer.Job, publish bool, files iter.Seq2
 		job.Staging(), kept, m.Destination)
 }
 
-// unpublished gives up a move after err from Publish, and returns nil if that works. If all of the copy has
-// left the staging folder, that stays, so that no run trusts the target without publishing again.
-func (r *run) unpublished(m moves.Move, job transfer.Job, err error) error {
-	if waiting, failed := transfer.Waiting(job); failed != nil {
-		return also(err, failed)
-	} else if waiting {
-		if failed := r.giveUp(m, job); failed != nil {
-			return also(err, failed)
-		}
-		return nil
+// unpublished gives up a move after err from Publish, and returns what to tell. Once a part of the copy
+// has left the staging folder, the rest stays there.
+func (r *run) unpublished(m moves.Move, job transfer.Job, files []moves.File, err error) error {
+	where, failed := transfer.Inspect(job)
+	if failed != nil {
+		return unfinished(m, job, err)
 	}
-	return fmt.Errorf("%w. The next run tries again. If that fails too, you can delete %q by hand", err, job.Staging())
+	if all, failed := whole(m, moves.Each(files), where); failed != nil || !all {
+		return unfinished(m, job, err)
+	}
+	return also(err, r.giveUp(m, job))
+}
+
+func unfinished(m moves.Move, job transfer.Job, err error) error {
+	return fmt.Errorf("%w. The next run looks at it again, and finishes it if it can. Until then, keep %s", err, places(m, job))
 }
 
 func incomplete(m moves.Move) error {
@@ -320,88 +369,151 @@ func look(ctx context.Context, m moves.Move, files iter.Seq2[moves.File, error])
 	return none, nil
 }
 
-// intact returns why the rest of a copy can't go to its target, or nothing if every recorded file is as
-// recorded in one place: at the target, or in the staging folder. It reads the files there again, because
-// the size and time of a file survive a change of its content. published is whether a part of the copy
-// has left the staging folder, so that it can't just be made again.
-func intact(ctx context.Context, m moves.Move, job transfer.Job, files iter.Seq2[moves.File, error]) (why string, published bool, err error) {
-	say := func(format string, path string) {
-		if why == "" {
-			why = fmt.Sprintf(format, path)
+// leftover says how much of a checked copy has left its staging folder: none, or if Publish can finish it, some
+// or all. The error is for a copy that must stay as it is.
+func leftover(ctx context.Context, m moves.Move, job transfer.Job, files iter.Seq2[moves.File, error]) (extent, error) {
+	where, err := transfer.Inspect(job)
+	if differs := (transfer.Changed{}); errors.As(err, &differs) {
+		return some, changed(m, job, err.Error())
+	} else if err != nil {
+		return some, unread(m, job, err)
+	}
+	if all, err := whole(m, files, where); err != nil {
+		return some, err
+	} else if all {
+		return none, nil
+	}
+	found, why, err := intact(ctx, m, job, files, where)
+	if ctx.Err() != nil {
+		return some, ctx.Err()
+	} else if err != nil {
+		return some, unread(m, job, err)
+	} else if why != "" {
+		return some, changed(m, job, why)
+	}
+	return found, nil
+}
+
+// whole reports whether every recorded file is still staged. A Finder file can be missing. But single files are
+// published one by one, so if one is at the target then, that may be it.
+func whole(m moves.Move, files iter.Seq2[moves.File, error], where map[string]transfer.Place) (bool, error) {
+	for f, err := range files {
+		if err != nil {
+			return false, err
+		}
+		if where[f.Path] != transfer.Staged && (!finder(f) || m.Kind == plan.Files && exists(filepath.Join(m.Destination, f.Path))) {
+			return false, nil
 		}
 	}
+	return true, nil
+}
+
+// intact returns whether all or some of a copy is at its target, and why Publish can't finish it, or nothing
+// if every recorded file is as recorded in one place. It reads the staged files again, because the size and
+// time of a file survive a change of its content.
+func intact(ctx context.Context, m moves.Move, job transfer.Job, files iter.Seq2[moves.File, error], where map[string]transfer.Place) (found extent, why string, err error) {
 	p, err := open(m)
 	if err != nil {
-		return "", false, err
+		return some, "", err
 	}
 	defer func() { _ = p.root.Close() }() // it was only read
 	staged, err := filepath.Rel(m.Root, job.Checked())
 	if err != nil {
-		return "", false, err
+		return some, "", err
 	}
-	for _, path := range []string{p.above(m), staged} {
-		if there, err := p.way(path); err != nil {
-			return "", false, err
-		} else if there == some {
-			return fmt.Sprintf("%q is not a folder of that drive", filepath.Join(m.Root, path)), true, nil
-		}
-	}
+	found = all
 	for f, err := range files {
 		if err = errors.Join(err, ctx.Err()); err != nil {
-			return "", false, err
-		}
-		here, err := p.has(filepath.Join(p.target, f.Path), f)
-		if err != nil {
-			return "", false, err
-		}
-		there, err := p.has(filepath.Join(staged, f.Path), f)
-		if err != nil {
-			return "", false, err
+			return some, "", err
 		}
 		if f.Kind == moves.Folder {
-			if here != all && there != all {
-				say("the folder %q is neither at the target nor in the staging folder", f.Path)
+			// What is below may be behind a link now, so nothing there can be looked at.
+			if where[f.Path] == transfer.Nowhere {
+				return some, fmt.Sprintf("the folder %q is neither at the target nor in the staging folder", f.Path), nil
 			}
 			continue
 		}
-		// With its copy still in the staging folder, what has its name at the target is something else.
-		published = published || there == none && (here != none || !finder(f))
+		here, err := p.has(filepath.Join(p.target, f.Path), f)
+		if err != nil {
+			return some, "", err
+		}
+		there, err := p.has(filepath.Join(staged, f.Path), f)
+		if err != nil {
+			return some, "", err
+		}
+		if there != none {
+			found = some
+		}
 		switch {
 		case there == some:
-			say("%q in the staging folder is not what was copied", f.Path)
+			return some, fmt.Sprintf("%q in the staging folder is not what was copied", f.Path), nil
 		case there == all && here != none:
-			say("something else is at the target as %q, and its copy is still in the staging folder", f.Path)
-		case here == some:
-			say("%q at the target is not what was copied", f.Path)
+			return some, fmt.Sprintf("something else is at the target as %q, and its copy is still in the staging folder", f.Path), nil
+		case here == some, here == all && where[f.Path] != transfer.Published && !finder(f):
+			return some, fmt.Sprintf("%q at the target is not what was copied", f.Path), nil
 		case here == none && there == none && !finder(f):
-			say("%q is neither at the target nor in the staging folder", f.Path)
-		case there == all && f.Kind == moves.Regular && why == "":
-			if sum, err := digest(p.root, filepath.Join(staged, f.Path)); err != nil {
-				return "", false, err
+			return some, fmt.Sprintf("%q is neither at the target nor in the staging folder", f.Path), nil
+		case there == all && f.Kind == moves.Regular:
+			if sum, err := digest(ctx, p.root, filepath.Join(staged, f.Path)); err != nil {
+				return some, "", err
 			} else if sum != f.SHA256 {
-				say("%q in the staging folder has other content than what was copied", f.Path)
+				return some, fmt.Sprintf("%q in the staging folder has other content than what was copied", f.Path), nil
 			}
 		}
 	}
-	return why, published, nil
+	return found, "", nil
 }
 
-func digest(root *os.Root, path string) (sum [sha256.Size]byte, err error) {
+func digest(ctx context.Context, root *os.Root, path string) (sum [sha256.Size]byte, err error) {
 	f, err := root.Open(path)
 	if err != nil {
 		return sum, err
 	}
 	defer func() { _ = f.Close() }() // it was only read
 	h := sha256.New()
-	_, err = io.Copy(h, f)
+	_, err = io.Copy(h, stoppable{ctx, f})
 	return [sha256.Size]byte(h.Sum(nil)), err
+}
+
+// stoppable stops with ctx in the middle of a file, because a large one takes minutes.
+type stoppable struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (s stoppable) Read(b []byte) (int, error) {
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return s.Reader.Read(b)
 }
 
 // changed is the error for an interrupted copy that is no longer what was recorded.
 func changed(m moves.Move, job transfer.Job, why string) error {
-	return fmt.Errorf("it was interrupted and can't be finished, because %s. Nothing was changed, and the original is still there. "+
-		"Either put that right, or to have it copied again, delete %q and what this copy put at %q by hand. Then run this again",
-		why, job.Staging(), m.Destination)
+	return fmt.Errorf("it was interrupted and can't be finished, because %s. Nothing was changed. %s", why, keep(m, job))
+}
+
+// unread is for an interrupted copy that couldn't be looked at, so nothing is known to be wrong with it.
+func unread(m moves.Move, job transfer.Job, err error) error {
+	return fmt.Errorf("it was interrupted, and what is left of it in %q or at %q can't be read now: %w. Nothing was changed. The next run tries again",
+		job.Staging(), m.Destination, err)
+}
+
+// keep says nothing about the original, because it can be gone, and what is left of the copy the last one. It is
+// the same if only the marker is left: without it, a replaced file with the recorded size and time would pass.
+func keep(m moves.Move, job transfer.Job) string {
+	return fmt.Sprintf("Keep %s, and make sure that an intact copy of every affected file exists before you remove anything. "+
+		"Only then, to have it copied again, delete that staging folder by hand and make a new plan with: diskmap plan --save. "+
+		"It says if something is still in the way at the target. Don't approve this plan again after that, "+
+		"because without the staging folder it can take what is at the target for its copy", places(m, job))
+}
+
+// places names what there is of an interrupted copy.
+func places(m moves.Move, job transfer.Job) string {
+	if !exists(m.Destination) {
+		return fmt.Sprintf("%q", job.Staging())
+	}
+	return fmt.Sprintf("both %q and what is at %q", job.Staging(), m.Destination)
 }
 
 func device(st fs.FileInfo) uint64 { return uint64(st.Sys().(*syscall.Stat_t).Dev) }

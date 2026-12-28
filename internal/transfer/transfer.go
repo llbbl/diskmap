@@ -635,17 +635,93 @@ func (s *staged) below(dir *os.File, name, path string, ino uint64, do purpose) 
 	return s.walk(f, path, do)
 }
 
-// Waiting reports whether the staging folder still has the copy, or a part of it. Single files can be at
-// the target already, and Discard only notices those that nobody has replaced.
-func Waiting(j Job) (bool, error) {
-	for _, name := range []string{data, partial} {
-		if _, err := os.Lstat(filepath.Join(j.Staging(), name)); err == nil {
-			return true, nil
-		} else if !walk.Gone(err) {
-			return false, err
+// Place is where an item of a checked copy is.
+type Place int
+
+const (
+	Nowhere   Place = iota // or something else has taken its place
+	Staged                 // in the folder Checked
+	Published              // at the target
+)
+
+// Changed is an error of Inspect about something that isn't as Copy and Publish left it. Every other error is
+// about reading, and can pass by itself.
+type Changed struct{ error }
+
+func (e Changed) Unwrap() error { return e.error }
+
+// Inspect returns the place of each item of a checked copy by its path below the source, and changes
+// nothing. Another item with the same name, size and time doesn't count. It returns an error if the staging
+// folder has anything that Copy didn't make.
+func Inspect(j Job) (map[string]Place, error) {
+	root, err := j.open()
+	if err != nil {
+		return nil, err
+	}
+	defer shut(root)
+	where, err := j.inspect(root)
+	var number unix.Errno
+	// These two are for a link or a file where a folder should be.
+	if err != nil && (!errors.As(err, &number) || number == unix.ELOOP || number == unix.ENOTDIR) {
+		err = Changed{err}
+	}
+	return where, err
+}
+
+func (j Job) inspect(root *os.File) (where map[string]Place, err error) {
+	s, err := j.staged(root)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	for _, it := range s.known {
+		if it.id == (identity{}) { // which a checked copy has for each item
+			return nil, errors.New("the marker of the staging folder is damaged")
 		}
 	}
-	return false, nil
+	if err := s.walk(s.dir, "", check); err != nil {
+		return nil, err
+	}
+	if s.found[partial] {
+		return nil, errors.New("the staged copy is not complete")
+	}
+	where = map[string]Place{}
+	note := func(at Place) {
+		for path := range s.found {
+			if rel, err := filepath.Rel(data, path); err == nil && filepath.IsLocal(rel) && where[rel] == Nowhere {
+				where[rel] = at
+			}
+		}
+	}
+	note(Staged)
+	// With all of it staged, what is on the way to the target says nothing about the copy.
+	if s.found[data] && (j.Kind == plan.Folder || len(s.missing()) == 0) {
+		return where, nil
+	}
+	way, err := j.way()
+	if err != nil {
+		return nil, err
+	}
+	to, err := j.reach(way)
+	if errors.Is(err, fs.ErrNotExist) {
+		return where, nil
+	} else if err != nil {
+		return nil, err
+	}
+	defer shut(to)
+	if j.Kind == plan.Folder {
+		if id, err := identityOf(to); err != nil {
+			return nil, err
+		} else if id != s.known[data].id {
+			return where, nil
+		}
+		s.found[data] = true
+	}
+	if err := s.walk(to, data, find); err != nil {
+		return nil, err
+	}
+	note(Published)
+	return where, nil
 }
 
 // Discard removes the staged copy of a move, or what is left of it. It removes nothing if there is
@@ -677,7 +753,7 @@ func Discard(j Job) (err error) {
 		return byHand(err)
 	}
 	if s.found[data] {
-		if err := j.unpublished(root, s); err != nil {
+		if err := j.unpublished(s); err != nil {
 			return err
 		}
 	}
@@ -727,7 +803,7 @@ func byHand(err error) error {
 }
 
 // unpublished returns an error if single files of the move are at the target already.
-func (j Job) unpublished(root *os.File, s *staged) error {
+func (j Job) unpublished(s *staged) error {
 	gone := len(s.missing())
 	if j.Kind != plan.Files || gone == 0 {
 		return nil
@@ -736,7 +812,7 @@ func (j Job) unpublished(root *os.File, s *staged) error {
 	if err != nil {
 		return err
 	}
-	to, err := j.follow(root, way, false)
+	to, err := j.reach(way)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
@@ -754,8 +830,9 @@ func (j Job) unpublished(root *os.File, s *staged) error {
 
 // Publish moves the checked copy to its target without replacing anything. Copy must have succeeded.
 // If Publish fails or is interrupted, it can be repeated: it goes on where it stopped. It returns nil
-// only if everything is at the target. The marker stays until Discard. A folder must hold nothing else
-// when it is published, but a repeated call accepts other files there, because it can be in use by then.
+// only if everything is at the target, except for a regular .DS_Store that is gone. The marker stays until
+// Discard. A folder must hold nothing else when it is published, but a repeated call accepts other files
+// there, because it can be in use by then.
 func Publish(j Job) (err error) {
 	defer func() {
 		if err != nil {
@@ -855,9 +932,8 @@ func free(dir *os.File, wanted ...string) error {
 	return nil
 }
 
-// reaches returns an error unless way still leads from Root to the open folder to. A folder that is
-// renamed or moved away takes what is open in it along.
-func (j Job) reaches(way []string, to *os.File) error {
+// reach opens the folder that way leads to from Root. Unlike follow, it only reads.
+func (j Job) reach(way []string) (*os.File, error) {
 	at, err := j.open()
 	for _, name := range way {
 		if err != nil {
@@ -869,7 +945,17 @@ func (j Job) reaches(way []string, to *os.File) error {
 		at = next
 	}
 	if err != nil {
-		return fmt.Errorf("the way to %q: %w", filepath.Join(way...), err)
+		return nil, fmt.Errorf("the way to %q: %w", filepath.Join(way...), err)
+	}
+	return at, nil
+}
+
+// reaches returns an error unless way still leads from Root to the open folder to. A folder that is
+// renamed or moved away takes what is open in it along.
+func (j Job) reaches(way []string, to *os.File) error {
+	at, err := j.reach(way)
+	if err != nil {
+		return err
 	}
 	defer shut(at)
 	return leadsTo(at, ".", to)
