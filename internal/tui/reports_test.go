@@ -420,7 +420,7 @@ func TestReports_AnotherKeyStopsTheSearch(t *testing.T) {
 	a.press("3")
 	a.seekRow("old-shop")
 	find := a.send(key("enter"))
-	a.shows("Looking for the folder")
+	a.shows("Looking for the row")
 	a.press("g")
 	sel := a.open.sel
 	a.settle(find)
@@ -519,6 +519,7 @@ func TestReports_FitsAndIsSafe(t *testing.T) {
 	a.press("3")
 	for range 12 {
 		check(`\x1b[3J`, `~/bad\x1b[2J\r\n\u202egpj`)
+		a.send(tea.WindowSizeMsg{Width: 300, Height: 60}) // where down leads to the next row
 		a.press("down")
 	}
 	a.send(tea.WindowSizeMsg{Width: 300, Height: 60})
@@ -584,7 +585,7 @@ func TestFind_AsksAgainAfterASwap(t *testing.T) {
 	a.press("3")
 	a.seekRow("old-shop")
 	row := a.report.sections[a.report.at.section].rows[a.report.at.row]
-	find := a.open.find(row.Dir, row.Path, false)
+	find := a.open.find(goal{dir: row.Dir, path: row.Path})
 	classified(t, path)
 	a.settle(a.openScan(path)) // closes the reader that find is about to ask
 	a.settle(find)

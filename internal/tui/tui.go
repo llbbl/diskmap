@@ -127,6 +127,8 @@ type model struct {
 	target   *target        // what to show in it, nil for all of it
 	open     *tree          // the selected scan, which only the user replaces
 	report   *reports       // on the open scan, nil until the user wants to see it
+	files    *reports       // the list of large old files, nil unless Reports shows it
+	days     int64          // the age that the user chose for it, 0 for nas_after_days
 	preview  *preview       // nil unless Reports shows one
 	saving   *preview       // whose plan is being saved, until the page has shown how that ended
 	closing  sync.WaitGroup // reports, comparisons and previews
@@ -242,8 +244,8 @@ func (m *model) follow() {
 	m.page, m.scroll, m.back = browsePage, 0, homePage
 }
 
-// reveal shows a folder of the open scan in Browse. Esc leads from there to the page back.
-func (m *model) reveal(dir int64, path string, inside bool, back page) tea.Cmd {
+// reveal shows a folder or file of the open scan in Browse. Esc leads from there to the page back.
+func (m *model) reveal(to goal, back page) tea.Cmd {
 	// Another scan that is still being opened must not take the place of this one.
 	if m.target != nil || m.pending != m.open.path {
 		m.opening++
@@ -251,7 +253,7 @@ func (m *model) reveal(dir int64, path string, inside bool, back page) tea.Cmd {
 	}
 	cmd := m.show(browsePage)
 	m.back = back
-	return tea.Batch(cmd, m.open.find(dir, path, inside))
+	return tea.Batch(cmd, m.open.find(to))
 }
 
 func closeReader(r *index.Reader) tea.Cmd {
@@ -404,12 +406,15 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		m.open = newTree(msg.path, msg.reader)
 		cmds = append(cmds, m.open.load(m.open.root, 0, pageSize))
 	}
+	listed, planned := m.files != nil, m.preview != nil
 	m.dropReport()
-	planned := m.preview != nil
 	m.dropPreview() // its folder IDs and last uses are from the file that was open
 	m.follow()
 	if m.page == reportsPage {
 		cmds = append(cmds, m.loadReport())
+		if listed && msg.same {
+			cmds = append(cmds, m.loadFiles())
+		}
 		if planned && msg.same {
 			cmds = append(cmds, m.loadPreview())
 		}
@@ -421,7 +426,7 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		if m.page == browsePage {
 			m.back = historyPage
 		}
-		cmds = append(cmds, m.open.find(to.dir, to.path, to.open))
+		cmds = append(cmds, m.open.find(goal{dir: to.dir, path: to.path, open: to.open}))
 	}
 	return tea.Batch(cmds...)
 }
@@ -493,6 +498,9 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		case reportsPage:
 			if m.preview != nil {
 				return tea.Batch(m.refresh(), m.loadPreview())
+			}
+			if m.files != nil {
+				return tea.Batch(m.refresh(), m.loadFiles())
 			}
 			return tea.Batch(m.refresh(), m.loadReport())
 		case historyPage:

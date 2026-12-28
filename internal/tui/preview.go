@@ -209,7 +209,7 @@ func (m *model) previewKey(key string) tea.Cmd {
 	switch {
 	case key != "enter":
 	case sel.folder != nil:
-		return m.reveal(sel.folder.dir, sel.folder.path, sel.folder.open, reportsPage)
+		return m.reveal(goal{dir: sel.folder.dir, path: sel.folder.path, open: sel.folder.open}, reportsPage)
 	case sel.more:
 		v.shown, v.skip = v.shown+pageSize, 0
 	}
@@ -218,12 +218,12 @@ func (m *model) previewKey(key string) tea.Cmd {
 
 func (m *model) previewView() (lines []string, focus int, hints string) {
 	v := m.preview
-	hints = "esc report  ↑↓ move  enter show in Browse  s save  r check again  ? help  q quit"
+	hints = "esc back  ↑↓ move  enter show in Browse  s save  r check again  ? help  q quit"
 	switch {
 	case errors.Is(v.err, index.ErrReplaced):
-		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to check what is there now, or esc for the report."), -1, "esc report  r check again  ? help  q quit"
+		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to check what is there now, or esc to go back."), -1, "esc back  r check again  ? help  q quit"
 	case v.err != nil:
-		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to try again, or esc for the report."), -1, "esc report  r try again  ? help  q quit"
+		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to try again, or esc to go back."), -1, "esc back  r try again  ? help  q quit"
 	case v.plan == nil:
 		return m.wrap("Checking the folders on the disk… This can take a while. Esc stops it."), -1, "esc stop  ? help  tab next page  q quit"
 	}

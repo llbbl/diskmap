@@ -29,6 +29,13 @@ func (t *Total) count(f index.File) {
 	t.Allocated += f.Allocated
 }
 
+// Windows returns the numbers of days to compare, the shortest first: the usual ones and days.
+func Windows(days int64) []int64 {
+	all := []int64{90, 180, 365, days}
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
 type inode struct{ dev, ino uint64 }
 
 // dateLinks gives each hard link in files the newest time that the index has for any of its names,
@@ -91,9 +98,7 @@ func (r *Report) loadFiles(ctx context.Context, nodes []node, large []index.File
 		return cmp.Or(cmp.Compare(b.Allocated, a.Allocated), cmp.Compare(a.path, b.path))
 	})
 
-	days := []int64{90, 180, 365, r.days}
-	slices.Sort(days)
-	for _, d := range slices.Compact(days) {
+	for _, d := range Windows(r.days) {
 		r.windows = append(r.windows, window{days: d})
 	}
 	seen := map[inode]*Row{} // nil if the file has no row

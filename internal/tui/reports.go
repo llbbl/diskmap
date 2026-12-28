@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -26,9 +28,11 @@ const firstRows = 10
 var (
 	shownSections = []report.Section{report.Stale, report.Unclear, report.Caches, report.Unused, report.Review}
 	loadSections  = []report.Section{report.Stale, report.Unclear, report.Caches, report.Review, report.Unused}
+	fileSections  = []report.Section{report.LargeFiles}
 )
 
-// reports is the report on the open scan. Commands take turns using it, off the UI loop.
+// reports is the report on the open scan, or the list of its large old files. Commands take turns
+// using it, off the UI loop.
 type reports struct {
 	ctx      context.Context // ends when the report is dropped
 	cancel   context.CancelFunc
@@ -36,15 +40,19 @@ type reports struct {
 	file     fs.FileInfo // that Browse has open, because rows lead there by folder ID
 	home     string
 	lastUsed report.LastUsed
+	days     int64   // since the last change of a file in the list
+	ages     []int64 // that days can be, nil in the report
 
 	mu     sync.Mutex
 	report *report.Report // guarded by mu, nil until the first command opens it
 
 	// The rest belongs to the UI loop.
-	about    []string // nil until the report is open
-	err      error    // why it can't be opened
-	sections map[report.Section]*section
-	at       spot
+	shown, loads []report.Section
+	about        []string // nil until the report is open
+	err          error    // why it can't be opened
+	sections     map[report.Section]*section
+	at           spot
+	skip         int // lines of the selected block that are scrolled past, if it doesn't fit
 }
 
 // section holds the rows that are loaded so far, and what was true after loading them.
@@ -80,24 +88,49 @@ func (m *model) loadReport() tea.Cmd {
 	if m.open == nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	v := &reports{ctx: ctx, cancel: cancel, path: m.open.path, file: m.open.reader.File(), lastUsed: m.lastUsed,
-		sections: map[report.Section]*section{}, at: top}
-	m.report = v
-	if v.home, v.err = os.UserHomeDir(); v.err != nil {
-		return nil
-	}
+	m.report = m.newReports()
+	m.report.shown, m.report.loads = shownSections, loadSections
+	return m.report.next()
+}
+
+// loadFiles starts over with the list of large old files. The report stays as it is behind it.
+func (m *model) loadFiles() tea.Cmd {
+	m.dropFiles()
+	m.scroll = 0
+	v := m.newReports()
+	m.files = v
+	v.shown, v.loads = fileSections, fileSections
+	c, err := m.open.reader.Classification()
+	v.days, v.ages = cmp.Or(m.days, c.Rules.NASAfterDays), report.Windows(c.Rules.NASAfterDays)
+	v.err = cmp.Or(v.err, err)
 	return v.next()
 }
 
-// dropReport stops what the report is doing and closes it after that. This isn't a tea.Cmd,
-// because those may never run if the program ends right now.
+func (m *model) newReports() *reports {
+	ctx, cancel := context.WithCancel(context.Background())
+	v := &reports{ctx: ctx, cancel: cancel, path: m.open.path, file: m.open.reader.File(), lastUsed: m.lastUsed,
+		sections: map[report.Section]*section{}, at: top}
+	v.home, v.err = os.UserHomeDir()
+	return v
+}
+
 func (m *model) dropReport() {
-	v := m.report
+	m.dropFiles()
+	m.end(m.report)
+	m.report = nil
+}
+
+func (m *model) dropFiles() {
+	m.end(m.files)
+	m.files = nil
+}
+
+// end stops what a report is doing and closes it after that. This isn't a tea.Cmd, because those
+// may never run if the program ends right now.
+func (m *model) end(v *reports) {
 	if v == nil {
 		return
 	}
-	m.report = nil
 	v.cancel()
 	m.closing.Go(func() {
 		v.mu.Lock()
@@ -110,7 +143,10 @@ func (m *model) dropReport() {
 
 // next loads the first rows of a section that has none yet.
 func (v *reports) next() tea.Cmd {
-	for _, s := range loadSections {
+	if v.err != nil {
+		return nil
+	}
+	for _, s := range v.loads {
 		if v.sections[s] == nil {
 			v.sections[s] = &section{}
 			return v.load(s, firstRows)
@@ -142,7 +178,11 @@ func (v *reports) read(msg *reportMsg, offset, limit int) error {
 		if err != nil {
 			return err
 		}
-		if v.report, err = report.Open(v.ctx, report.Request{Path: v.path, File: v.file, Home: v.home, Rules: cfg.Rules, LastUsed: v.lastUsed}); err != nil {
+		req := report.Request{Path: v.path, File: v.file, Home: v.home, Rules: cfg.Rules, LastUsed: v.lastUsed}
+		if v.ages != nil {
+			req.Files = &report.FileSearch{Days: v.days, Destinations: cfg.Destinations}
+		}
+		if v.report, err = report.Open(v.ctx, req); err != nil {
 			return err
 		}
 	}
@@ -161,8 +201,8 @@ func (v *reports) read(msg *reportMsg, offset, limit int) error {
 }
 
 func (m *model) reported(msg reportMsg) tea.Cmd {
-	v := m.report
-	if msg.reports != v {
+	v := msg.reports
+	if v != m.report && v != m.files {
 		return nil
 	}
 	if msg.about == nil {
@@ -175,13 +215,16 @@ func (m *model) reported(msg reportMsg) tea.Cmd {
 	v.about = msg.about
 	msg.rows = append(v.sections[msg.id].rows, msg.rows...)
 	*v.sections[msg.id] = msg.section
+	if msg.id == v.at.section {
+		v.skip = 0 // another block can be where the cursor is
+	}
 	return v.next()
 }
 
 // spots lists where the cursor can be once the report is open, and the position where it is.
 func (v *reports) spots() (spots []spot, at int) {
 	spots = append(spots, top)
-	for _, id := range shownSections {
+	for _, id := range v.shown {
 		s := v.sections[id]
 		if !s.shown(id) {
 			continue
@@ -206,30 +249,51 @@ func (s *section) shown(id report.Section) bool {
 }
 
 func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
-	v := m.report
-	if key == "p" && v != nil && v.err == nil {
+	v := cmp.Or(m.files, m.report)
+	switch {
+	case m.files != nil && (key == "esc" || key == "f"):
+		m.dropFiles()
+		m.scroll = 0
+		return true, nil
+	case v == nil || v.err != nil:
+		return false, nil
+	case key == "p":
 		return true, m.loadPreview()
-	}
-	if v == nil || v.about == nil {
+	case key == "f":
+		return true, m.loadFiles()
+	case key == "d" && m.files != nil:
+		m.days = v.ages[(slices.Index(v.ages, v.days)+1)%len(v.ages)]
+		return true, m.loadFiles()
+	case v.about == nil:
 		return false, nil
 	}
 	spots, at := v.spots()
-	if to, ok := move(key, at, len(spots), m.pageStep()); ok {
-		v.at = spots[to]
+	v.at = spots[at]
+	_, from, to := m.reportLines(v)
+	if m.scrollIn(key, &v.skip, to-from) {
 		return true, nil
 	}
-	if key != "enter" || spots[at].row < 0 {
+	if to, ok := move(key, at, len(spots), m.pageStep()); ok {
+		if to != at {
+			v.at, v.skip = spots[to], 0
+		}
+		return true, nil
+	}
+	if key != "enter" || v.at.row < 0 {
 		return false, nil
 	}
-	v.at = spots[at]
 	s := v.sections[v.at.section]
 	if v.at.row < len(s.rows) {
 		row := s.rows[v.at.row]
-		return true, m.reveal(row.Dir, row.Path, row.FilesOnly, reportsPage)
+		if row.Section == report.LargeFiles {
+			return true, m.reveal(goal{dir: row.Dir, path: filepath.Dir(row.Path), file: filepath.Base(row.Path)}, reportsPage)
+		}
+		return true, m.reveal(goal{dir: row.Dir, path: row.Path, open: row.FilesOnly}, reportsPage)
 	}
 	if s.loading {
 		return true, nil
 	}
+	v.skip = 0
 	return true, v.load(v.at.section, pageSize)
 }
 
@@ -237,39 +301,55 @@ func (m *model) reports() (lines []string, focus int, hints string) {
 	if m.preview != nil {
 		return m.previewView()
 	}
-	v := m.report
-	hints = "? help  ↑↓ move  enter show in Browse  p plan  r again  tab next page  q quit"
+	v, back := cmp.Or(m.files, m.report), ""
+	hints = "? help  ↑↓ move  enter show in Browse  f large files  p plan  r again  q quit"
+	if m.files != nil {
+		back = "esc report  "
+		hints = back + "↑↓ move  enter show in Browse  d next age  r again  ? help  q quit"
+	}
 	switch {
 	case v == nil && m.pending != "":
 		return []string{"Loading…"}, -1, hints
 	case v == nil:
 		return m.wrap("No scan is open.", "Press 4 to choose one, or 6 to make one."), -1, "? help  tab next page  q quit"
 	case errors.Is(v.err, index.ErrUnclassified) && m.classifies(v.path):
-		return m.wrap("This scan is being classified. The report is here after that."), -1, "? help  tab next page  q quit"
+		return m.wrap("This scan is being classified. The report is here after that."), -1, back + "? help  tab next page  q quit"
 	case errors.Is(v.err, index.ErrUnclassified):
 		return m.wrap("This scan is not classified yet, so there is nothing to report. Browse still shows all of it.", "",
-			"To classify it, run: "+clean(classify.Command(v.path)), "Then press r."), -1, "? help  r try again  tab next page  q quit"
+			"To classify it, run: "+clean(classify.Command(v.path)), "Then press r."), -1, back + "? help  r try again  tab next page  q quit"
 	case v.err != nil:
-		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to try again, or 5 for Doctor."), -1, "? help  r try again  tab next page  q quit"
+		return m.wrap(bad.Render("Problem: ")+errText(v.err), "Press r to try again, or 5 for Doctor."), -1, back + "? help  r try again  tab next page  q quit"
+	case v.about == nil && m.files != nil:
+		return m.wrap("Large files not modified for more than " + count(v.days, "day") + ": reading the scan and checking when they were last used… This can take several seconds."),
+			-1, back + "d next age  ? help  tab next page  q quit"
 	case v.about == nil:
 		return []string{"Reading the scan…"}, -1, hints
 	}
+	lines, from, to := m.reportLines(v)
+	return lines, m.focus(v.skip, from, to), hints
+}
+
+// reportLines returns the whole page, and which of its lines are selected. The notes of a section
+// belong to the block before them, so that the cursor reaches them.
+func (m *model) reportLines(v *reports) (lines []string, from, to int) {
 	spots, at := v.spots()
 	sel := spots[at]
-	focus = -1
 	add := func(at spot, block []string) {
 		if at == sel {
-			// Half of the screen is below the focus, so this shows more of a long block.
-			focus = len(lines) + min(len(block)/2, max(0, m.height-7)/2)
+			from, to = len(lines), len(lines)+len(block)
 		}
 		lines = append(lines, withCursor(block, at == sel, at.row < 0 && at != top)...)
 	}
+	note := report.SizeNote
+	if v.ages != nil {
+		note = report.FilesNote
+	}
 	var about []string
-	for _, line := range append(slices.Clone(v.about), report.SizeNote) {
+	for _, line := range append(slices.Clone(v.about), note) {
 		about = append(about, m.indent(0, clean(line))...)
 	}
 	add(top, about)
-	for _, id := range shownSections {
+	for _, id := range v.shown {
 		s := v.sections[id]
 		if !s.shown(id) {
 			if id == report.Unused {
@@ -279,21 +359,26 @@ func (m *model) reports() (lines []string, focus int, hints string) {
 			continue
 		}
 		lines = append(lines, "")
-		add(spot{id, -1}, m.indent(0, clean(s.title)))
-		for _, note := range s.above {
-			lines = append(lines, m.indent(4, clean(note))...)
+		blocks := [][]string{m.indent(0, clean(s.title))}
+		notes := func(notes []string) {
+			last := &blocks[len(blocks)-1]
+			for _, note := range notes {
+				*last = append(*last, m.indent(4, clean(note))...)
+			}
 		}
+		notes(s.above)
 		for i, row := range s.rows {
-			add(spot{id, i}, m.reportRow(row, spot{id, i} == sel))
+			blocks = append(blocks, m.reportRow(row, spot{id, i} == sel))
 		}
 		if s.err != nil || s.more != "" {
-			add(spot{id, len(s.rows)}, m.indent(2, s.rest()))
+			blocks = append(blocks, m.indent(2, s.rest()))
 		}
-		for _, note := range s.below {
-			lines = append(lines, m.indent(4, clean(note))...)
+		notes(s.below)
+		for i, block := range blocks {
+			add(spot{id, i - 1}, block)
 		}
 	}
-	return lines, focus, hints
+	return lines, from, to
 }
 
 // withCursor puts the cursor before a block if it is selected, or else the space for it.
