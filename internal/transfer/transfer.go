@@ -232,21 +232,21 @@ func (j Job) way() ([]string, error) {
 
 // stage makes the staging folder of the move and an empty folder in it for the copy, top. The marker
 // lists all that will be copied, so that Discard knows what belongs to it, and is on the disk before any
-// of it.
-func (j Job) stage(root *os.File, tree *node) (entry, top *os.File, err error) {
+// of it. It stays open for more lines, because its name could lead to another file later.
+func (j Job) stage(root *os.File, tree *node) (entry, top, journal *os.File, err error) {
 	if err := unix.Mkdirat(fd(root), stagingName, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, nil, fmt.Errorf("create the staging folder: %w", err)
+		return nil, nil, nil, fmt.Errorf("create the staging folder: %w", err)
 	}
 	staging, err := openFolder(root, stagingName, j.Dev)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer shut(staging)
 	if err := unix.Mkdirat(fd(staging), j.ID, 0o700); err != nil {
-		return nil, nil, fmt.Errorf("create the staging folder of move %s: %w", j.ID, err)
+		return nil, nil, nil, fmt.Errorf("create the staging folder of move %s: %w", j.ID, err)
 	}
 	if entry, err = openFolder(staging, j.ID, j.Dev); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	opened := []*os.File{entry} // a return with an error clears the results
 	defer func() {
@@ -260,28 +260,29 @@ func (j Job) stage(root *os.File, tree *node) (entry, top *os.File, err error) {
 	// destination names this user, which can differ from the local ID.
 	shared, err := fstat(staging)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if own, err := lstatAt(staging, j.ID); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	} else if own.Uid != shared.Uid {
-		return nil, nil, fmt.Errorf("the folder %s at the destination belongs to another user", stagingName)
+		return nil, nil, nil, fmt.Errorf("the folder %s at the destination belongs to another user", stagingName)
 	}
 	if err := unix.Mkdirat(fd(entry), partial, 0o700); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if top, err = openFolder(entry, partial, j.Dev); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	opened = append(opened, top)
 	id, err := identityOf(top)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	f, err := openAt(fd(entry), newMarker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o600)
+	f, err := openAt(fd(entry), newMarker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_APPEND, 0o600)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	opened = append(opened, f)
 	w := bufio.NewWriter(f)
 	_, _ = fmt.Fprintln(w, j.title()) // Flush returns the first error
 	_, _ = fmt.Fprintf(w, "%o\n", uint32(tree.st.Mode)&0o7777)
@@ -291,13 +292,13 @@ func (j Job) stage(root *os.File, tree *node) (entry, top *os.File, err error) {
 		}
 	})
 	_, _ = w.WriteString(madeLine(id, "."))
-	if err := errors.Join(w.Flush(), flushOne(f, false), f.Close()); err != nil {
-		return nil, nil, fmt.Errorf("write the marker: %w", err)
+	if err := errors.Join(w.Flush(), flushOne(f, false)); err != nil {
+		return nil, nil, nil, fmt.Errorf("write the marker: %w", err)
 	}
 	if err := move(entry, newMarker, entry, marker); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return entry, top, flush(entry, staging, root)
+	return entry, top, f, flush(entry, staging, root)
 }
 
 // madeLine is what the marker gets for each item once it is there. Without it, Discard refuses the item.
@@ -320,10 +321,8 @@ func move(from *os.File, name string, to *os.File, newName string) error {
 
 // item is something that belongs to the move.
 type item struct {
-	kind   moves.FileKind
-	id     identity // zero if Copy didn't get to it
-	any    bool     // the identity isn't known, only for the marker and an empty folder without one
-	double bool     // a ._ file in which macOS keeps attributes, which the source doesn't have
+	kind moves.FileKind
+	id   identity // zero if Copy didn't get to it
 }
 
 // staged is the staging folder of a move, with everything that belongs in it.
@@ -358,7 +357,7 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 	if s.dir, err = openFolder(s.parent, j.ID, j.Dev); err != nil {
 		return nil, err
 	}
-	text, err := readMarker(s.dir, marker)
+	text, id, err := readMarker(s.dir, marker)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, j.unmarked(s)
 	} else if err != nil {
@@ -374,7 +373,7 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 		return nil, fmt.Errorf("the marker is damaged at %q", mode)
 	}
 	s.marked, s.mode = true, uint32(bits)
-	s.known[marker] = item{kind: moves.Regular, any: true}
+	s.known[marker] = item{moves.Regular, id}
 	s.known[partial], s.known[data] = item{kind: moves.Folder}, item{kind: moves.Folder}
 	for line := range strings.Lines(list) {
 		if !strings.HasSuffix(line, "\n") {
@@ -389,8 +388,16 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 
 // unmarked is for a Copy that was stopped before the marker was complete, so before it copied anything.
 func (j Job) unmarked(s *staged) error {
-	s.known[partial] = item{kind: moves.Folder, any: true}
-	text, err := readMarker(s.dir, newMarker)
+	if st, err := lstatAt(s.dir, partial); err == nil {
+		id, err := identify(s.dir, partial, &st)
+		if err != nil {
+			return err
+		}
+		s.known[partial] = item{moves.Folder, id}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	text, id, err := readMarker(s.dir, newMarker)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
@@ -399,26 +406,27 @@ func (j Job) unmarked(s *staged) error {
 	if title := j.title() + "\n"; !strings.HasPrefix(text, title) && !strings.HasPrefix(title, text) {
 		return fmt.Errorf("%q in the staging folder doesn't belong to the move", newMarker)
 	}
-	s.known[newMarker] = item{kind: moves.Regular, any: true}
+	s.known[newMarker] = item{moves.Regular, id}
 	return nil
 }
 
-func readMarker(dir *os.File, name string) (string, error) {
+func readMarker(dir *os.File, name string) (string, identity, error) {
 	f, err := openAt(fd(dir), name, unix.O_RDONLY, 0)
 	if err != nil {
-		return "", err
+		return "", identity{}, err
 	}
 	defer shut(f)
 	if st, err := fstat(f); err != nil {
-		return "", err
+		return "", identity{}, err
 	} else if kindOf(&st) != unix.S_IFREG {
-		return "", errors.New("the marker is not a file")
+		return "", identity{}, errors.New("the marker is not a file")
 	}
 	text, err := io.ReadAll(f)
 	if err != nil {
-		return "", fmt.Errorf("read the marker: %w", err)
+		return "", identity{}, fmt.Errorf("read the marker: %w", err)
 	}
-	return string(text), nil
+	id, err := identityOf(f)
+	return string(text), id, err
 }
 
 // read adds what a line of the marker says to known.
@@ -440,10 +448,7 @@ func (s *staged) read(line string) error {
 	if kind == "made" {
 		var listed bool
 		if it, listed = s.known[filepath.Join(partial, path)]; !listed {
-			if !strings.HasPrefix(filepath.Base(path), "._") {
-				return errors.New("it isn't listed")
-			}
-			it = item{kind: moves.Regular, double: true}
+			return errors.New("it isn't listed")
 		}
 		it.id = id
 	} else if !slices.Contains([]moves.FileKind{moves.Regular, moves.Folder, moves.Link}, it.kind) {
@@ -455,8 +460,8 @@ func (s *staged) read(line string) error {
 
 // missing returns what the marker lists and walk didn't come across, neither in data nor at the target.
 func (s *staged) missing() (paths []string) {
-	for path, it := range s.known {
-		if path, ok := strings.CutPrefix(path, data+"/"); ok && !it.double && !s.found[data+"/"+path] {
+	for path := range s.known {
+		if path, ok := strings.CutPrefix(path, data+"/"); ok && !s.found[data+"/"+path] {
 			paths = append(paths, path)
 		}
 	}
@@ -477,11 +482,23 @@ func (s *staged) owns(dir *os.File, name, path string, st *unix.Stat_t) (bool, e
 	if !ok || it.kind != kindName(kindOf(st)) {
 		return false, nil
 	}
-	if it.any {
-		return true, nil
-	}
 	id, err := identify(dir, name, st)
 	return err == nil && id == it.id, err
+}
+
+// still returns an error unless name in dir is the item that belongs at path. It comes right before a
+// rename or removal, because the item can have been replaced since walk saw it.
+func (s *staged) still(dir *os.File, name, path string) error {
+	st, err := lstatAt(dir, name)
+	if err != nil {
+		return err
+	}
+	if ours, err := s.owns(dir, name, path, &st); err != nil {
+		return err
+	} else if !ours {
+		return fmt.Errorf("%q was replaced", path)
+	}
+	return nil
 }
 
 // purpose says what walk does with an item.
@@ -529,6 +546,11 @@ func (s *staged) walk(dir *os.File, rel string, do purpose) error {
 		}
 		if do != remove || path == marker {
 			continue
+		}
+		if flags != 0 {
+			if err := s.still(dir, name, path); err != nil {
+				return err
+			}
 		}
 		if err := unix.Unlinkat(fd(dir), name, flags); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove %q: %w", path, err)
@@ -585,6 +607,9 @@ func Discard(j Job) (err error) {
 		if err := j.unpublished(root, s); err != nil {
 			return err
 		}
+		if err := s.still(s.dir, data, data); err != nil {
+			return err
+		}
 		// What is only half there must not look like a checked copy.
 		if err := move(s.dir, data, s.dir, partial); err != nil {
 			return err
@@ -601,9 +626,15 @@ func Discard(j Job) (err error) {
 		if err := flush(s.dir); err != nil {
 			return err
 		}
+		if err := s.still(s.dir, marker, marker); err != nil {
+			return err
+		}
 		if err := unix.Unlinkat(fd(s.dir), marker, 0); err != nil {
 			return err
 		}
+	}
+	if err := leadsTo(s.parent, j.ID, s.dir); err != nil {
+		return err
 	}
 	if err := unix.Unlinkat(fd(s.parent), j.ID, unix.AT_REMOVEDIR); err != nil {
 		return err
@@ -757,7 +788,7 @@ func (j Job) reaches(way []string, to *os.File) error {
 		at = next
 	}
 	if err != nil {
-		return fmt.Errorf("the way to the target: %w", err)
+		return fmt.Errorf("the way to %q: %w", filepath.Join(way...), err)
 	}
 	defer shut(at)
 	return leadsTo(at, ".", to)
@@ -771,6 +802,9 @@ func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) e
 		}
 		hook("publish", name)
 		if err := j.reaches(way, to); err != nil {
+			return err
+		}
+		if err := s.still(s.dir, data, data); err != nil {
 			return err
 		}
 		if err := move(s.dir, data, to, name); err != nil {
@@ -788,13 +822,10 @@ func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) e
 	} else if id != s.known[data].id {
 		return errors.New("the folder at the target is not the copy")
 	}
-	if !waiting {
-		if err := s.walk(at, data, find); err != nil {
-			return err
-		}
-		if err := s.complete(); err != nil {
-			return err
-		}
+	// What was there before the rename says nothing about now.
+	s.found = map[string]bool{}
+	if err := errors.Join(s.walk(at, data, find), s.complete()); err != nil {
+		return err
 	}
 	if err := s.restore(at); err != nil {
 		return err
@@ -846,6 +877,9 @@ func (j Job) publishFiles(s *staged, to *os.File, way []string, waiting bool) er
 		if err := j.reaches(way, to); err != nil {
 			return err
 		}
+		if err := s.still(from, name, filepath.Join(data, name)); err != nil {
+			return err
+		}
 		if err := move(from, name, to, name); err != nil {
 			return err
 		}
@@ -856,6 +890,9 @@ func (j Job) publishFiles(s *staged, to *os.File, way []string, waiting bool) er
 	}
 	s.found = map[string]bool{}
 	if err := errors.Join(s.walk(to, data, find), s.complete(), j.reaches(way, to)); err != nil {
+		return err
+	}
+	if err := s.still(s.dir, data, data); err != nil {
 		return err
 	}
 	if err := unix.Unlinkat(fd(s.dir), data, unix.AT_REMOVEDIR); err != nil {

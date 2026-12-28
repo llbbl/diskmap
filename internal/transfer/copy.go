@@ -311,23 +311,14 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	tree := listed.top
 	hook("listed", "")
 
-	entry, top, err := j.stage(root, tree)
+	entry, top, journal, err := j.stage(root, tree)
 	if err != nil {
 		return nil, err
 	}
 	defer shut(entry)
 	defer shut(top)
-	journal, err := openAt(fd(entry), marker, unix.O_WRONLY|unix.O_APPEND, 0)
-	if err != nil {
-		return nil, err
-	}
 	defer shut(journal)
 	c := &copier{ctx: ctx, dev: j.Dev, top: top, journal: journal, copied: map[fileID]*node{}, buf: make([]byte, 1<<20)}
-	for _, name := range []string{marker, partial} {
-		if err := c.double(entry, name, "../"+name); err != nil {
-			return nil, err
-		}
-	}
 	if err := c.folder(source, top, tree); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			err = fmt.Errorf("the destination already has this name, maybe in another spelling: %w", err)
@@ -395,10 +386,11 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	if err := move(entry, partial, entry, data); err != nil {
 		return nil, err
 	}
-	if err := leadsTo(entry, data, top); err != nil {
+	if err := flush(top, entry); err != nil {
 		return nil, err
 	}
-	return files, flush(top, entry)
+	// Nobody could find or remove the copy if one of these had been replaced.
+	return files, errors.Join(leadsTo(entry, data, top), leadsTo(entry, marker, journal), j.reaches([]string{stagingName, j.ID}, entry))
 }
 
 func (n *node) file() moves.File {
@@ -423,7 +415,7 @@ type copier struct {
 
 func (c *copier) folder(in, out *os.File, n *node) error {
 	for _, child := range n.children {
-		if err := errors.Join(c.item(in, out, child), c.double(out, child.name, child.path)); err != nil {
+		if err := c.item(in, out, child); err != nil {
 			c.failed = cmp.Or(c.failed, child.path)
 			return err
 		}
@@ -516,28 +508,6 @@ func (c *copier) noted(dir *os.File, n *node) error {
 		_ = unix.Unlinkat(fd(dir), n.name, flags)
 	}
 	return fmt.Errorf("write to the marker: %w", err)
-}
-
-// double writes to the marker that macOS made a ._ file for an item, where a filesystem has no place for
-// attributes. Its first bytes tell it from a file that only has such a name.
-func (c *copier) double(dir *os.File, name, path string) error {
-	name = "._" + name
-	f, err := openAt(fd(dir), name, unix.O_RDONLY, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	defer shut(f)
-	start := make([]byte, 4)
-	if _, err := io.ReadFull(f, start); err != nil || !bytes.Equal(start, []byte{0, 5, 0x16, 7}) {
-		return nil // Discard will refuse it
-	}
-	id, err := identityOf(f)
-	if err == nil {
-		_, err = writeLine(c.journal, madeLine(id, filepath.Join(filepath.Dir(path), name)))
-	}
-	return err
 }
 
 func (c *copier) link(in, out *os.File, n *node) error {
@@ -633,6 +603,11 @@ func (c *copier) hardLink(first *node, out *os.File, n *node) error {
 		dir = next
 	}
 	defer shut(dir)
+	if st, err := lstatAt(dir, first.name); err != nil {
+		return err
+	} else if st.Ino != first.made.ino {
+		return fmt.Errorf("%q was replaced at the destination", first.path)
+	}
 	if err := linkat(fd(dir), first.name, fd(out), n.name, 0); err != nil {
 		return fmt.Errorf("make a hard link to %q: %w", first.path, err)
 	}
