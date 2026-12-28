@@ -14,15 +14,12 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/llbbl/diskmap/internal/apply"
-	"github.com/llbbl/diskmap/internal/mount"
-	"github.com/llbbl/diskmap/internal/moves"
 	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/text"
 )
 
-// Earlier runs can have removed originals, and so can anyone else, so this is only about the run that prints it.
-const originalsUntouched = "This run didn't change or delete any original."
+const originalsUntouched = apply.Untouched
 
 // applyPlan checks a saved plan, or if the code for that is given, copies what is in it or removes the originals of
 // what was copied.
@@ -58,7 +55,7 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	}
 	file, err := plan.Read(ctx, path)
 	if err != nil {
-		return applyError(ctx, "the check was stopped, and nothing was copied or removed", err)
+		return apply.Explain(ctx, "the check was stopped, and nothing was copied or removed", err)
 	}
 	req := apply.Request{File: file, Home: home, LastUsed: lastUsed, Volume: volume}
 	if approve != nil {
@@ -71,116 +68,45 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	checked, err := apply.Check(ctx, req)
 	command := "  diskmap apply '" + strings.ReplaceAll(text.Clean(path), "'", `'\''`) + "' "
 	p := printer{home: home}
-	p.warnings(checked.Notes)
-	p.earlier("Interrupted. A run finishes these, or cleans up if the originals pass its check", checked.Interrupted, nil)
-	switch {
-	case err != nil:
-		err = applyError(ctx, "the check was stopped, and nothing was copied", err)
-	case len(checked.Before) == len(file.Entries()):
-		p.line(0, "Everything in this plan was copied before.\n%s", originalsUntouched)
-	default:
-		if checked.Plan != nil {
+	p.lines(checked.Earlier(home))
+	if err != nil {
+		err = apply.Explain(ctx, "the check was stopped, and nothing was copied", err)
+	} else {
+		lines, code := checked.Approval(file)
+		if code != "" && checked.Plan != nil {
 			p.plan(checked.Plan)
-			p.line(0, "\nThe plan still holds. Approval code: %s", file.Code)
-		} else {
-			p.line(0, "Approval code: %s", file.Code)
 		}
-		p.line(0, "The code changes when the file changes. To copy the entries and keep the originals, run:")
-		p.WriteString(command + "--approve " + file.Code + "\n")
+		p.withCode(lines, code, "To copy the entries and keep the originals, run:", command+"--approve ")
 	}
-	p.removable(checked, volume, command)
+	if lines := checked.Removals(home, volume); len(lines) > 0 {
+		if p.Len() > 0 && !strings.HasSuffix(p.String(), "\n\n") {
+			p.WriteString("\n")
+		}
+		p.withCode(lines, checked.RemovalCode, "To delete the originals, run:", command+"--remove ")
+	}
 	_, failed := io.WriteString(out, p.String())
 	return errors.Join(err, failed)
 }
 
-// removable lists what the removal code covers, which doesn't depend on how the rest of the check went.
-func (p *printer) removable(checked apply.Checked, volume volumeLookup, command string) {
-	if len(checked.Removable) == 0 {
+func (p *printer) lines(lines []apply.Line) {
+	for _, l := range lines {
+		if l.Whole {
+			p.WriteString(strings.Repeat(" ", l.Indent) + l.Text + "\n")
+		} else {
+			p.line(l.Indent, "%s", l.Text)
+		}
+	}
+}
+
+// withCode writes lines, and if there is a code, also use after the last one and the command with the code.
+func (p *printer) withCode(lines []apply.Line, code, use, command string) {
+	if code == "" {
+		p.lines(lines)
 		return
 	}
-	if p.Len() > 0 && !strings.HasSuffix(p.String(), "\n\n") {
-		p.WriteString("\n")
-	}
-	volumes := map[string]mount.Volume{} // by root, because a drive that is gone can take long to answer
-	away := func(m moves.Move) bool {
-		if m.State == moves.Done {
-			return false
-		}
-		v, known := volumes[m.Root]
-		if !known {
-			if found, err := volume(m.Root); err == nil {
-				v = found
-			}
-			volumes[m.Root] = v
-		}
-		return !v.Mounted || v.UUID != m.VolumeUUID
-	}
-	list := slices.Clone(checked.Removable)
-	slices.Reverse(list) // the oldest first, as in the output of a run
-	p.copied("Recorded as copied. A removal deletes the originals that still match their copy", list, away)
-	if checked.RemovalCode == "" {
-		return
-	}
-	p.line(0, "For each entry, a removal reads all of the copy again first, and each original right before it deletes it. "+
-		"That takes about as long as the copy did. What doesn't match stays.")
-	p.line(0, "After removal the archive has the only copy. Local Time Machine snapshots can hold the space for about a day.")
-	p.line(0, "\nRemoval code: %s", checked.RemovalCode)
-	p.line(0, "The code changes when another entry is copied. To delete the originals, run:")
-	p.WriteString(command + "--remove " + checked.RemovalCode + "\n")
-}
-
-// applyError says why a check or a run ended early. The error can hold names from the disk.
-func applyError(ctx context.Context, stopped string, err error) error {
-	var refused plan.Refused
-	switch {
-	case errors.As(err, &refused):
-		var why strings.Builder
-		for _, reason := range refused {
-			why.WriteString("\n  " + text.Clean(reason))
-		}
-		return errors.New("the plan no longer holds:" + why.String())
-	case ctx.Err() != nil && err.Error() == ctx.Err().Error():
-		return fmt.Errorf("%s: %w", stopped, ctx.Err())
-	case ctx.Err() != nil:
-		return errors.New(stopped + ": " + text.Clean(err.Error()))
-	}
-	return errors.New(text.Clean(err.Error()))
-}
-
-func (p *printer) warnings(notes []string) {
-	for _, note := range notes {
-		p.WriteString("Warning: " + text.Clean(note) + "\n") // not wrapped, so that its paths can be copied
-	}
-}
-
-// copied lists moves by what became of their originals. title is for those that no removal has touched.
-func (p *printer) copied(title string, list []moves.Move, away func(moves.Move) bool) {
-	in := func(state moves.State) []moves.Move {
-		return slices.DeleteFunc(slices.Clone(list), func(m moves.Move) bool { return m.State != state })
-	}
-	p.earlier(title, in(moves.Verified), away)
-	p.earlier("Removal of the originals was interrupted", in(moves.Removing), away)
-	p.earlier("Originals removed before", in(moves.Done), away)
-}
-
-// earlier lists moves. away is nil, or says whether to note that the drive with the copy isn't there.
-func (p *printer) earlier(title string, list []moves.Move, away func(moves.Move) bool) {
-	if len(list) == 0 {
-		return
-	}
-	p.line(0, "%s:", title)
-	for _, m := range list {
-		p.move(m)
-		if away != nil && away(m) {
-			p.line(14, "The drive with this copy isn't at its recorded place now. Without it, a removal leaves this entry as it is.")
-		}
-	}
-	p.WriteString("\n")
-}
-
-func (p *printer) move(m moves.Move) {
-	source := plan.Entry{Source: m.Source, Kind: m.Kind}.Place(p.home)
-	_, _ = fmt.Fprintf(p, "  %10s  %s\n              to %s\n", text.Size(m.Bytes), text.Clean(source), text.Clean(m.Destination))
+	lines[len(lines)-1].Text += " " + use
+	p.lines(lines)
+	p.WriteString(command + code + "\n")
 }
 
 func copyPlan(ctx context.Context, req apply.Request, code string, out io.Writer) error {
@@ -190,13 +116,13 @@ func copyPlan(ctx context.Context, req apply.Request, code string, out io.Writer
 	res, err := apply.Run(ctx, req, code)
 	shown.clear()
 	p := printer{home: req.Home}
-	p.warnings(res.Notes)
+	p.lines(apply.Warnings(res.Notes))
 	if err != nil && len(res.Before)+len(res.Copied)+len(res.Left) == 0 {
 		_, failed := io.WriteString(out, p.String())
-		return errors.Join(fmt.Errorf("nothing was copied: %w", applyError(ctx, "stopped", err)), failed)
+		return errors.Join(fmt.Errorf("nothing was copied: %w", apply.Explain(ctx, "stopped", err)), failed)
 	}
 
-	p.copied("Copied before with this file", res.Before, nil)
+	p.lines(apply.ListCopied(p.home, "Copied before with this file", res.Before, nil))
 	var size int64
 	for _, e := range res.Copied {
 		size += e.Logical
@@ -216,7 +142,7 @@ func copyPlan(ctx context.Context, req apply.Request, code string, out io.Writer
 	}
 	p.line(0, "%s", originalsUntouched)
 	if err != nil {
-		err = applyError(ctx, "stopped before everything was copied", err)
+		err = apply.Explain(ctx, "stopped before everything was copied", err)
 	}
 	_, failed := io.WriteString(out, p.String())
 	return errors.Join(err, failed)
@@ -230,7 +156,7 @@ func removeOriginals(ctx context.Context, req apply.Request, code string, out io
 	res, err := apply.Remove(ctx, req, code)
 	shown.clear()
 	if err != nil && len(res.Before)+len(res.Gone)+len(res.Left) == 0 {
-		return fmt.Errorf("nothing was removed: %w", applyError(ctx, "stopped", err))
+		return fmt.Errorf("nothing was removed: %w", apply.Explain(ctx, "stopped", err))
 	}
 	switch left := len(res.Left); {
 	case left > 0 && ctx.Err() != nil:
@@ -238,7 +164,7 @@ func removeOriginals(ctx context.Context, req apply.Request, code string, out io
 	case left > 0: // the output has each reason
 		err = fmt.Errorf("the removal isn't finished for %s", text.Count(int64(left), "folder"))
 	case err != nil:
-		err = applyError(ctx, "stopped", err)
+		err = apply.Explain(ctx, "stopped", err)
 	}
 	p := printer{home: req.Home}
 	p.removal(res)
@@ -247,7 +173,7 @@ func removeOriginals(ctx context.Context, req apply.Request, code string, out io
 }
 
 func (p *printer) removal(res apply.Removal) {
-	p.earlier("Originals removed before", res.Before, nil)
+	p.lines(apply.ListMoves(p.home, "Originals removed before", res.Before, nil))
 	var files, bytes int64
 	list := func(title string, all []apply.Originals, left bool) {
 		if len(all) == 0 {
@@ -271,7 +197,7 @@ func (p *printer) removal(res apply.Removal) {
 
 // originals says what a run did with the originals of one move, and if some are left, why and what to do.
 func (p *printer) originals(o apply.Originals, left bool) {
-	p.move(o.Move)
+	p.lines(apply.MoveLines(p.home, o.Move))
 	did := "This run removed no file of it."
 	if o.Removed.Files > 0 {
 		did = fmt.Sprintf("Removed %s with %s.", text.Count(int64(o.Removed.Files), "file"), text.Size(o.Removed.Bytes))

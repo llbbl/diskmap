@@ -19,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/llbbl/diskmap/internal/apply"
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/diff"
@@ -53,6 +54,7 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 	stop() // from here on, another signal ends a wait that takes too long
 	m.dropReport()
 	m.dropComparison()
+	m.dropCheck()
 	m.dropPreview()
 
 	if j := m.job; j != nil && (m.leaving || !j.finished) {
@@ -103,6 +105,7 @@ type model struct {
 	scanner    func(context.Context, walk.Request, func(index.Progress)) (index.Built, error)
 	classifier func(context.Context, classify.Request, func(classify.Progress)) (classify.Result, error)
 	lastUsed   report.LastUsed
+	checker    func(context.Context, apply.Request) (apply.Checked, error)
 	volume     func(root string) (mount.Volume, error) // nil for the real ones
 
 	width, height int
@@ -130,6 +133,7 @@ type model struct {
 	files    *reports       // the list of large old files, nil unless Reports shows it
 	days     int64          // the age that the user chose for it, 0 for nas_after_days
 	preview  *preview       // nil unless Reports shows one
+	applying *applying      // nil unless Reports shows the saved plans
 	saving   *preview       // whose plan is being saved, until the page has shown how that ended
 	closing  sync.WaitGroup // reports, comparisons and previews
 
@@ -145,7 +149,7 @@ type model struct {
 
 func newModel() *model {
 	return &model{now: time.Now, checkup: doctor.Check, scanner: walk.Scan, importer: gduimport.Import,
-		classifier: classify.Run, lastUsed: report.Spotlight()}
+		classifier: classify.Run, checker: apply.Check, lastUsed: report.Spotlight()}
 }
 
 type (
@@ -276,6 +280,7 @@ func (m *model) show(p page) tea.Cmd {
 	m.page, m.scroll, m.back = p, 0, homePage
 	if p != reportsPage {
 		m.leavePreview()
+		m.leaveCheck()
 	}
 	switch {
 	case p == doctorPage && m.findings == nil:
@@ -316,6 +321,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.checked(msg)
 	case savedMsg:
 		m.savedPlan(msg)
+	case savedPlansMsg:
+		m.listedPlans(msg)
+	case planCheckedMsg:
+		m.checkedPlan(msg)
 	case findingsMsg:
 		m.checking, m.findings, m.checkedAt = false, msg, m.now()
 	case planMsg:
@@ -496,6 +505,9 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		case doctorPage:
 			return tea.Batch(m.refresh(), m.check())
 		case reportsPage:
+			if m.applying != nil {
+				return tea.Batch(m.refresh(), m.applyAgain())
+			}
 			if m.preview != nil {
 				return tea.Batch(m.refresh(), m.loadPreview(m.preview.left))
 			}
@@ -516,6 +528,9 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 			return m.browseKey(key)
 		}
 	case reportsPage:
+		if m.applying != nil {
+			return m.applyKey(key)
+		}
 		if m.preview != nil {
 			return m.previewKey(key)
 		}

@@ -349,7 +349,8 @@ diskmap tui
   and Esc leads back. Press `f` for the list of `diskmap files`, where Enter shows the file in Browse and `d` goes to
   the next age: 90, 180 or 365 days, or `nas_after_days`. Press `p` for the preview of `diskmap plan`: it checks the
   folders on the disk and moves nothing. There, Space leaves a folder out or puts it back, and `s`
-  saves the rest of the plan as `--save` does.
+  saves the rest of the plan as `--save` does. On the report, press `a` for the saved plans: Enter checks one as
+  `diskmap apply <plan>` does and shows the codes. To copy or remove, use the command.
 - **History** opens earlier scans and compares two of them. Press `c` on one scan and then on another. The one that ended
   first is the old side, and `x` swaps them. Enter on a row shows its folder in Browse, in the scan that has it.
 - **Doctor** checks the setup, and **New scan** scans or imports and then classifies.

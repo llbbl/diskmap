@@ -664,6 +664,7 @@ Reports
   enter                show the folder in Browse, or load more. esc leads back
   f                    show single large old files that the report doesn't list
   p                    show the plan: what could be moved to archive storage
+  a                    list the saved plans
   r                    make the report again
 Large files
   ↑ ↓ j k              move, and show the evidence of a row
@@ -676,8 +677,14 @@ Plan
   enter                show the folder in Browse, or show more rows. esc leads back
   space                leave a folder out of the plan, or put it back
   s                    save the plan to a file in data_dir
+  a                    list the saved plans, once this one is saved
   r                    check the folders again. What you left out stays out
   esc                  stop the check or go back, and forget what you left out
+Saved plans
+  ↑ ↓ j k              move, and show the path of a plan
+  enter                check a plan, and show the codes for diskmap apply. This changes nothing
+  r                    read the list or check the plan again
+  esc                  stop the check, or go back
 History
   enter                open the selected scan
   c                    mark a scan, then c on another one compares both. c on the marked one unmarks it

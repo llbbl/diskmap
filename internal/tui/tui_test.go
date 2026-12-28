@@ -19,11 +19,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/llbbl/diskmap/internal/apply"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
+	moves "github.com/llbbl/diskmap/internal/plan"
 )
 
 const (
@@ -726,6 +728,13 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 			a.press("end")
 			a.shows(`index: bad\x1b`, `New scan, excluded: bad\x1b[2J`, `New scan, missing: contents of 2 folders bad\x1b[2J`)
 		},
+		"saved plans":   func() { a.checkHostile(); a.dropCheck() },
+		"plan check":    func() { a.checkHostile() },
+		"checking plan": func() { a.checkHostile(); a.applying.check.lines = nil },
+		"refused plan": func() {
+			a.checkHostile()
+			a.applying.check.lines = problem(apply.Explain(context.Background(), "", moves.Refused{hostile}))
+		},
 		"notice": func() { a.press("1"); a.notice = clean(strings.Repeat(hostile, 20)) },
 		"help":   func() { a.press("1", "?") },
 	}
@@ -733,7 +742,7 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			a.job, a.asking, a.leaving, a.help, a.form = nil, false, false, false, form{}
 			a.dropComparison()
-			a.mark = nil
+			a.mark, a.applying = nil, nil
 			a.page, a.open.inspect = homePage, false
 			a.send(tea.WindowSizeMsg{Width: 200, Height: 60})
 			enter()
