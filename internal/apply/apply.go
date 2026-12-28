@@ -1,5 +1,5 @@
 // Package apply carries out an approved plan: it copies one entry after the other to its destination,
-// checks the copy and records it. It never deletes, renames or changes an original.
+// checks the copy and records it. Only Remove deletes originals, after it has compared them with their copies.
 package apply
 
 import (
@@ -48,9 +48,11 @@ type Progress struct {
 // Checked is what a run would do. Its moves and notes can hold text that isn't safe to print yet.
 type Checked struct {
 	Plan        *plan.Plan   // of the entries that are left to copy, nil if there are none
-	Before      []moves.Move // what earlier runs of the same file copied
+	Before      []moves.Move // what earlier runs of the same file copied, also if the originals are Removing or Done
 	Interrupted []moves.Move // what an earlier run of it left, and the next one cleans up or finishes
 	Notes       []string     // what is wrong with the record of moves, and which staged copies stay
+	RemovalCode string       // approves removing the originals of Removable, empty if all of them are Done
+	Removable   []moves.Move // all that RemovalCode covers, also what Before lacks because its drive isn't there
 }
 
 // Result says how far a run got.
@@ -93,18 +95,34 @@ func start(req Request) (*run, error) {
 		if _, known := r.volumes[root]; known || root == "" {
 			continue
 		}
-		r.volumes[root] = nil
-		var found mount.Volume
-		dev, ino, err := steady(root, func() (err error) {
-			found, err = req.Volume(root)
-			return err
-		})
 		// Without the drive, earlier moves to it stay as they are, and the check of the plan says why.
-		if err == nil && found.Mounted {
-			r.volumes[root] = &volume{dev, ino, found.UUID, found.Total}
-		}
+		r.volumes[root], _ = r.mounted(root)
 	}
 	return r, nil
+}
+
+func (r *run) mounted(root string) (*volume, error) {
+	var found mount.Volume
+	dev, ino, err := steady(root, func() (err error) {
+		found, err = r.Volume(root)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !found.Mounted {
+		return nil, fmt.Errorf("no drive is mounted at %q", root)
+	}
+	return &volume{dev, ino, found.UUID, found.Total}, nil
+}
+
+// reload reads the config again, because it can change during a run.
+func (r *run) reload() (*config.Config, error) {
+	cfg, err := config.Load()
+	if err == nil && cfg.DataDir != r.cfg.DataDir {
+		err = errors.New("data_dir in the config changed during the run, but the record of moves is still in the old one")
+	}
+	return cfg, err
 }
 
 // steady returns what identifies root, if that is the same before and after do.
@@ -151,6 +169,11 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 	if err != nil {
 		return res, err
 	}
+	covered, code := removal(req.File.Hash, list.Moves)
+	res.Removable = covered
+	if slices.ContainsFunc(covered, func(m moves.Move) bool { return m.State != moves.Done }) {
+		res.RemovalCode = code
+	}
 	var gone []moves.Move
 	defer func() {
 		if err != nil {
@@ -159,6 +182,16 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 		res.Notes = append(list.Notes, r.notes...)
 	}()
 	for _, m := range slices.Backward(list.Moves) { // the oldest first, as in cleanUp
+		if m.Plan == req.File.Hash && removing(m) {
+			res.Before = append(res.Before, m)
+			delete(left, m.Entry)
+			if m.State == moves.Removing {
+				if err := r.halfway(ctx, m); err != nil {
+					return res, err
+				}
+			}
+			continue
+		}
 		job, ok := r.job(m)
 		if !ok {
 			continue
@@ -312,12 +345,9 @@ func (r *run) report(e plan.Entry, phase Phase, bytes int64) {
 // copy checks and copies one entry. Even with an error, copied is true if only the staging folder is left to remove.
 func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	r.report(e, Started, 0)
-	cfg, err := config.Load()
+	cfg, err := r.reload()
 	if err != nil {
 		return false, err
-	}
-	if cfg.DataDir != r.cfg.DataDir {
-		return false, errors.New("data_dir in the config changed during the run, but the record of moves is still in the old one")
 	}
 	var now *plan.Plan
 	dev, ino, err := steady(cfg.Destinations[e.DestinationName].Root, func() (err error) {
