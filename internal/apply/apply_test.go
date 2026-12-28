@@ -63,6 +63,7 @@ type world struct {
 	do                      func()
 	progress                func(Progress)
 	kinds                   []plan.Kind // of the entries
+	skip                    string      // the entry that a run leaves out, although the plan has it
 }
 
 func must(t *testing.T, errs ...error) {
@@ -214,6 +215,7 @@ func (w *world) request() Request {
 	w.t.Helper()
 	f, err := plan.Read(w.t.Context(), w.path)
 	must(w.t, err)
+	f = f.Without(func(e plan.Entry) bool { return e.ID == w.skip })
 	return Request{File: f, Home: w.home, LastUsed: longAgo, Volume: w.lookup, Progress: w.progress}
 }
 
@@ -281,10 +283,10 @@ func snapshot(t *testing.T, root string) map[string]string {
 		content := ""
 		if d.Type().IsRegular() && st.Size < 1<<20 {
 			b, err := os.ReadFile(path)
-			if err != nil {
+			if err != nil && !errors.Is(err, fs.ErrPermission) {
 				return err
 			}
-			content = fmt.Sprintf("%x", sha256.Sum256(b))
+			content = fmt.Sprintf("%x %v", sha256.Sum256(b), err)
 		}
 		got[path] = fmt.Sprint(st.Ino, st.Nlink, st.Mode, st.Uid, st.Gid, st.Size, st.Mtim, st.Ctim, content)
 		return nil
@@ -1307,7 +1309,7 @@ func (w *world) keeps(how string, wants ...string) {
 	notes := w.refused(wants...)
 	if len(staging) != 1 || len(notes) != 1 || !strings.HasPrefix(notes[0], "the staged copy of ") || !strings.Contains(notes[0], strconv.Quote(staging[0])+". "+how) ||
 		strings.Contains(notes[0], strconv.Quote(staging[0]+"/data")) != (how == "It was fully checked") ||
-		!strings.HasSuffix(notes[0], ". Keep it until you know that the originals exist. If you delete that staging folder by hand, "+
+		!strings.HasSuffix(notes[0], ". Keep it until you know that the originals exist and are intact. If you delete that staging folder by hand, "+
 			"don't approve this plan again, but make a new one with: diskmap plan --save") {
 		w.t.Errorf("notes %q, staging has %q", notes, staging)
 	}
@@ -1384,6 +1386,88 @@ func TestRun_OriginalsGoneAfterACrash(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The check of the plan opens no file, so a disk that fails passes it. Both staged copies must outlast that,
+// whichever of the two has the bad file.
+func TestRun_SourceReadBeforeGivingUp(t *testing.T) {
+	w := newWorld(t)
+	w.crashes("verified")
+	first := must1(moves.Read(w.data, w.base+"/conf/config.toml")).Moves[0]
+	path := first.Source + "/" + map[plan.Kind]string{plan.Files: "notes", plan.Folder: "sub/small"}[first.Kind]
+	w.skip = first.Entry
+	w.crashes("verified") // of the other entry, in the same plan
+	w.skip = ""
+	refused := func(wants ...string) {
+		t.Helper()
+		w.originals = snapshot(t, w.home)
+		if notes := w.refused(wants...); len(notes) != 2 || !strings.Contains(notes[0], "It was fully checked") || !strings.Contains(notes[1], "It was fully checked") {
+			t.Errorf("notes %q", notes)
+		}
+	}
+	for source, name := range map[string]string{w.videos: "notes", w.old: "sub/small"} {
+		path := source + "/" + name
+		data := strings.TrimSuffix(must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data/" + name))[0], "/"+name)
+		kept := fmt.Sprintf("the checked copy of %q from an earlier run stays in %q, because %q ", source, data, path)
+		st, content := must1(os.Stat(path)), must1(os.ReadFile(path))
+		if os.Geteuid() != 0 { // which can read everything
+			must(t, os.Chmod(path, 0))
+			refused(kept+"can't be read now: ", "permission denied. Nothing was changed there. The next run tries again")
+			must(t, os.Chmod(path, st.Mode()))
+		}
+		rewrite(t, path)
+		refused(kept+"has other content than the copy that was checked. Nothing was changed there. ",
+			fmt.Sprintf("delete the staging folder %q by hand and make a new plan with: diskmap plan --save. Don't approve this plan again", filepath.Dir(data)))
+		must(t, os.WriteFile(path, content, 0o600), os.Chtimes(path, st.ModTime(), st.ModTime()))
+	}
+	w.originals = snapshot(t, w.home)
+
+	drive, states := snapshot(t, w.drive), w.states()
+	during := func(ctx context.Context, do func()) error {
+		t.Helper()
+		w.on("reading", do)
+		_, err := w.run(ctx)
+		equal(t, "the drive", drive, snapshot(t, w.drive))
+		if got := w.states(); !maps.Equal(got, states) {
+			t.Errorf("the record had %v and has %v", states, got)
+		}
+		return err
+	}
+	ctx := &lateStop{Context: t.Context()}
+	ctx.left.Store(1 << 30)
+	at := len(w.steps)
+	// More than there are files, so it stops inside a large one, and doesn't get to the other copy.
+	if err := during(ctx, func() { ctx.left.Store(50) }); err != context.Canceled || strings.Count(strings.Join(w.steps[at:], "\n"), "reading") != 1 {
+		t.Errorf("err = %v after %q", err, w.steps[at:])
+	}
+	st, content := must1(os.Stat(path)), must1(os.ReadFile(path))
+	w.fails(during(t.Context(), func() {
+		w.on("reading", func() { // of the second copy, when the first was compared
+			must(t, os.WriteFile(path, []byte("changed"), 0o600))
+			w.originals = snapshot(t, w.home)
+		})
+	}), "it is not in a plan made now", "too recent")
+	must(t, os.WriteFile(path, content, 0o600), os.Chtimes(path, st.ModTime(), st.ModTime()))
+	var back func()
+	w.fails(during(t.Context(), func() {
+		back = w.hide(plan.Folder)
+		must(t, os.Symlink(filepath.Dir(filepath.Dir(must1(filepath.Glob(w.drive + "/.diskmap-staging/*/data/sub/small"))[0])), w.old))
+		w.originals = snapshot(t, w.home)
+	}), "it is not in a plan made now")
+	must(t, os.Remove(w.old))
+	back()
+	w.ends(0, 2)
+
+	// With an empty staging folder and nothing at the target, there is no copy to keep.
+	list := must1(moves.Read(w.data, w.base+"/conf/config.toml")).Moves
+	m := list[slices.IndexFunc(list, func(m moves.Move) bool { return m.Kind == plan.Files })]
+	must(t, os.RemoveAll(m.Destination), os.Mkdir(w.drive+"/.diskmap-staging/"+m.ID, 0o700))
+	rewrite(t, w.videos+"/notes")
+	w.originals = snapshot(t, w.home)
+	if _, err := w.check(); err != nil {
+		t.Error(err)
+	}
+	w.ends(1, 1)
 }
 
 // The advice to make a new plan leads here: the same entry in another file, which copies it and leaves the old copy.
@@ -1601,8 +1685,15 @@ func TestRun_LeftoverThatStays(t *testing.T) {
 	}
 	must(t, os.Chmod(staging, 0o700))
 	back := w.hide(plan.Files)
-	w.keeps("It is unfinished", "it is not in a plan made now")
+	w.keeps("It was fully checked", "it is not in a plan made now")
 	back()
+	if os.Geteuid() != 0 { // which can read everything
+		must(t, os.Chmod(w.videos+"/notes", 0))
+		w.originals = snapshot(t, w.home)
+		w.keeps("It was fully checked", "can't be read now: ")
+		must(t, os.Chmod(w.videos+"/notes", 0o600))
+		w.originals = snapshot(t, w.home)
+	}
 	w.ends(0, 1)
 }
 

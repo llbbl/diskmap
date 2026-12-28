@@ -87,10 +87,10 @@ func (r *run) stay(ctx context.Context, list ...moves.Move) {
 			continue
 		}
 		how := "It is unfinished, so files in it can be missing or incomplete"
-		if m.State == moves.Verified {
+		if wasChecked(m, job) {
 			how = fmt.Sprintf("It was fully checked, and its files are in %q", job.Checked())
 		}
-		r.notes = append(r.notes, fmt.Sprintf("the staged copy of %q from an earlier run stays in %q. %s. Keep it until you know that the originals exist. "+
+		r.notes = append(r.notes, fmt.Sprintf("the staged copy of %q from an earlier run stays in %q. %s. Keep it until you know that the originals exist and are intact. "+
 			"If you delete that staging folder by hand, don't approve this plan again, but make a new one with: diskmap plan --save", m.Source, job.Staging(), how))
 	}
 }
@@ -529,6 +529,47 @@ func digest(ctx context.Context, root *os.Root, path string) (sum [sha256.Size]b
 	h := sha256.New()
 	_, err = io.Copy(h, stoppable{ctx, f})
 	return [sha256.Size]byte(h.Sum(nil)), err
+}
+
+// wasChecked says whether the staging folder has a copy that was complete once. A move that failed after that can
+// still have it, because Discard renames it before it removes anything.
+func wasChecked(m moves.Move, job transfer.Job) bool {
+	return m.At[moves.Verified] != 0 && exists(job.Checked())
+}
+
+// reads returns an error if the source no longer gives the content of a checked copy that is still staged. The check
+// of the plan opens no file, so a disk that fails can pass it, and then the staged copy is the last good one.
+func (r *run) reads(ctx context.Context, m moves.Move, job transfer.Job) error {
+	files, err := moves.ReadFiles(r.cfg.DataDir, r.cfg.Path, m)
+	if err != nil {
+		return fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
+	}
+	hook("reading")
+	kept := fmt.Sprintf("the checked copy of %q from an earlier run stays in %q, because", m.Source, job.Checked())
+	const unreadable = "%s %q can't be read now: %w. Nothing was changed there. The next run tries again"
+	root, err := os.OpenRoot(m.Source)
+	if err != nil {
+		return fmt.Errorf(unreadable, kept, m.Source, err)
+	}
+	defer func() { _ = root.Close() }() // it was only read
+	for _, f := range files {
+		if f.Kind != moves.Regular {
+			continue
+		}
+		path := filepath.Join(m.Source, f.Path)
+		sum, err := digest(ctx, root, f.Path)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
+			return fmt.Errorf(unreadable, kept, path, err)
+		case sum != f.SHA256:
+			return fmt.Errorf("%s %q has other content than the copy that was checked. Nothing was changed there. Look at both. "+
+				"To have the current content copied instead, delete the staging folder %q by hand and make a new plan with: diskmap plan --save. "+
+				"Don't approve this plan again after that", kept, path, job.Staging())
+		}
+	}
+	return nil
 }
 
 // stoppable stops with ctx in the middle of a file, because a large one takes minutes.
