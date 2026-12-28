@@ -36,15 +36,17 @@ type Phase int
 const (
 	Started Phase = iota // it is checked once more
 	Copying
-	Reading // the copy is read back
-	Copied  // it is at its target and recorded
+	Reading  // the copy is read back, also before a removal
+	Copied   // it is at its target and recorded
+	Removing // each original is read again right before it goes
+	Removed  // this is recorded
 )
 
-// Progress is a snapshot of the entry that is being copied.
+// Progress is a snapshot of the entry that is being copied, or whose originals are being removed.
 type Progress struct {
 	Entry plan.Entry
 	Phase Phase
-	Bytes int64 // read in this phase, up to Entry.Logical
+	Bytes int64 // read in this phase, at most Entry.Logical, and less if a part was removed before
 }
 
 // Checked is what a run would do. Its moves and notes can hold text that isn't safe to print yet.
@@ -355,6 +357,21 @@ func (r *run) report(e plan.Entry, phase Phase, bytes int64) {
 	}
 }
 
+// reading returns a transfer.Job.Progress that adds up what is read of e. first is the phase in which that is an
+// original.
+func (r *run) reading(e plan.Entry, first Phase) func(back bool, n int) {
+	var originals, copies int64
+	return func(back bool, n int) {
+		if back {
+			copies += int64(n)
+			r.report(e, Reading, copies)
+		} else {
+			originals += int64(n)
+			r.report(e, first, originals)
+		}
+	}
+}
+
 // copy checks and copies one entry. Even with an error, copied is true if only the staging folder is left to remove.
 func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	r.report(e, Started, 0)
@@ -384,16 +401,7 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	}
 	r.hook("begun")
 	job := r.jobOf(m, dev, ino)
-	var copying, reading int64
-	job.Progress = func(back bool, n int) {
-		if back {
-			reading += int64(n)
-			r.report(e, Reading, reading)
-		} else {
-			copying += int64(n)
-			r.report(e, Copying, copying)
-		}
-	}
+	job.Progress = r.reading(e, Copying)
 	files, err := transfer.Copy(ctx, job)
 	r.hook("copied")
 	if err == nil && contents(files) != e.Contents {

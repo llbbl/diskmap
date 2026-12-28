@@ -19,7 +19,13 @@ import (
 type Originals struct {
 	Move    moves.Move
 	Removed transfer.Removed
+	Begun   bool  // the record has the move as Removing, or Done if it is in Gone
+	Err     error // why they are in Left, nil if the run stopped before them
 }
+
+// ErrNoneThere is in Originals.Err if a rerun can only go on once the drive of the originals is mounted, and never if
+// they are all removed.
+var ErrNoneThere = errors.New("none of them is there now")
 
 // Removal says how far the removal of the originals got.
 type Removal struct {
@@ -97,16 +103,21 @@ func Remove(ctx context.Context, req Request, code string) (res Removal, err err
 			res.Before = append(res.Before, m)
 			continue
 		}
-		o := Originals{Move: m}
+		o := Originals{Move: m, Begun: m.State == moves.Removing}
 		if stop {
 			res.Left = append(res.Left, o)
 			continue
 		}
+		e := plan.Entry{ID: m.Entry, Source: m.Source, DestinationName: m.DestinationName, Destination: m.Destination, Kind: m.Kind,
+			Files: m.Files, Logical: m.Bytes}
+		r.report(e, Started, 0)
 		var failed error
-		if o.Removed, stop, failed = r.remove(ctx, m); failed == nil {
+		if o.Removed, stop, failed = r.remove(ctx, m, r.reading(e, Removing), &o.Begun); failed == nil {
 			res.Gone = append(res.Gone, o)
+			r.report(e, Removed, e.Logical)
 			continue
 		}
+		o.Err = failed
 		stop = stop || ctx.Err() != nil
 		res.Left = append(res.Left, o)
 		if err == nil {
@@ -118,8 +129,9 @@ func Remove(ctx context.Context, req Request, code string) (res Removal, err err
 	return res, err
 }
 
-// remove removes the originals of one move. With an error, stop says whether the run must not go on.
-func (r *run) remove(ctx context.Context, m moves.Move) (got transfer.Removed, stop bool, err error) {
+// remove removes the originals of one move, and sets begun once that is recorded. With an error, stop says whether
+// the run must not go on.
+func (r *run) remove(ctx context.Context, m moves.Move, progress func(back bool, n int), begun *bool) (got transfer.Removed, stop bool, err error) {
 	cfg, err := r.reload()
 	if err != nil {
 		return got, true, err
@@ -140,6 +152,7 @@ func (r *run) remove(ctx context.Context, m moves.Move) (got transfer.Removed, s
 		return got, false, stay(fmt.Errorf("their copy is on the volume with the UUID %q, but the one at %q has %q", m.VolumeUUID, m.Root, v.uuid))
 	}
 	job := r.jobOf(m, v.dev, v.ino)
+	job.Progress = progress
 	// A copy that Publish didn't finish can look complete without being flushed to its drive.
 	if exists(job.Staging()) {
 		return got, false, stay(fmt.Errorf("their copy was interrupted, and %q is left of it. Approve the plan again to finish the copy first", job.Staging()))
@@ -165,6 +178,7 @@ func (r *run) remove(ctx context.Context, m moves.Move) (got transfer.Removed, s
 		if err != nil {
 			return err
 		}
+		*begun = true
 		r.hook("removing")
 		return nil
 	}
@@ -174,8 +188,8 @@ func (r *run) remove(ctx context.Context, m moves.Move) (got transfer.Removed, s
 	r.hook("cleared")
 	// An empty mount folder looks the same, and the record can't tell which volume the originals were on.
 	if resumed && got.Files == 0 && (m.Kind == plan.Files || got.Away) {
-		return got, false, fmt.Errorf("an earlier run began to remove the originals in %q, and none of them is there now. "+
-			"Either they are all removed, or their drive isn't mounted. The record keeps them as %s", m.Source, m.State)
+		return got, false, fmt.Errorf("an earlier run began to remove the originals in %q, and %w. "+
+			"Either they are all removed, or their drive isn't mounted. The record keeps them as %s", m.Source, ErrNoneThere, m.State)
 	}
 	err = r.record.Change(m.ID, moves.Done)
 	return got, err != nil, err

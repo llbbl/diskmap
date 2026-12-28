@@ -16,7 +16,7 @@ import (
 )
 
 // planned makes and scans a home folder with old folders of 200 MB each, and returns the folder
-// that holds it, the drive and data_dir.
+// that holds it, the drive and data_dir. With "/*", a folder also gets a project, so only its own files are user data.
 func planned(t *testing.T, folders ...string) string {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
@@ -24,8 +24,9 @@ func planned(t *testing.T, folders ...string) string {
 		t.Fatal(err)
 	}
 	home, drive, data := base+"/home", base+"/drive", base+"/data"
+	content := "x"
 	add := func(path string, size int64, at time.Time) {
-		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte("x"), 0o600),
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o600),
 			os.Truncate(path, size), os.Chtimes(path, at, at)); err != nil {
 			t.Fatal(err)
 		}
@@ -33,7 +34,13 @@ func planned(t *testing.T, folders ...string) string {
 	add(home+"/Documents/new", 1, time.Now())
 	add(home+"/Music/new", 1, time.Now())
 	for _, folder := range folders {
+		folder, files := strings.CutSuffix(folder, "/*")
+		if files {
+			add(home+"/"+folder+"/app/go.mod", 1, time.Now())
+			content = "" // takes less room, so it comes after the other folders in a plan
+		}
 		add(home+"/"+folder+"/x", 200<<20, time.Now().AddDate(0, 0, -800))
+		content = "x"
 	}
 	conf := base + "/conf/config.toml"
 	add(conf, 0, time.Now())
@@ -77,7 +84,7 @@ func TestPlan_Prints(t *testing.T) {
 		"\nFor you to decide: 12 folders\n",
 		"Not in the plan: no mirror in the config covers it.\n",
 		"\n  and 2 more, shown with --all\n",
-		"\nNothing was moved.",
+		"\nNothing was moved just now.",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("%q is missing", want)

@@ -68,6 +68,28 @@ func TestMoves(t *testing.T) {
 		t.Errorf("err = %v, printed\n%s", err, out)
 	}
 
+	r, err = moves.Open(data, conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Destination = "/drive/removed"
+	third, err := r.Begin(m)
+	if err := errors.Join(err, r.Verify(third, []moves.File{{Path: "a", Kind: moves.Regular, Size: m.Bytes, SHA256: [32]byte{1}}})); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []moves.State{moves.Removing, moves.Done} {
+		if err := r.Change(third, state); err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("  %-8s     200 MiB  %s  ~/music (only the files directly in it) to /drive/removed", state, third)
+		if out, err := printed(); err != nil || !strings.HasSuffix(strings.Split(out, "\n")[0], want) {
+			t.Errorf("err = %v, want %q first, printed\n%s", err, want, out)
+		}
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := os.Remove(base + "/conf/moves.db"); err != nil {
 		t.Fatal(err)
 	}
