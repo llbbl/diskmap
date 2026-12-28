@@ -91,6 +91,22 @@ func (r *run) giveUp(m moves.Move, job transfer.Job) error {
 // at the target. In every other case, there is nothing more to do, and it returns some.
 func (r *run) settle(m moves.Move, job transfer.Job) (extent, error) {
 	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
+	// Only with a staging folder can what follows change something at the destination.
+	for _, path := range []string{job.Staging(), m.Destination} {
+		if !staged || len(r.cfg.Protect.Paths) == 0 {
+			break
+		}
+		if kept, err := plan.Covers(r.cfg.Protect.Paths, path, true); err != nil && mine {
+			return some, err
+		} else if err != nil {
+			return some, nil // the run of the other plan will say why
+		} else if kept != "" && mine {
+			return some, fmt.Errorf("it was interrupted, and what is left of it in %q stays as it is because of %q, which the config protects. "+
+				"Take that out of [protect] for one run to let diskmap clean up", path, kept)
+		} else if kept != "" {
+			return some, nil
+		}
+	}
 	switch {
 	case m.State == moves.Copying, m.State == moves.Failed && staged:
 		return some, r.giveUp(m, job)

@@ -1043,6 +1043,7 @@ func TestRun_Unreadable(t *testing.T) {
 		VolumeUUID: "U-1", Kind: plan.Files, Files: 1, Bytes: 1})
 	staged := w.drive + "/.diskmap-staging/" + id + "/data"
 	must(t, err, r.Verify(id, []moves.File{{Path: "a", Kind: moves.Regular, Size: 1, SHA256: sha256.Sum256(nil)}}), r.Close(), os.MkdirAll(staged, 0o700))
+	w.config("[protect]\npaths = [\"/home/me/kept\"]") // so the copy is also looked at for the protection
 	if res, err := w.run(t.Context()); err != nil || len(res.Copied) != 1 || !exists(staged) {
 		t.Errorf("another plan: %+v, %v", res, err)
 	}
@@ -1065,5 +1066,37 @@ func TestRun_StoppedDuringCleanUp(t *testing.T) {
 	}
 	if got := w.states(); got["failed"] != 1 || got["copying"] != 1 {
 		t.Errorf("the record has %v", got)
+	}
+}
+
+// What the config protects stays as an earlier run left it, and no new copy goes through it.
+func TestRun_ProtectedLeftover(t *testing.T) {
+	for name, tc := range map[string]struct {
+		step    string
+		protect string // below the drive
+		other   bool   // the leftover is of another plan
+		before  int    // entries that the run without the protection finds copied
+	}{
+		"staging":                  {"copied", "/.diskmap-staging", false, 0},
+		"target, a part published": {"published clip", "/Videos/clip", false, 1},
+		"staging of another plan":  {"copied", "/.diskmap-staging", true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, plan.Files)
+			w.crashes(tc.step)
+			if tc.other {
+				w.other()
+			}
+			w.config(fmt.Sprintf("[protect]\npaths = [%q]", w.drive+tc.protect))
+			drive, states := snapshot(t, w.drive), w.states()
+			_, err := w.run(t.Context())
+			w.fails(err, "which the config protects")
+			equal(t, "the drive", drive, snapshot(t, w.drive))
+			if got := w.states(); !maps.Equal(got, states) {
+				t.Errorf("the record had %v and has %v", states, got)
+			}
+			w.config("")
+			w.ends(tc.before, 1-tc.before)
+		})
 	}
 }

@@ -264,6 +264,11 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	hook("rechecked")
 	e = now.Entries[0]
 	d := now.Destinations[0]
+	if kept, err := plan.Covers(cfg.Protect.Paths, transfer.StagingIn(d.Root), false); err != nil {
+		return false, err
+	} else if kept != "" {
+		return false, fmt.Errorf("copies are made in %q first, and that is in %q, which the config protects", transfer.StagingIn(d.Root), kept)
+	}
 
 	m := moves.Move{Plan: r.File.Hash, Entry: e.ID, Source: e.Source, DestinationName: d.Name, Root: d.Root, Destination: e.Destination,
 		VolumeUUID: d.VolumeUUID, Kind: e.Kind, Files: e.Files, Bytes: e.Named}

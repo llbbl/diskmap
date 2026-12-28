@@ -41,7 +41,10 @@ type Job struct {
 }
 
 // Staging is the folder of this move at the destination, which exists until Discard.
-func (j Job) Staging() string { return filepath.Join(j.Root, stagingName, j.ID) }
+func (j Job) Staging() string { return filepath.Join(StagingIn(j.Root), j.ID) }
+
+// StagingIn is the folder at a destination that holds the staging folders of all moves.
+func StagingIn(root string) string { return filepath.Join(root, stagingName) }
 
 // The staging folder of a move has the marker, and the copy as partial until it is checked, then as data.
 const (

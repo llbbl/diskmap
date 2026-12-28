@@ -123,6 +123,33 @@ func Way(path string) (way []string, to string, err error) {
 	return way, to, err
 }
 
+// Covers returns the one of the protected paths that path is or is in, or that it holds if holds is
+// set. The names decide, because both can be missing.
+func Covers(protected []string, path string, holds bool) (string, error) {
+	at, err := Resolve(path)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range protected {
+		way, to, err := Way(p)
+		if err != nil {
+			return "", fmt.Errorf("check protected folder: %w", err)
+		}
+		for _, a := range []string{path, at} {
+			for i, b := range append([]string{p, to}, way...) {
+				a, b := Keys(a), Keys(b)
+				n := min(len(a), len(b))
+				// What p is read through can be held, but what is below it is not in p.
+				whole := i < 2
+				if slices.Equal(a[:n], b[:n]) && (whole && n == len(b) || holds && (whole || n == len(a))) {
+					return p, nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
 // source is a folder that is where the index has it.
 type source struct {
 	path  string // the short one, if macOS has two
