@@ -176,11 +176,14 @@ func (r *runner) handle(p project, apply bool) (int64, error) {
 			return -1, err
 		}
 	}
-	if path, err := r.protected(dest, true); err != nil {
-		return -1, err
-	} else if path != "" {
-		r.printf("skipped %s: the config protects %s, and the copy would go to %s\n", target, path, dest)
-		return -1, nil
+	// The original was checked when the project was found.
+	for _, path := range []string{dest, r.stagingEntry(dest)} {
+		if kept, err := r.protected(path, true); err != nil {
+			return -1, err
+		} else if kept != "" {
+			r.printf("skipped %s: the config protects %s, and a move would change %s\n", target, kept, path)
+			return -1, nil
+		}
 	}
 	if st == stateCleanup {
 		src, verb = old, "finish "
@@ -205,6 +208,12 @@ func (r *runner) handle(p project, apply bool) (int64, error) {
 		}
 		r.printf("warning %s: size unknown: %v\n", src, err)
 		return 0, nil
+	}
+	if kept, err := r.linked(src, r.stagingEntry(dest)); err != nil {
+		return -1, err
+	} else if kept != "" {
+		r.printf("skipped %s: a file in %s, which the config protects, is a hard link to one in it or in its unfinished copy\n", target, kept)
+		return -1, nil
 	}
 	r.printf("%s %10s  %s -> %s\n", verb, human(sum.allocated), src, dest)
 	if !apply {
@@ -405,13 +414,12 @@ func (r *runner) discover(roots []string) ([]project, error) {
 func excludedTargets(excluded []string) (map[inode]bool, error) {
 	found := map[inode]bool{}
 	for _, path := range excluded {
-		spellings := []string{path}
-		if resolved, err := filepath.EvalSymlinks(path); err == nil {
-			spellings = append(spellings, resolved)
-		} else if !os.IsNotExist(err) {
+		// A link to target leads nowhere while a move is interrupted.
+		resolved, err := plan.Resolve(path)
+		if err != nil {
 			return nil, fmt.Errorf("check excluded folder: %w", err)
 		}
-		for _, p := range spellings {
+		for _, p := range []string{path, resolved} {
 			for ; p != filepath.Dir(p); p = filepath.Dir(p) {
 				// Any letter case, because the filesystem usually ignores it.
 				if name := filepath.Base(p); !strings.EqualFold(name, "target") && !strings.EqualFold(name, "target"+oldSuffix) {
@@ -454,6 +462,68 @@ func (r *runner) protected(path string, holds bool) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// linked returns a protected path that has another name of a file in one of the folders. A move would
+// make them two different files.
+func (r *runner) linked(folders ...string) (kept string, err error) {
+	if len(r.protect) == 0 {
+		return "", nil
+	}
+	elsewhere := map[inode]int{} // how many names of a file were not found yet
+	for _, folder := range folders {
+		if err := eachFile(folder, func(info fs.FileInfo) error {
+			id := inodeOf(info)
+			if _, seen := elsewhere[id]; !seen {
+				elsewhere[id] = int(stat(info).Nlink)
+			}
+			if elsewhere[id]--; elsewhere[id] == 0 {
+				delete(elsewhere, id)
+			}
+			return nil
+		}); err != nil {
+			return "", err
+		}
+	}
+	if len(elsewhere) == 0 {
+		return "", nil
+	}
+	for _, path := range r.protect {
+		at, err := plan.Resolve(path)
+		if err == nil {
+			err = eachFile(at, func(info fs.FileInfo) error {
+				if _, found := elsewhere[inodeOf(info)]; found {
+					kept = path
+					return fs.SkipAll
+				}
+				return nil
+			})
+		}
+		if err != nil {
+			return "", fmt.Errorf("check protected folder: %w", err)
+		}
+		if kept != "" {
+			break
+		}
+	}
+	return kept, nil
+}
+
+// eachFile visits everything but folders at or below root, which can be missing.
+func eachFile(root string, visit func(fs.FileInfo) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if path == root && os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return visit(info)
+	})
 }
 
 // projectName is the repo's name plus the path inside it, or the path below home

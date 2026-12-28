@@ -596,6 +596,110 @@ func TestApply_NothingGoesIntoProtected(t *testing.T) {
 	}
 }
 
+// No part of an interrupted move changes while something in it is protected, and it goes on afterwards.
+func TestApply_ProtectedInterruptedMove(t *testing.T) {
+	staged := func(rel string) func(*fixture, string) string {
+		return func(f *fixture, _ string) string { return f.staged("app") + rel }
+	}
+	// alias makes a link that leads nowhere until target is back.
+	alias := func(rel string) func(*fixture, string) string {
+		return func(f *fixture, target string) string {
+			must(f.t, os.Symlink(target, f.base+"/alias"))
+			return f.base + "/alias" + rel
+		}
+	}
+	hardLink := func(from func(*fixture, string) string) func(*fixture, string) string {
+		return func(f *fixture, target string) string {
+			must(f.t, os.MkdirAll(f.base+"/kept/deep", 0o755), os.Link(from(f, target), f.base+"/kept/deep/app"))
+			return f.base + "/kept"
+		}
+	}
+	for name, tc := range map[string]struct {
+		step    string
+		protect func(f *fixture, target string) string
+	}{
+		"file in staging":         {"copied", staged("/data/keep")},
+		"staging entry":           {"copied", staged("")},
+		"staging folder":          {"copied", func(f *fixture, _ string) string { return filepath.Dir(f.staged("app")) }},
+		"staging, not made yet":   {"renamed", staged("/data")},
+		"staging, while linked":   {"linked", staged("/owner.json")},
+		"link to target":          {"renamed", alias("")},
+		"file through a link":     {"renamed", alias("/debug/app")},
+		"link, while linked":      {"linked", alias("")},
+		"old folder":              {"renamed", func(_ *fixture, target string) string { return target + oldSuffix + "/debug" }},
+		"hard link to original":   {"renamed", hardLink(func(_ *fixture, target string) string { return target + oldSuffix + "/debug/app" })},
+		"hard link, while linked": {"linked", hardLink(func(_ *fixture, target string) string { return target + oldSuffix + "/debug/app" })},
+		"hard link into staging":  {"copied", hardLink(staged("/data/keep"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.project("app")
+			target, _ := paths(dir)
+			f.dieAt(tc.step, 1)
+			if tc.step == "copied" {
+				write(t, f.staged("app")+"/data/keep", "nowhere else")
+			}
+			f.protect = []string{tc.protect(f, target)}
+			before := f.snapshot(f.base)
+			must(t, f.run([]string{dir}, true))
+			f.assertUnchanged("the interrupted move", f.base, before)
+			f.assertNoSuccess()
+			if out := f.out.String(); !strings.Contains(out, "skipped ") || !strings.Contains(out, "protect") {
+				t.Errorf("not reported:\n%s", out)
+			}
+			f.protect = nil
+			must(t, f.run([]string{dir}, true))
+			if link, err := os.Readlink(target); err != nil || !isDir(link) {
+				t.Errorf("the move didn't finish afterwards: %v", err)
+			}
+		})
+	}
+}
+
+func TestApply_ProtectedStagingOfASibling(t *testing.T) {
+	f := newFixture(t)
+	target, _ := paths(f.project("app"))
+	f.protect = []string{f.staged("app2")}
+	want := f.snapshot(target)
+	must(t, f.apply())
+	f.assertMoved(filepath.Dir(target), f.dest.RustTargets+"/app", want)
+}
+
+func TestApply_ProtectedHardLink(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file, link string
+		moves      bool
+	}{
+		"protected":          {"debug/app", "kept/app", false},
+		"protected file":     {"debug/readonly/file", "kept", false},
+		"next to protected":  {"debug/app", "other/app", true},
+		"no other file name": {"", "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			target, _ := paths(f.project("app"))
+			if tc.file != "" {
+				must(t, os.MkdirAll(filepath.Dir(f.base+"/"+tc.link), 0o755), os.Link(target+"/"+tc.file, f.base+"/"+tc.link))
+			}
+			f.protect = []string{f.base + "/kept", f.base + "/missing"}
+			want := f.snapshot(target)
+			must(t, f.apply())
+			if tc.moves {
+				f.assertMoved(filepath.Dir(target), f.dest.RustTargets+"/app", want)
+				return
+			}
+			f.assertUnchanged("the target", target, want)
+			a, err := os.Stat(target + "/" + tc.file)
+			must(t, err)
+			b, err := os.Stat(f.base + "/" + tc.link)
+			must(t, err)
+			if out := f.out.String(); !os.SameFile(a, b) || !strings.Contains(out, "is a hard link to") {
+				t.Errorf("the link was broken or not reported:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestApply_RefusesOneFileForBothLogs(t *testing.T) {
 	for name, alias := range map[string]func(f *fixture){
 		"same path": func(f *fixture) { f.logs[1] = f.logs[0] },
