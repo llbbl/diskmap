@@ -511,16 +511,37 @@ func (p *Plan) refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for i, d := range p.Destinations {
+		d.update(all[i].volume, all[i].err)
+	}
+	p.fit()
+	return nil
+}
+
+// fit finds out what doesn't fit, by what the last lookup found.
+func (p *Plan) fit() {
 	// Volumes of one APFS container, and shares of one pool, share their free space. All that shows
 	// is the same total size. A false match asks for too much room, or lets what is freed on one drive hide that
 	// another is short, and then the check before the copy stops the run, because that has no Freed.
 	need := map[uint64]int64{}
-	for i, d := range p.Destinations {
-		d.update(all[i].volume, all[i].err)
+	for _, d := range p.Destinations {
 		need[d.volume.Total] = sum(need[d.volume.Total], d.Need)
 	}
 	for _, d := range p.Destinations {
 		d.Short = d.Problem == "" && need[d.volume.Total] > sum(d.Free, p.freed[d.volume.Total])-Margin
 	}
-	return nil
+}
+
+// Without returns a new plan without some entries. It looks nothing up, which Save does anyway.
+func (p *Plan) Without(leaveOut func(Entry) bool) *Plan {
+	rest := *p
+	rest.ID, rest.Created = rand.Text(), time.Now() // Save names the file by Created
+	rest.Destinations = slices.Clone(p.Destinations)
+	for i, d := range rest.Destinations {
+		own := *d
+		rest.Destinations[i] = &own
+	}
+	rest.keep(slices.DeleteFunc(slices.Clone(p.Entries), leaveOut))
+	rest.fit()
+	return &rest
 }

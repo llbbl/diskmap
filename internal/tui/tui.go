@@ -406,7 +406,7 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		m.open = newTree(msg.path, msg.reader)
 		cmds = append(cmds, m.open.load(m.open.root, 0, pageSize))
 	}
-	listed, planned := m.files != nil, m.preview != nil
+	listed, planned := m.files != nil, m.preview
 	m.dropReport()
 	m.dropPreview() // its folder IDs and last uses are from the file that was open
 	m.follow()
@@ -415,8 +415,8 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 		if listed && msg.same {
 			cmds = append(cmds, m.loadFiles())
 		}
-		if planned && msg.same {
-			cmds = append(cmds, m.loadPreview())
+		if planned != nil && msg.same {
+			cmds = append(cmds, m.loadPreview(planned.left))
 		}
 	}
 	if to != nil {
@@ -497,7 +497,7 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 			return tea.Batch(m.refresh(), m.check())
 		case reportsPage:
 			if m.preview != nil {
-				return tea.Batch(m.refresh(), m.loadPreview())
+				return tea.Batch(m.refresh(), m.loadPreview(m.preview.left))
 			}
 			if m.files != nil {
 				return tea.Batch(m.refresh(), m.loadFiles())

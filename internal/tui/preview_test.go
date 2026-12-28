@@ -144,6 +144,19 @@ func plans(t *testing.T, dataDir string) []string {
 	return found
 }
 
+// sources returns the names of the folders in a saved plan.
+func sources(t *testing.T, path string) (names []string) {
+	t.Helper()
+	f, err := moves.Read(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range f.Entries() {
+		names = append(names, filepath.Base(e.Source))
+	}
+	return names
+}
+
 func TestPreview_SaysTheSameAsTheCommand(t *testing.T) {
 	for name, volume := range map[string]func(string) (mount.Volume, error){"connected": connected, "problem": disconnected,
 		"no room": func(string) (mount.Volume, error) {
@@ -320,6 +333,217 @@ func TestPreview_Save(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), fmt.Sprintf("%q", path)) || !strings.Contains(string(data), drive+"/diskmap-test/old") {
 		t.Errorf("%v, saved %s", err, data)
 	}
+}
+
+func TestPreview_LeaveOut(t *testing.T) {
+	a, dataDir, _ := setupPlan(t, "Documents/old", "Documents/tapes", "Music/album")
+	a.volume = func(string) (mount.Volume, error) {
+		v, err := connected("")
+		v.Free = moves.Margin + 300<<20 // for one of the two folders
+		return v, err
+	}
+	a.press("p")
+	all := func() {
+		t.Helper()
+		a.shows("2 folders, needs 400 MiB", "Warning: not enough room.", "space leave out")
+		a.hides("(left out)")
+	}
+	a.seekRow("~/Documents/tapes")
+	all()
+	a.press(" ")
+	a.shows("1 folder, needs 200 MiB", "It has 1.3 GiB free now.", "~/Documents/old\n", "space put back")
+	if row := a.selectedRow(); !strings.HasPrefix(row, "> (left out) ") || !strings.HasSuffix(row, "~/Documents/tapes") {
+		t.Errorf("selected %q", row)
+	}
+	if strings.Count(a.text(), "(left out)") != 1 {
+		t.Errorf("not one row is marked:\n%s", a.text())
+	}
+	a.press(" ")
+	all()
+
+	a.press(" ", "s")
+	files := plans(t, dataDir)
+	if len(files) != 1 || !slices.Equal(sources(t, files[0]), []string{"old"}) {
+		t.Fatalf("files %q", files)
+	}
+	a.shows(moves.Saved+files[0], "(left out)", "1 folder, needs 200 MiB")
+	before, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(2 * time.Millisecond) // plan names have millisecond timestamps
+	a.seekRow("~/Documents/tapes")
+	a.press(" ")
+	a.hides(moves.Saved)
+	all()
+	a.seekRow("~/Documents/old")
+	a.press(" ", "s")
+	files = plans(t, dataDir)
+	if len(files) != 2 || !slices.Equal(sources(t, files[1]), []string{"tapes"}) {
+		t.Fatalf("files %q", files)
+	}
+	a.shows(moves.Saved + files[1])
+	if after, err := os.ReadFile(files[0]); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the first file changed: %v", err)
+	}
+}
+
+func TestPreview_CheckingAgainKeepsWhatIsLeftOut(t *testing.T) {
+	volume := connected
+	for name, again := range map[string]func(a *app, path string){
+		"r": func(a *app, _ string) { a.press("r") },
+		"failed save": func(a *app, _ string) {
+			volume = disconnected
+			a.press("s")
+			a.shows("Problem: the plan was not saved: destination nas")
+			a.press("r")
+			a.shows("(left out)", "1 folder, needs 200 MiB", "Warning: it is not connected.")
+			volume = connected
+			a.press("r")
+		},
+		"classified again": func(a *app, path string) {
+			classifiedNow(t, path)
+			a.press("r")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, dataDir, path := setupPlan(t, "Documents/old", "Documents/tapes")
+			a.volume = func(root string) (mount.Volume, error) { return volume(root) }
+			a.press("p")
+			a.seekRow("~/Documents/tapes")
+			a.press(" ")
+			before := a.preview
+			again(a, path)
+			if a.preview == before {
+				t.Fatal("did not check again")
+			}
+			a.shows("1 folder, needs 200 MiB", "It has 100 GiB free now.")
+			a.seekRow("~/Documents/tapes")
+			if row := a.selectedRow(); !strings.HasPrefix(row, "> (left out) ") {
+				t.Errorf("selected %q", row)
+			}
+			a.press("s")
+			if files := plans(t, dataDir); len(files) != 1 || !slices.Equal(sources(t, files[0]), []string{"old"}) {
+				t.Errorf("files %q", files)
+			}
+			a.press("esc", "p")
+			a.shows("2 folders, needs 400 MiB")
+			a.hides("(left out)")
+		})
+	}
+}
+
+func TestPreview_ForgetsALeftOutFolderThatIsGone(t *testing.T) {
+	a, _, _ := setupPlan(t, "Documents/old", "Documents/tapes")
+	tapes := os.Getenv("HOME") + "/Documents/tapes"
+	a.press("p")
+	a.seekRow("~/Documents/tapes")
+	a.press(" ")
+	if err := os.Rename(tapes, tapes+"2"); err != nil {
+		t.Fatal(err)
+	}
+	a.press("r")
+	a.shows("1 folder, needs 200 MiB", "For you to decide: 1 folder")
+	a.hides("(left out)")
+	if err := os.Rename(tapes+"2", tapes); err != nil {
+		t.Fatal(err)
+	}
+	a.press("r")
+	a.shows("2 folders, needs 400 MiB")
+	a.hides("(left out)")
+}
+
+func TestPreview_LeaveOutOneOfTwoDestinations(t *testing.T) {
+	a, dataDir, _ := setupPlan(t, "Documents/old", "Documents/tapes", "Music/album")
+	config, err := os.ReadFile(os.Getenv("DISKMAP_CONFIG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config = fmt.Appendf(config, "[destinations.shelf]\nroot = %q\n[destinations.shelf.mirror]\n\"~/Music\" = %q\n", drive, drive+"/diskmap-music")
+	if err := os.WriteFile(os.Getenv("DISKMAP_CONFIG"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const nas, shelf = "To nas at " + drive + ": 2 folders, needs 400 MiB", "To shelf at " + drive + ": 1 folder, needs 200 MiB"
+	a.press("p")
+	a.shows(nas, shelf)
+	a.seekRow("~/Music/album")
+	a.press(" ")
+	a.shows(nas, "To shelf at "+drive+": 0 folders, needs 0 B")
+	a.press("s")
+	if files := plans(t, dataDir); len(files) != 1 || !slices.Equal(slices.Sorted(slices.Values(sources(t, files[0]))), []string{"old", "tapes"}) {
+		t.Fatalf("files %q", files)
+	}
+	a.seekRow("~/Music/album")
+	a.press(" ")
+	a.shows(nas, shelf)
+}
+
+func TestPreview_LeaveOutEverything(t *testing.T) {
+	a, dataDir, _ := setupPlan(t, "Documents/old")
+	a.press("p")
+	a.seekRow("~/Documents/old")
+	a.press(" ")
+	a.shows("0 folders, needs 0 B", "(left out)")
+	a.hides("GiB free now")
+	a.press("s")
+	a.shows("Problem: the plan was not saved: there is nothing to move", "(left out)")
+	if got := plans(t, dataDir); len(got) != 0 {
+		t.Errorf("files %q", got)
+	}
+	a.seekRow("~/Documents/old")
+	a.press(" ")
+	a.hides("Problem: ")
+	a.shows("1 folder, needs 200 MiB", "GiB free now")
+	a.press("s")
+	a.shows(moves.Saved)
+}
+
+func TestPreview_SpaceOnlyChangesEntries(t *testing.T) {
+	a, _, _ := setupPlan(t, "Documents/old", "Music/album")
+	a.press("p", "g")
+	rows := 0
+	for i, b := range a.previewBlocks() {
+		if a.preview.at != i {
+			t.Fatalf("at block %d, not %d", a.preview.at, i)
+		}
+		if b.entry == "" {
+			rows++
+			before := a.text()
+			a.press(" ")
+			if a.text() != before {
+				t.Errorf("space changed the screen:\n%s\nto\n%s", before, a.text())
+			}
+		}
+		a.press("down")
+	}
+	if rows != 5 { // the top, two titles, what is left to decide, and the end
+		t.Errorf("%d rows that are no entries", rows)
+	}
+
+	save := a.send(key("s"))
+	a.seekRow("~/Documents/old")
+	a.press(" ")
+	a.shows("The plan is being saved, so it can't be changed right now.")
+	a.hides("(left out)")
+	a.settle(save)
+}
+
+// A drive that was away can be back with other files on it, which only a new check can find.
+func TestPreview_KeepsAProblemWhenAFolderIsLeftOut(t *testing.T) {
+	a, _, _ := setupPlan(t, "Documents/old", "Documents/older")
+	volume := connected
+	a.volume = func(root string) (mount.Volume, error) { return volume(root) }
+	a.press("p")
+	volume = disconnected
+	a.press("s")
+	volume = connected
+	a.seekRow("~/Documents/old")
+	a.press(" ")
+	a.hides("Problem: ")
+	a.shows("1 folder, needs 200 MiB", "Warning: it is not connected.")
+	a.press("s")
+	a.shows("Problem: the plan was not saved: destination nas")
 }
 
 func TestPreview_FailedSave(t *testing.T) {
@@ -718,8 +942,14 @@ func TestPreview_FitsAndIsSafe(t *testing.T) {
 		"preview": func() { v.saving, v.saved, v.saveErr = false, "", nil },
 		"saving":  func() { v.saving = true },
 		"saved":   func() { v.saving, v.saved = false, "/"+evil+strings.Repeat("/long", 40) },
-		"failed":  func() { v.saving, v.saved, v.saveErr = false, "", errors.New(evil+strings.Repeat(" reason", 40)) },
+		"failed, all left out": func() {
+			v.saving, v.saved, v.saveErr = false, "", errors.New(evil+strings.Repeat(" reason", 40))
+			for _, e := range v.plan.Entries {
+				v.left[e.ID] = true
+			}
+		},
 	} {
+		clear(v.left)
 		change()
 		for _, size := range sizes {
 			a.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})

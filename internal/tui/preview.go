@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -26,9 +27,10 @@ type preview struct {
 	ended   *savedMsg  // how the save ended, for when the viewer quits first. running guards it
 
 	// The rest belongs to the UI loop.
-	plan    *moves.Plan // nil until the folders are checked
-	err     error       // why there is no plan
-	dataDir string      // of the config that the plan is based on
+	plan    *moves.Plan     // nil until the folders are checked
+	left    map[string]bool // the IDs of the entries that are left out
+	err     error           // why there is no plan
+	dataDir string          // of the config that the plan is based on
 	saving  bool
 	saved   string // the path of the file
 	saveErr error
@@ -43,6 +45,7 @@ type block struct {
 	title  bool
 	gap    bool    // an empty line comes before it
 	folder *target // that Enter shows in Browse
+	entry  string  // the ID of the plan entry that Space leaves out or puts back
 	more   bool    // Enter shows more rows
 }
 
@@ -60,12 +63,12 @@ type savedMsg struct {
 	err     error
 }
 
-// loadPreview starts over with a plan for the open scan.
-func (m *model) loadPreview() tea.Cmd {
+// loadPreview starts over with a plan for the open scan, without the entries with the IDs in left.
+func (m *model) loadPreview(left map[string]bool) tea.Cmd {
 	m.dropPreview()
 	m.scroll = 0
 	ctx, cancel := context.WithCancel(context.Background())
-	v := &preview{cancel: cancel, shown: firstRows}
+	v := &preview{cancel: cancel, shown: firstRows, left: left}
 	m.preview = v
 	if v.home, v.err = os.UserHomeDir(); v.err != nil {
 		return nil
@@ -116,6 +119,11 @@ func (m *model) checked(msg checkedMsg) {
 		return
 	}
 	v.plan, v.dataDir, v.err = msg.plan, msg.dataDir, msg.err
+	if v.plan != nil {
+		maps.DeleteFunc(v.left, func(id string, _ bool) bool {
+			return !slices.ContainsFunc(v.plan.Entries, func(e moves.Entry) bool { return e.ID == id })
+		})
+	}
 }
 
 // savePlan shows the end of the page, because that is where the result will be.
@@ -130,17 +138,12 @@ func (m *model) savePlan() tea.Cmd {
 	v.running.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancel, v.saving, v.saveErr, m.saving = cancel, true, nil, v
-	// Save updates the destinations while the page still shows them, so it gets its own.
-	p, dataDir := *v.plan, v.dataDir
-	p.Destinations = slices.Clone(p.Destinations)
-	for i, d := range p.Destinations {
-		own := *d
-		p.Destinations[i] = &own
-	}
+	// Save updates the destinations while the page still shows them, but this plan has its own.
+	p, dataDir := v.plan.Without(v.leftOut), v.dataDir
 	return func() tea.Msg {
 		v.running.Lock()
 		defer v.running.Unlock()
-		msg := savedMsg{preview: v, plan: &p}
+		msg := savedMsg{preview: v, plan: p}
 		if msg.err = ctx.Err(); msg.err == nil {
 			msg.path, msg.err = p.Save(ctx, dataDir)
 		}
@@ -164,10 +167,16 @@ func (m *model) savedPlan(msg savedMsg) {
 		return
 	}
 	v.saving, v.saved, v.saveErr = false, msg.path, msg.err
-	if !stopped {
-		v.plan = msg.plan
+	for i, d := range v.plan.Destinations {
+		for _, found := range msg.plan.Destinations {
+			if found.Name == d.Name {
+				v.plan.Destinations[i] = found
+			}
+		}
 	}
 }
+
+func (v *preview) leftOut(e moves.Entry) bool { return v.left[e.ID] }
 
 // saveOutcome says how a save ended, for when the end of the page doesn't show it.
 func (v *preview) saveOutcome() string {
@@ -207,6 +216,11 @@ func (m *model) previewKey(key string) tea.Cmd {
 		return nil
 	}
 	switch {
+	case key == "space" && sel.entry != "" && v.saving:
+		m.notice = "The plan is being saved, so it can't be changed right now."
+	case key == "space" && sel.entry != "":
+		v.left[sel.entry] = !v.left[sel.entry]
+		v.skip, v.saved, v.saveErr = 0, "", nil
 	case key != "enter":
 	case sel.folder != nil:
 		return m.reveal(goal{dir: sel.folder.dir, path: sel.folder.path, open: sel.folder.open}, reportsPage)
@@ -234,6 +248,11 @@ func (m *model) previewView() (lines []string, focus int, hints string) {
 		}
 		if i == v.at {
 			from, to = len(lines), len(lines)+len(b.lines)
+			if v.left[b.entry] {
+				hints = "esc back  ↑↓ move  enter show in Browse  space put back  s save  ? help  q quit"
+			} else if b.entry != "" {
+				hints = "esc back  ↑↓ move  enter show in Browse  space leave out  s save  ? help  q quit"
+			}
 		}
 		lines = append(lines, withCursor(b.lines, i == v.at, b.title)...)
 	}
@@ -265,15 +284,26 @@ func (m *model) previewBlocks() (blocks []block) {
 	if len(p.Entries) == 0 {
 		blocks = append(blocks, block{lines: wrapped(0, moves.Nothing), title: true, gap: true})
 	}
+	kept := p.Without(v.leftOut)
 	for _, d := range p.Destinations {
-		blocks = append(blocks, block{lines: append(wrapped(0, p.Title(d)), wrapped(2, d.Status())...), title: true, gap: true})
+		title := wrapped(0, kept.Title(&moves.Destination{Name: d.Name, Root: d.Root}))
+		for _, now := range kept.Destinations {
+			if now.Name == d.Name {
+				title = append(wrapped(0, kept.Title(now)), wrapped(2, now.Status())...)
+			}
+		}
+		blocks = append(blocks, block{lines: title, title: true, gap: true})
 		for _, e := range p.To(d) {
-			short := ""
+			line, short := e.Line(v.home), ""
+			if v.leftOut(e) {
+				line = "(left out)  " + line // first, because a small screen cuts off the end
+			}
 			if n := len(e.Warnings); n > 0 {
 				short = "  (" + count(int64(n), "warning") + ")"
 			}
-			row(e.Line(v.home), short, e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files},
+			row(line, short, e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files},
 				append([]string{e.Target()}, e.Evidence()...)...)
+			blocks[len(blocks)-1].entry = e.ID
 		}
 	}
 	if title := p.UndecidedTitle(); title != "" {
