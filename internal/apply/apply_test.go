@@ -1076,10 +1076,12 @@ func TestRun_ProtectedLeftover(t *testing.T) {
 		protect string // below the drive
 		other   bool   // the leftover is of another plan
 		before  int    // entries that the run without the protection finds copied
+		want    string
 	}{
-		"staging":                  {"copied", "/.diskmap-staging", false, 0},
-		"target, a part published": {"published clip", "/Videos/clip", false, 1},
-		"staging of another plan":  {"copied", "/.diskmap-staging", true, 0},
+		"staging":                         {"copied", "/.diskmap-staging", false, 0, "its unfinished copy in"},
+		"target, a part published":        {"published clip", "/Videos/clip", false, 1, "its unfinished copy in"},
+		"target folder, a part published": {"published clip", "/Videos", false, 1, "its unfinished copy in"},
+		"staging of another plan":         {"copied", "/.diskmap-staging", true, 0, "copies are made in"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, plan.Files)
@@ -1089,14 +1091,31 @@ func TestRun_ProtectedLeftover(t *testing.T) {
 			}
 			w.config(fmt.Sprintf("[protect]\npaths = [%q]", w.drive+tc.protect))
 			drive, states := snapshot(t, w.drive), w.states()
-			_, err := w.run(t.Context())
-			w.fails(err, "which the config protects")
+			_, err := w.check()
+			w.fails(err, "the config protects", tc.want)
+			_, err = w.run(t.Context())
+			w.fails(err, "the config protects", tc.want, w.drive+"/.diskmap-staging")
 			equal(t, "the drive", drive, snapshot(t, w.drive))
 			if got := w.states(); !maps.Equal(got, states) {
 				t.Errorf("the record had %v and has %v", states, got)
 			}
 			w.config("")
 			w.ends(tc.before, 1-tc.before)
+		})
+	}
+}
+
+// A files entry only writes its own names, so something protected next to them doesn't stop clean-up.
+func TestRun_ProtectedBesideLeftover(t *testing.T) {
+	for step, before := range map[string]int{"copied": 0, "verified": 0, "published clip": 1, "removed marker": 1} {
+		t.Run(step, func(t *testing.T) {
+			w := newWorld(t, plan.Files)
+			w.crashes(step)
+			w.config(fmt.Sprintf("[protect]\npaths = [%q, %q]", w.drive+"/Videos/family", w.drive+"/Videos.old"))
+			if _, err := w.check(); err != nil {
+				t.Errorf("the check: %v", err)
+			}
+			w.ends(before, 1-before)
 		})
 	}
 }

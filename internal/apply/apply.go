@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"golang.org/x/sys/unix"
 
@@ -124,6 +125,15 @@ func (r *run) planRequest(cfg *config.Config) plan.Request {
 	return plan.Request{Home: r.Home, Config: cfg, LastUsed: r.LastUsed, Volume: r.Volume}
 }
 
+// stagingKept returns an error if copies to a destination would first be made in a protected folder.
+func stagingKept(cfg *config.Config, root string) error {
+	kept, err := plan.Covers(cfg.Protect.Paths, transfer.StagingIn(root), false)
+	if kept == "" || err != nil {
+		return err
+	}
+	return fmt.Errorf("copies are made in %q first, and that is in %q, which the config protects", transfer.StagingIn(root), kept)
+}
+
 // Check says what Run would do, without creating or changing anything.
 func Check(ctx context.Context, req Request) (res Checked, err error) {
 	r, err := start(req)
@@ -145,9 +155,9 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 			continue
 		}
 		found, staged := none, exists(job.Staging())
+		var files []moves.File
 		if m.State == moves.Verified {
-			files, err := moves.ReadFiles(r.cfg.DataDir, r.cfg.Path, m)
-			if err != nil {
+			if files, err = moves.ReadFiles(r.cfg.DataDir, r.cfg.Path, m); err != nil {
 				return res, err
 			}
 			if found, err = look(ctx, m, moves.Each(files)); err != nil {
@@ -159,6 +169,13 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 				} else if err := proven(m); err != nil && !waiting {
 					return res, err
 				}
+			}
+		}
+		if staged {
+			// As in settle: the rest of a copy only goes to the target if a part of it is there.
+			rest, _ := os.ReadDir(job.Staging())
+			if err := r.held(m, job, found != none && len(rest) > 0, moves.Each(files)); err != nil {
+				return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
 			}
 		}
 		switch {
@@ -174,9 +191,16 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 		}
 	}
 	if len(left) > 0 {
-		res.Plan, err = req.File.Without(func(e plan.Entry) bool { return !left[e.ID] }).Check(ctx, r.planRequest(r.cfg))
+		if res.Plan, err = req.File.Without(func(e plan.Entry) bool { return !left[e.ID] }).Check(ctx, r.planRequest(r.cfg)); err != nil {
+			return res, err
+		}
+		for _, d := range res.Plan.Destinations {
+			if err := stagingKept(r.cfg, d.Root); err != nil {
+				return res, err
+			}
+		}
 	}
-	return res, err
+	return res, nil
 }
 
 // Run copies the entries of the plan if code approves its file. It stops at the first failure. If ctx is
@@ -264,10 +288,8 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	hook("rechecked")
 	e = now.Entries[0]
 	d := now.Destinations[0]
-	if kept, err := plan.Covers(cfg.Protect.Paths, transfer.StagingIn(d.Root), false); err != nil {
+	if err := stagingKept(cfg, d.Root); err != nil {
 		return false, err
-	} else if kept != "" {
-		return false, fmt.Errorf("copies are made in %q first, and that is in %q, which the config protects", transfer.StagingIn(d.Root), kept)
 	}
 
 	m := moves.Move{Plan: r.File.Hash, Entry: e.ID, Source: e.Source, DestinationName: d.Name, Root: d.Root, Destination: e.Destination,

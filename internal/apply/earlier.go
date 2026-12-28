@@ -91,20 +91,16 @@ func (r *run) giveUp(m moves.Move, job transfer.Job) error {
 // at the target. In every other case, there is nothing more to do, and it returns some.
 func (r *run) settle(m moves.Move, job transfer.Job) (extent, error) {
 	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
-	// Only with a staging folder can what follows change something at the destination.
-	for _, path := range []string{job.Staging(), m.Destination} {
-		if !staged || len(r.cfg.Protect.Paths) == 0 {
-			break
-		}
-		if kept, err := plan.Covers(r.cfg.Protect.Paths, path, true); err != nil && mine {
+	// A move of another plan stays as it is where one of this plan is an error.
+	leave := func(err error) (extent, error) {
+		if mine {
 			return some, err
-		} else if err != nil {
-			return some, nil // the run of the other plan will say why
-		} else if kept != "" && mine {
-			return some, fmt.Errorf("it was interrupted, and what is left of it in %q stays as it is because of %q, which the config protects. "+
-				"Take that out of [protect] for one run to let diskmap clean up", path, kept)
-		} else if kept != "" {
-			return some, nil
+		}
+		return some, nil
+	}
+	if staged {
+		if err := r.held(m, job, false, nil); err != nil {
+			return leave(err)
 		}
 	}
 	switch {
@@ -133,6 +129,9 @@ func (r *run) settle(m moves.Move, job transfer.Job) (extent, error) {
 		if left, err := os.ReadDir(job.Staging()); err != nil {
 			return some, err
 		} else if len(left) > 0 {
+			if err := r.held(m, job, true, r.record.Files(m.ID)); err != nil {
+				return leave(err)
+			}
 			// It only goes on with what it had begun. If something else is in the way, it changes nothing.
 			if err := transfer.Publish(job); err != nil {
 				return some, r.unpublished(m, job, err)
@@ -155,6 +154,37 @@ func (r *run) settle(m moves.Move, job transfer.Job) (extent, error) {
 		return some, incomplete(m)
 	}
 	return found, nil
+}
+
+// held returns an error if the config protects what ending m changes: its staging folder, or with publish
+// what the rest of its copy becomes at the target.
+func (r *run) held(m moves.Move, job transfer.Job, publish bool, files iter.Seq2[moves.File, error]) error {
+	paths := r.cfg.Protect.Paths
+	if len(paths) == 0 {
+		return nil
+	}
+	kept, err := plan.Covers(paths, job.Staging(), true)
+	if kept == "" && err == nil && publish {
+		kept, err = plan.Covers(paths, m.Destination, true)
+		if kept != "" && err == nil && m.Kind == plan.Files {
+			// Only its own files go into that folder, so what else is in there doesn't count.
+			kept = ""
+			for f, failed := range files {
+				if failed != nil {
+					return failed
+				}
+				if kept, err = plan.Covers(paths, filepath.Join(m.Destination, f.Path), true); kept != "" || err != nil {
+					break
+				}
+			}
+		}
+	}
+	if kept == "" || err != nil {
+		return err
+	}
+	return fmt.Errorf("it was interrupted, and its unfinished copy in %q stays as it is, because the config protects %q. "+
+		"Without that entry in [protect], a run removes that copy or moves it on to %q, and then copies what is missing",
+		job.Staging(), kept, m.Destination)
 }
 
 // unpublished gives up a move after err from Publish, and returns nil if that works. If all of the copy has
