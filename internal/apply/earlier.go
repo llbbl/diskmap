@@ -499,12 +499,9 @@ func unread(m moves.Move, job transfer.Job, err error) error {
 		job.Staging(), m.Destination, err)
 }
 
-// keep says nothing about the original, because it can be gone, and what is left of the copy the last one.
+// keep says nothing about the original, because it can be gone, and what is left of the copy the last one. It is
+// the same if only the marker is left: without it, a replaced file with the recorded size and time would pass.
 func keep(m moves.Move, job transfer.Job) string {
-	if job.OnlyMarker() {
-		return fmt.Sprintf("Only its marker is left in %q, so you can delete that folder by hand. After that, run this again: "+
-			"it counts the entry as copied before if all of it is at %q as recorded", job.Staging(), m.Destination)
-	}
 	return fmt.Sprintf("Keep %s, and make sure that an intact copy of every affected file exists before you remove anything. "+
 		"Only then, to have it copied again, delete that staging folder by hand and make a new plan with: diskmap plan --save. "+
 		"It says if something is still in the way at the target", places(m, job))

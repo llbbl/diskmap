@@ -1036,9 +1036,6 @@ func TestRun_MarkerLinesLost(t *testing.T) {
 			lines := bytes.SplitAfter(must1(os.ReadFile(staging+"/marker")), []byte("\n"))
 			must(t, os.WriteFile(staging+"/marker", bytes.Join(lines[:3], nil), 0o600))
 			w.refused(staging, "by hand")
-			if _, err := w.check(); step == "published" && strings.Contains(err.Error(), "plan --save") {
-				t.Errorf("err = %v, but this plan counts what is there", err)
-			}
 			must(t, filepath.WalkDir(staging, func(path string, d fs.DirEntry, err error) error {
 				if err == nil && d.IsDir() {
 					err = os.Chmod(path, 0o700)
@@ -1227,7 +1224,15 @@ var changes = map[string]struct {
 	"all published files gone": {plan.Files, "published clip", func(t *testing.T, target, _ string) {
 		must(t, os.Remove(target+"/clip"), os.Remove(target+"/.DS_Store"))
 	}, `"clip" is neither at the target nor in the staging folder`},
-	"published file replaced": {plan.Files, "published clip", func(t *testing.T, target, _ string) { swap(t, target+"/clip") }, `"clip" at the target is not what was copied`},
+	"published file replaced":     {plan.Files, "published clip", func(t *testing.T, target, _ string) { swap(t, target+"/clip") }, `"clip" at the target is not what was copied`},
+	"all published, one replaced": {plan.Files, "published", func(t *testing.T, target, _ string) { swap(t, target+"/notes") }, `"notes" at the target is not what was copied`},
+	"all published, marker replaced": {plan.Files, "published", func(t *testing.T, _, staged string) {
+		must(t, os.WriteFile(filepath.Dir(staged)+"/marker", []byte("mine"), 0o600))
+	}, "the staging folder has no marker of move"},
+	"all published, a folder as marker": {plan.Files, "published", func(t *testing.T, _, staged string) {
+		marker := filepath.Dir(staged) + "/marker"
+		must(t, os.Remove(marker), os.Mkdir(marker, 0o700), os.WriteFile(marker+"/mine", nil, 0o600))
+	}, "the marker is not a file"},
 	"published file replaced, Finder file gone": {plan.Files, "published clip", func(t *testing.T, target, _ string) {
 		swap(t, target+"/clip")
 		must(t, os.Remove(target+"/.DS_Store"))
@@ -1355,9 +1360,7 @@ func TestRun_ChangedLeftover(t *testing.T) {
 				w.lose()
 			}
 			advice := fmt.Sprintf("Keep both %q and what is at %q, and make sure that an intact copy of every affected file exists before you remove anything. ", staging, target)
-			if !exists(staging + "/data") {
-				advice = fmt.Sprintf("Only its marker is left in %q, so you can delete that folder by hand. After that, run this again: ", staging)
-			} else if !exists(target) {
+			if !exists(target) {
 				advice = fmt.Sprintf("Keep %q, and make sure ", staging)
 			}
 			w.refused("an earlier copy of", tc.want, ". Nothing was changed. "+advice)

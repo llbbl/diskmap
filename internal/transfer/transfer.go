@@ -46,12 +46,6 @@ func (j Job) Staging() string { return filepath.Join(StagingIn(j.Root), j.ID) }
 // Checked is where the staging folder has the copy from when it was checked until it is at the target.
 func (j Job) Checked() string { return filepath.Join(j.Staging(), data) }
 
-// OnlyMarker reports whether nothing but the marker is in the staging folder, as after Publish.
-func (j Job) OnlyMarker() bool {
-	left, err := os.ReadDir(j.Staging())
-	return err == nil && len(left) == 1 && left[0].Name() == marker
-}
-
 // StagingIn is the folder at a destination that holds the staging folders of all moves.
 func StagingIn(root string) string { return filepath.Join(root, stagingName) }
 
