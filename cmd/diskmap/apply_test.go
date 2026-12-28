@@ -98,7 +98,7 @@ func TestApply_Holds(t *testing.T) {
 	for _, want := range []string{
 		"\nTo nas at " + drive + ": 1 folder, needs 200 MiB\n  It has 100 GiB free now.\n",
 		"  ~/Documents/old\\x1b[2J\\u202e\n              to " + drive + "/Docs/old\\x1b[2J\\u202e\n              1 file, ",
-		"\nNothing was moved.",
+		"\nNothing was moved just now.",
 		"Approval code: " + fmt.Sprintf("%x", sha256.Sum256(data))[:12] + "\nThe code changes when the file changes.",
 		"\n  diskmap apply '" + path + "' --approve " + fmt.Sprintf("%x", sha256.Sum256(data))[:12] + "\n",
 	} {
@@ -151,7 +151,8 @@ func TestApply_Refuses(t *testing.T) {
 			}
 		})
 	}
-	for _, args := range [][]string{nil, {"--approve", "x"}, {"a", "b"}, {"a", "--approve", "x", "b"}} {
+	for _, args := range [][]string{nil, {"--approve", "x"}, {"a", "b"}, {"a", "--approve", "x", "b"},
+		{"--remove", "x"}, {"a", "--approve", "x", "--remove", "y"}, {"--remove", "", "a", "--approve", ""}} {
 		if err := applyPlan(t.Context(), args, longAgo, connected, &strings.Builder{}); err == nil || err.Error() != "usage: "+usageApply {
 			t.Errorf("%q: err = %v", args, err)
 		}
@@ -238,7 +239,7 @@ func TestApply_OriginalGone(t *testing.T) {
 		var out strings.Builder
 		err := applyPlan(t.Context(), append([]string{path}, args...), longAgo, volume, &out)
 		if all := out.String() + fmt.Sprint(err); strings.Contains(all, "still there") || strings.Contains(all, "Nothing was deleted") ||
-			strings.Contains(all, "\ndiskmap didn't change or delete any original.\n") != says || strings.HasPrefix(all, "Warning: the staged copy of ") != (err != nil) {
+			strings.Contains(all, "\n"+originalsUntouched+"\n") != says || strings.HasPrefix(all, "Warning: the staged copy of ") != (err != nil) {
 			t.Errorf("printed\n%s", all)
 		}
 		return err
@@ -345,7 +346,7 @@ func TestApply_Copies(t *testing.T) {
 	}
 
 	printed, err = try()
-	expect(printed, err, false, "Copied before with this file:\n     200 MiB  ~/Documents/", "\nEverything in this plan was copied before.\n"+originalsUntouched)
+	expect(printed, err, false, "Everything in this plan was copied before.\n"+originalsUntouched+"\n\nRecorded as copied. A removal deletes the originals that still match their copy:\n     200 MiB  ~/Documents/")
 	printed, err = try("--approve", file.Code)
 	expect(printed, err, false, "Copied before with this file:\n     200 MiB  ~/Documents/", "\nEverything in this plan was copied before.\n"+originalsUntouched)
 

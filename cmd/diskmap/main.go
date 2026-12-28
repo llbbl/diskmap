@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	usageApply       = "diskmap apply <plan> [--approve code]"
+	usageApply       = "diskmap apply <plan> [--approve code | --remove code]"
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [old.db new.db]"
 	usageDoctor      = "diskmap doctor"
@@ -188,7 +188,7 @@ func stoppable(run func(context.Context) error) error {
 	defer context.AfterFunc(ctx, func() {
 		signal.Ignore(syscall.SIGHUP) // closing a terminal window sends this more than once
 		stop()
-		fmt.Fprintln(os.Stderr, "Stopping safely. Press Ctrl-C again to quit at once. That can leave an unfinished index or copy behind.")
+		fmt.Fprintln(os.Stderr, "Stopping safely. Press Ctrl-C again to quit at once. That can leave an unfinished index, copy or removal behind.")
 	})()
 	return run(ctx)
 }

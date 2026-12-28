@@ -234,12 +234,13 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
 - If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
 - A plan never replaces another one. If the filesystem of `data_dir` can't guarantee that, as with exFAT, saving fails.
 
-`diskmap apply` copies what is in a saved plan. It only reads the originals and never changes or deletes them, so this
-frees no space yet:
+`diskmap apply` copies what is in a saved plan. A copy only reads the originals, so it frees no space until you also
+[remove them](#remove-the-originals):
 
 ```sh
-diskmap apply <plan>                    # check it again and print an approval code
-diskmap apply <plan> --approve <code>   # copy
+diskmap apply <plan>                    # check it again and print the codes
+diskmap apply <plan> --approve <code>   # copy, and keep the originals
+diskmap apply <plan> --remove <code>    # delete the originals of what was copied
 ```
 
 - The file is a selection: you can remove entries first, or add some from a newer plan of the same scan. Each entry must be
@@ -266,9 +267,34 @@ diskmap apply <plan> --approve <code>   # copy
 
 Saving a plan needs a scan made by this version or a later one, because older ones have no ID to tell them apart.
 
-`diskmap moves` lists the copies made from a plan, the newest first, and how far each one got. `verified` is the last step for now: the
-copy was checked, and diskmap left the original as it was. The record is kept twice, as `moves.db` in `data_dir` and next to
-the config file, which must be different folders on file systems that support locks. Moves of `rust-targets` are not in it.
+`diskmap moves` lists the copies made from a plan, the newest first, and how far each one got. `verified` means that the copy was
+checked and diskmap left the original as it was, `removing` that a removal of the originals began, and `done` that it finished. The
+record is kept twice, as `moves.db` in `data_dir` and next to the config file, which must be different folders on file systems that
+support locks. Moves of `rust-targets` are not in it.
+
+### Remove the originals
+After that, the archive has the only copy, so look at the copies first. Without a flag, `diskmap apply <plan>` lists what is
+recorded as copied and prints the removal code, which is another one than for the copy. A removal deletes the originals that
+still match their copy:
+
+```sh
+diskmap apply <plan>                   # list them and print the removal code
+diskmap apply <plan> --remove <code>   # compare them with their copies, then delete them
+```
+
+- The code covers everything that was copied with this plan file, also if its drive isn't connected now. It changes when another
+  entry is copied. diskmap doesn't ask again.
+- All of the copy is read again and must still have the recorded content before anything of an entry is deleted. Each original must
+  still be the file that was copied, and is read again too, right before it goes. This takes about as long as the copy did.
+- If anything differs, is [protected](#protect-files-and-projects) or can't be read, the entry stays and the next one follows. If an
+  original changed, the copy has the version from before, and you decide by hand which one to keep.
+- Only what was copied is deleted. A file that you added since stays, with the folders that hold it. So does a `.DS_Store` that
+  Finder changed. The output lists them. It counts symlinks as files.
+- A failure in the middle of an entry stops the run, and so does Ctrl-C. Run the same command again to go on with what is
+  left. The exit code is 1 unless everything the code covers was finished.
+- A crash after the last original went, but before that was recorded, can leave an entry as `removing` for good. diskmap can't tell
+  that from a drive that isn't mounted. Nothing is lost then, and the other entries aren't held up.
+- Local Time Machine snapshots can hold the space for about a day.
 
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:

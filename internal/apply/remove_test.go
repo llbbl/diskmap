@@ -321,7 +321,7 @@ func TestRemove_Blocked(t *testing.T) {
 		if why, text, _ = strings.Cut(text, fmt.Sprintf("originals in %q", source)); !strings.Contains(why, c.want) {
 			t.Errorf("entry %d: %q, want %q", i, why, c.want)
 		}
-		if res.Left[i].Removed.Files != 0 {
+		if res.Left[i].Removed.Files != 0 || res.Left[i].Begun || !strings.Contains(fmt.Sprint(res.Left[i].Err), c.want) {
 			t.Errorf("entry %d: %+v", i, res.Left[i])
 		}
 	}
@@ -379,7 +379,7 @@ func TestRemove_NothingGoes(t *testing.T) {
 			tc.change(w)
 			res, err := w.remove(t.Context())
 			w.fails(err, tc.want)
-			if len(res.Gone) != 0 || len(res.Left) != 2 {
+			if len(res.Gone) != 0 || len(res.Left) != 2 || res.Left[0].Begun {
 				t.Errorf("%+v", res)
 			}
 			if second, _ := w.entry(1); tc.once != (strings.Count(fmt.Sprint(err), tc.want) == 1) || tc.once == strings.Contains(err.Error(), second) {
@@ -464,7 +464,7 @@ func TestRemove_ResumedWithNothingThere(t *testing.T) {
 			prepare(w)
 			res, err := w.remove(t.Context())
 			w.fails(err, "or their drive isn't mounted", source)
-			if len(res.Gone) != 1 || len(res.Left) != 1 || res.Left[0].Move.Entry != "e0" {
+			if len(res.Gone) != 1 || len(res.Left) != 1 || res.Left[0].Move.Entry != "e0" || !res.Left[0].Begun || !errors.Is(res.Left[0].Err, ErrNoneThere) {
 				t.Errorf("%+v", res)
 			}
 			w.has(map[string]int{"removing": 1, "done": 1})
@@ -532,8 +532,11 @@ func TestRemove_ResumedWithoutItsRecord(t *testing.T) {
 	w.dies("removed a")
 	for _, path := range []string{w.data + "/moves.db", w.base + "/conf/moves.db", w.data + "/moves.lock", w.base + "/conf/moves.lock"} {
 		w.on("reread sub/b", func() { must(t, os.Rename(path, path+"2")) })
-		_, err := w.remove(t.Context())
+		res, err := w.remove(t.Context())
 		w.fails(err, "nothing was removed", path)
+		if len(res.Left) != 1 || !res.Left[0].Begun {
+			t.Errorf("the earlier run is forgotten: %+v", res)
+		}
 		w.remains("link sub/b")
 		must(t, os.Rename(path+"2", path))
 	}
@@ -550,7 +553,7 @@ func TestRemove_StopsOnceBegun(t *testing.T) {
 	w.on("removed a", func() { rewrite(t, source+"/sub/b") })
 	res, err := w.remove(t.Context())
 	w.fails(err, "stopped after 2 of 3 files", "sub/b")
-	if len(res.Gone) != 0 || len(res.Left) != 2 || res.Left[0].Removed.Files != 2 {
+	if len(res.Gone) != 0 || len(res.Left) != 2 || res.Left[0].Removed.Files != 2 || !res.Left[0].Begun || res.Left[1].Begun || res.Left[1].Err != nil {
 		t.Errorf("%+v", res)
 	}
 	w.remains("sub/b", allOfFolder)
@@ -597,16 +600,39 @@ func TestRemove_DataDirChangesBetweenEntries(t *testing.T) {
 	}
 }
 
+func TestRemove_Progress(t *testing.T) {
+	t.Parallel()
+	w := copied(t, plan.Folder, plan.Files, plan.Files)
+	source, _ := w.entry(1)
+	rewrite(t, source+"/a")
+	var got []string
+	w.progress = func(p Progress) {
+		if p.Bytes > 0 || p.Phase == Started { // the end of each file adds nothing
+			got = append(got, fmt.Sprint(filepath.Base(p.Entry.Source), " ", p.Entry.Logical, " ", p.Phase, " ", p.Bytes))
+		}
+	}
+	if res, err := w.remove(t.Context()); err == nil || len(res.Gone) != 2 {
+		t.Errorf("%+v, %v", res, err)
+	}
+	got = slices.Compact(got)
+	// The link of the folder counts in its size, but isn't read.
+	want := []string{"0 3 0 0", "0 3 2 1", "0 3 2 2", "0 3 4 1", "0 3 4 2", "0 3 5 3", "1 3 0 0",
+		"2 3 0 0", "2 3 2 1", "2 3 2 2", "2 3 2 3", "2 3 4 1", "2 3 4 2", "2 3 4 3", "2 3 5 3"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
 func TestRemove_Cancelled(t *testing.T) {
 	t.Parallel()
-	for step, states := range map[string]map[string]int{"reread a": {"verified": 2}, "cleared": {"done": 1, "verified": 1}} {
+	for step, states := range map[string]map[string]int{"reread a": {"verified": 2}, "removing": {"removing": 1, "verified": 1}, "cleared": {"done": 1, "verified": 1}} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			w := copied(t, plan.Folder, plan.Folder)
 			ctx, cancel := context.WithCancel(t.Context())
 			w.on(step, cancel)
 			res, err := w.remove(ctx)
-			if !errors.Is(err, context.Canceled) || len(res.Gone)+len(res.Left) != 2 || strings.Count(err.Error(), "canceled") != 1 {
+			if !errors.Is(err, context.Canceled) || len(res.Gone)+len(res.Left) != 2 || strings.Count(err.Error(), "canceled") != 1 || res.Left[0].Begun != (step == "removing") {
 				t.Errorf("%+v, %v", res, err)
 			}
 			w.has(states)
