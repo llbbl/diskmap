@@ -674,9 +674,10 @@ Large files
 Plan
   ↑ ↓ j k              move, and show the target and evidence of a row
   enter                show the folder in Browse, or show more rows. esc leads back
+  space                leave a folder out of the plan, or put it back
   s                    save the plan to a file in data_dir
-  r                    check the folders again
-  esc                  stop the check, or go back
+  r                    check the folders again. What you left out stays out
+  esc                  stop the check or go back, and forget what you left out
 History
   enter                open the selected scan
   c                    mark a scan, then c on another one compares both. c on the marked one unmarks it

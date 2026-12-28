@@ -435,11 +435,18 @@ func TestCheck_Cancelled(t *testing.T) {
 
 func TestCheckEntry(t *testing.T) {
 	w := newWorld(t)
+	w.file(w.home+"/Documents/half/film", big, 800)
+	w.file(w.home+"/Documents/half/closed/x", 1, 800)
+	w.check(os.Chmod(w.home+"/Documents/half/closed", 0)) // so the report can't judge half
+	t.Cleanup(func() { _ = os.Chmod(w.home+"/Documents/half/closed", 0o700) })
 	path := w.saved()
 	f, err := Read(t.Context(), path)
 	w.check(err)
 	all, err := f.Check(t.Context(), w.request(""))
 	w.check(err)
+	if all.Unjudged != 0 {
+		t.Errorf("%d not judged", all.Unjudged)
+	}
 	i := slices.IndexFunc(all.Entries, func(e Entry) bool { return e.Source == w.old })
 	entry, other := all.Entries[i], all.Entries[1-i]
 

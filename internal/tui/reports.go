@@ -265,7 +265,7 @@ func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 	case v == nil || v.err != nil:
 		return false, nil
 	case key == "p":
-		return true, m.loadPreview()
+		return true, m.loadPreview(map[string]bool{})
 	case key == "f":
 		return true, m.loadFiles()
 	case key == "d" && m.files != nil:

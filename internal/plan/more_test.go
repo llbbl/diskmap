@@ -164,6 +164,61 @@ func TestMake_RoomIsSharedOnOneVolume(t *testing.T) {
 	}
 }
 
+func TestWithout(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/Videos/new", 1, 1)
+	w.file(w.home+"/Videos/a/film", big, 800)
+	w.file(w.home+"/Videos/b/film", big, 800)
+	w.cfg.Destinations["b"] = config.Destination{Root: w.drive, Mirror: map[string]string{w.home + "/Videos": w.drive + "/V"}}
+	w.volume.Free = gib + 5*big/2 // for two of the three, in both destinations together
+	p := w.make()
+	describe := func(p *Plan) string {
+		all := p.ID + p.Created.String() + w.moves(p)
+		for _, d := range p.Destinations {
+			all += fmt.Sprintf("\n%+v", *d)
+		}
+		return all
+	}
+	before := describe(p)
+	if len(p.Entries) != 3 || len(p.Destinations) != 2 || !p.Destinations[0].Short || !p.Destinations[1].Short {
+		t.Fatalf("%s\n%s", before, w.why(p))
+	}
+	for name, tc := range map[string]struct {
+		out   []string
+		short bool
+		dests int
+	}{
+		"nothing":              {nil, true, 2},
+		"one of two":           {[]string{"/Videos/a"}, false, 2},
+		"all of a destination": {[]string{"/Documents/old"}, false, 1},
+		"all of a larger one":  {[]string{"/Videos/a", "/Videos/b"}, false, 1},
+		"everything":           {[]string{"/Videos/a", "/Videos/b", "/Documents/old"}, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			leaveOut := func(e Entry) bool { return slices.Contains(tc.out, strings.TrimPrefix(e.Source, w.home)) }
+			rest := p.Without(leaveOut)
+			if len(rest.Entries) != 3-len(tc.out) || slices.ContainsFunc(rest.Entries, leaveOut) || len(rest.Destinations) != tc.dests {
+				t.Errorf("entries %q, %d destinations", w.moves(rest), len(rest.Destinations))
+			}
+			for _, d := range rest.Destinations {
+				var need int64
+				for _, e := range rest.To(d) {
+					need += e.Needs
+				}
+				if d.Need != need || need == 0 || d.Short != tc.short {
+					t.Errorf("%+v, want %d needed, short %v", *d, need, tc.short)
+				}
+			}
+			if rest.ID == p.ID || !rest.Created.After(p.Created) {
+				t.Errorf("has the ID %s and time %s of the other plan", rest.ID, rest.Created)
+			}
+			if after := describe(p); after != before {
+				t.Errorf("before %s\nafter  %s", before, after)
+			}
+		})
+	}
+}
+
 func TestMake_TargetsDontCollide(t *testing.T) {
 	w := newWorld(t)
 	w.file(w.home+"/Videos/new", 1, 1)

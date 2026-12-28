@@ -162,6 +162,7 @@ func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 		}
 	}
 	made.keep(kept)
+	made.Undecided, made.Unjudged = nil, 0
 	if len(kept) > 0 {
 		if err = made.complete(ctx); err == nil {
 			// Again, because the checks can take long enough for another scan to replace it.
@@ -238,7 +239,7 @@ func (e Entry) changes(now Entry) string {
 // keep leaves only these entries of the plan, with the destinations that they need.
 func (p *Plan) keep(entries []Entry) {
 	known := p.Destinations
-	p.Entries, p.Destinations, p.Undecided, p.Unjudged = nil, nil, nil, 0
+	p.Entries, p.Destinations = nil, nil
 	for _, d := range known {
 		d.Need = 0
 	}
