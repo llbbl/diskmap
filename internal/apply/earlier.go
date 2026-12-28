@@ -504,7 +504,8 @@ func unread(m moves.Move, job transfer.Job, err error) error {
 func keep(m moves.Move, job transfer.Job) string {
 	return fmt.Sprintf("Keep %s, and make sure that an intact copy of every affected file exists before you remove anything. "+
 		"Only then, to have it copied again, delete that staging folder by hand and make a new plan with: diskmap plan --save. "+
-		"It says if something is still in the way at the target", places(m, job))
+		"It says if something is still in the way at the target. Don't approve this plan again after that, "+
+		"because without the staging folder it can take what is at the target for its copy", places(m, job))
 }
 
 // places names what there is of an interrupted copy.

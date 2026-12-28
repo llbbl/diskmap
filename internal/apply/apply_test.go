@@ -1363,7 +1363,7 @@ func TestRun_ChangedLeftover(t *testing.T) {
 			if !exists(target) {
 				advice = fmt.Sprintf("Keep %q, and make sure ", staging)
 			}
-			w.refused("an earlier copy of", tc.want, ". Nothing was changed. "+advice)
+			w.refused("an earlier copy of", tc.want, ". Nothing was changed. "+advice, "Don't approve this plan again after that")
 			w.leaves(tc.kind, staging, target)
 		})
 	}
