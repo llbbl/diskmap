@@ -156,8 +156,8 @@ func (r *run) settle(m moves.Move, job transfer.Job) (extent, error) {
 	return found, nil
 }
 
-// held returns an error if the config protects what ending m changes: its staging folder, or with publish
-// what the rest of its copy becomes at the target.
+// held returns an error if the config protects what ending m changes: its staging folder and, with
+// publish, the names of its copy at the target.
 func (r *run) held(m moves.Move, job transfer.Job, publish bool, files iter.Seq2[moves.File, error]) error {
 	paths := r.cfg.Protect.Paths
 	if len(paths) == 0 {

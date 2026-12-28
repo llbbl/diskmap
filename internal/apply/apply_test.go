@@ -1093,7 +1093,11 @@ func TestRun_ProtectedLeftover(t *testing.T) {
 			drive, states := snapshot(t, w.drive), w.states()
 			_, err := w.check()
 			w.fails(err, "the config protects", tc.want)
+			steps := len(w.steps)
 			_, err = w.run(t.Context())
+			if slices.Contains(w.steps[steps:], "rechecked") {
+				t.Error("the copy of an entry began")
+			}
 			w.fails(err, "the config protects", tc.want, w.drive+"/.diskmap-staging")
 			equal(t, "the drive", drive, snapshot(t, w.drive))
 			if got := w.states(); !maps.Equal(got, states) {
@@ -1118,4 +1122,31 @@ func TestRun_ProtectedBesideLeftover(t *testing.T) {
 			w.ends(before, 1-before)
 		})
 	}
+}
+
+// Another plan's copy stays as it is, and only the check of this plan's entry speaks of the protection.
+func TestRun_ProtectedTargetOfAnotherPlan(t *testing.T) {
+	w := newWorld(t, plan.Files)
+	w.crashes("published clip")
+	w.other()
+	w.config(fmt.Sprintf("[protect]\npaths = [%q]", w.drive+"/Videos/clip"))
+	drive, states := snapshot(t, w.drive), w.states()
+	if _, err := w.run(t.Context()); err == nil || strings.Contains(err.Error(), "its unfinished copy in") {
+		t.Errorf("err = %v", err)
+	}
+	equal(t, "the drive", drive, snapshot(t, w.drive))
+	if got := w.states(); !maps.Equal(got, states) {
+		t.Errorf("the record had %v and has %v", states, got)
+	}
+}
+
+// A copy that is all at its target isn't written to again, so only its empty staging folder goes.
+func TestRun_ProtectedTargetOfFinishedCopy(t *testing.T) {
+	w := newWorld(t, plan.Files)
+	w.crashes("removed marker")
+	w.config(fmt.Sprintf("[protect]\npaths = [%q]", w.drive+"/Videos"))
+	if _, err := w.check(); err != nil {
+		t.Errorf("the check: %v", err)
+	}
+	w.ends(1, 0)
 }

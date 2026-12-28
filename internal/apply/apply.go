@@ -173,7 +173,10 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 		}
 		if staged {
 			// As in settle: the rest of a copy only goes to the target if a part of it is there.
-			rest, _ := os.ReadDir(job.Staging())
+			rest, err := os.ReadDir(job.Staging())
+			if err != nil {
+				return res, err
+			}
 			if err := r.held(m, job, found != none && len(rest) > 0, moves.Each(files)); err != nil {
 				return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
 			}
@@ -239,6 +242,12 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 		return res, err
 	}
 	res.Left = checked.Entries
+	// Each copy checks this again, but nothing should be copied first if a later entry can't be.
+	for _, d := range checked.Destinations {
+		if err := stagingKept(r.cfg, d.Root); err != nil {
+			return res, err
+		}
+	}
 	for _, m := range gone {
 		job, _ := r.job(m)
 		if err := r.giveUp(m, job); err != nil {
