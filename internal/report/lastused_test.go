@@ -101,15 +101,15 @@ func TestPage_RecentUseRemovesAFolder(t *testing.T) {
 	// The first two are removed and make room for the next. Nothing after that is looked up.
 	same(t, "first page", names(rows), "over")
 	same(t, "asked", a.asked, "a", "b", "c", "d")
-	if used, changed := r.LeftOut(Unused); used != (Total{2, 24 * gib}) || changed != (Total{}) || r.Total(Unused, 0).Rows != 5 {
+	if used, changed := r.LeftOut(Unused); used != (Total{2, 24 * gib, 0}) || changed != (Total{}) || r.Total(Unused, 0).Rows != 5 {
 		t.Errorf("left out %v and %v of %v", used, changed, r.Total(Unused, 0))
 	}
 	all := page(t, r, Unused)
 	same(t, "all", names(all), "over", "part", "undated", "last")
-	if used, _ := r.LeftOut(Unused); len(a.asked) != 9 || used != (Total{3, 29 * gib}) {
+	if used, _ := r.LeftOut(Unused); len(a.asked) != 9 || used != (Total{3, 29 * gib, 0}) {
 		t.Errorf("asked for %q, left out %v", a.asked, used)
 	}
-	if known, unknown := r.LastUses(Unused); known != (Total{2, 7 * gib}) || unknown != (Total{2, 9 * gib}) {
+	if known, unknown := r.LastUses(Unused); known != (Total{2, 7 * gib, 0}) || unknown != (Total{2, 9 * gib, 0}) {
 		t.Errorf("last use known %v, unknown %v", known, unknown)
 	}
 	for i, want := range []struct {
@@ -193,7 +193,7 @@ func TestPage_RecentChangeRemovesAFolder(t *testing.T) {
 	}
 	r := open(t, path, old)
 	same(t, "rows", names(page(t, r, Unused)), "b")
-	if used, changed := r.LeftOut(Unused); used != (Total{}) || changed != (Total{1, 5 * gib}) {
+	if used, changed := r.LeftOut(Unused); used != (Total{}) || changed != (Total{1, 5 * gib, 0}) {
 		t.Errorf("left out %v for a use and %v for a change", used, changed)
 	}
 	if row := r.changed[Unused][0]; !row.LastUse.Modified.Equal(at) || row.LastUse.Dated != 0 {

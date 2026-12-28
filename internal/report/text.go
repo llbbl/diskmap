@@ -37,7 +37,7 @@ func (r *Report) About() string {
 func (r *Report) Text(s Section) (title string, above, below []string) {
 	switch s {
 	case Stale:
-		title = "Stale build output: " + total(r.Total(Stale, 0), "project") + ", idle for more than " + text.Count(r.Rules.StaleDays, "day")
+		title = "Stale build output: " + savings(r.Total(Stale, 0), "project") + ", idle for more than " + text.Count(r.Rules.StaleDays, "day")
 		below = append(below, "Active projects, not listed: "+total(r.Total(Active, 0), "project"))
 		reasons := r.Reasons()
 		for _, reason := range slices.Sorted(maps.Keys(reasons)) {
@@ -52,13 +52,13 @@ func (r *Report) Text(s Section) (title string, above, below []string) {
 	case Unclear:
 		title = "Build output with unknown activity or owner"
 	case Caches:
-		title = "Tool caches: " + total(r.Total(Caches, 0), "folder")
+		title = "Tool caches: " + savings(r.Total(Caches, 0), "folder")
 	case Unused:
-		title = "User data that may be unused: " + total(r.Total(Unused, 0), "folder")
+		title = "User data that may be unused: " + savings(r.Total(Unused, 0), "folder")
 		above = append(above, fmt.Sprintf("Folders of at least %s, not modified for more than %s. Check them before you act.",
 			text.Size(int64(r.Rules.MinUnusedSize)), text.Count(r.Rules.NASAfterDays, "day")))
 		if known, unknown := r.LastUses(s); known.Rows+unknown.Rows > 0 {
-			above = append(above, fmt.Sprintf("Large files last used long ago: %s. Last use unknown: %s.", total(known, "folder"), total(unknown, "folder")))
+			above = append(above, fmt.Sprintf("Large files last used long ago: %s. Last use unknown: %s.", savings(known, "folder"), savings(unknown, "folder")))
 		}
 		if r.BelowHome {
 			above = append(above, belowHome)
@@ -76,7 +76,7 @@ func (r *Report) Text(s Section) (title string, above, below []string) {
 	case Review:
 		title = "Review by hand: " + total(r.Total(Review, 0), "folder")
 	case LargeFiles:
-		title = "Large old files: " + total(r.Total(s, 0), "file")
+		title = "Large old files: " + savings(r.Total(s, 0), "file")
 		above, below = r.filesText()
 	}
 	return title, above, below
@@ -99,9 +99,9 @@ func (r *Report) filesText() (above, below []string) {
 	if r.Total(LargeFiles, 0).Rows > 0 {
 		known, unknown := r.LastUses(LargeFiles)
 		with, without := r.split(LargeFiles, func(row *Row) bool { return len(row.Routes) == 1 })
-		above = append(above, fmt.Sprintf("Last used long ago: %s. Last use unknown or not checked: %s.", total(known, "file"), total(unknown, "file")),
+		above = append(above, fmt.Sprintf("Last used long ago: %s. Last use unknown or not checked: %s.", savings(known, "file"), savings(unknown, "file")),
 			fmt.Sprintf("With an archive route: %s. Without one: %s. This only tells whether a mirror in the config covers the folder of the file.",
-				total(with, "file"), total(without, "file")))
+				savings(with, "file"), savings(without, "file")))
 	}
 	if r.BelowHome {
 		above = append(above, belowHome)
@@ -138,7 +138,11 @@ func (r *Report) More(s Section, shown int) string {
 	if rest.Rows == 0 {
 		return ""
 	}
-	more := "and " + humanize.Comma(int64(rest.Rows)) + " more, " + text.Size(rest.Allocated)
+	size := text.Size(rest.Allocated)
+	if s != Unclear && s != Review {
+		size = parts(rest)
+	}
+	more := "and " + humanize.Comma(int64(rest.Rows)) + " more, " + size
 	if s == Unused || s == LargeFiles {
 		more += ", not checked for a recent use"
 	}
@@ -163,6 +167,22 @@ func (row Row) Place(home string) string {
 		path += " (only the files directly in it)"
 	}
 	return path
+}
+
+// savings is total for rows that could be cleaned up or moved, so it names what is protected.
+func savings(t Total, noun string) string {
+	if t.Rows == 0 {
+		return "none"
+	}
+	return text.Count(int64(t.Rows), noun) + ", " + parts(t)
+}
+
+func parts(t Total) string {
+	if t.Protected == 0 {
+		return text.Size(t.Allocated)
+	}
+	return fmt.Sprintf("%s total, %s protected, %s eligible for cleanup",
+		text.Size(t.Allocated), text.Size(t.Protected), text.Size(t.Allocated-t.Protected))
 }
 
 func total(t Total, noun string) string {

@@ -975,3 +975,123 @@ func TestMake_UncheckableProtectionStopsThePlan(t *testing.T) {
 		t.Errorf("plan = %+v, err = %v", p, err)
 	}
 }
+
+func TestProtection(t *testing.T) {
+	w := newWorld(t)
+	docs := w.home + "/Documents"
+	w.file(docs+"/old2/x", 1, 1)
+	w.file(w.home+"/kept/x", 1, 1)
+	w.check(errors.Join(os.Symlink(w.old, w.home+"/link"), os.Symlink(w.home+"/kept", docs+"/way"), os.Symlink(docs+"/way/x", w.home+"/chain")))
+	w.check(errors.Join(os.Symlink(w.home+"/kept/x", docs+"/file"), os.Symlink("/none/x", docs+"/broken"), os.Symlink(w.old+"/video", w.home+"/video")))
+	for name, tc := range map[string]struct {
+		protect, path string
+		filesOnly     bool
+		want          bool
+	}{
+		"itself":               {w.old, w.old, false, true},
+		"inside":               {docs, w.old + "/sub", false, true},
+		"holds a folder":       {w.old + "/sub", docs, false, true},
+		"holds a file":         {w.old + "/video", docs, false, true},
+		"same prefix":          {w.old, docs + "/old2", false, false},
+		"same prefix, reverse": {docs + "/old2", w.old, false, false},
+		"other case":           {w.home + "/documents/OLD", w.old, false, true},
+		"other Unicode form":   {w.home + "/" + composed, w.home + "/" + decomposed + "/x", false, true},
+		"path in the volume":   {w.old, index.DataVolume + w.old + "/sub", false, true},
+		"entry in the volume":  {index.DataVolume + w.old, w.old, false, true},
+
+		"by a link":                     {w.home + "/link", w.old + "/sub", false, true},
+		"below a link":                  {w.home + "/link/sub", w.old, false, true},
+		"next to it below a link":       {w.home + "/link/sub", w.old + "/other", false, false},
+		"holds a link on the way":       {w.home + "/chain", docs, false, true},
+		"next to a link on the way":     {w.home + "/chain", w.old, false, false},
+		"files next to a link's way":    {w.home + "/chain", docs, true, false},
+		"missing":                       {docs + "/gone", docs + "/gone", false, true},
+		"inside missing":                {docs + "/gone", docs + "/gone/x", false, true},
+		"holds missing":                 {docs + "/gone/x", docs + "/gone", false, true},
+		"next to missing":               {docs + "/gone", docs + "/gone2", false, false},
+		"missing drive":                 {"/none/a", "/none/a/b", false, true},
+		"files in it":                   {w.old, w.old, true, true},
+		"files, one is protected":       {w.old + "/video", w.old, true, true},
+		"files, could be a missing":     {w.old + "/gone", w.old, true, true},
+		"files next to a folder":        {w.old + "/sub", w.old, true, false},
+		"files above a protected file":  {w.old + "/sub/small", w.old, true, false},
+		"files next to a link":          {docs + "/way", docs, true, false},
+		"files next to a file link":     {docs + "/file", docs, true, false},
+		"files next to a broken link":   {docs + "/broken", docs, true, false},
+		"files next to a linked folder": {w.home + "/link", docs, true, false},
+		"files, one by a link":          {w.home + "/video", w.old, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			find, problems, err := Protection(t.Context(), []string{"/none/else", tc.protect})
+			if err != nil || len(problems) > 0 {
+				t.Fatal(problems, err)
+			}
+			want := ""
+			if tc.want {
+				want = tc.protect
+			}
+			if got := find(tc.path, tc.filesOnly); got != want {
+				t.Errorf("%q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestProtection_LooksOnce(t *testing.T) {
+	w := newWorld(t)
+	find, _, err := Protection(t.Context(), []string{w.home + "/Documents"})
+	w.check(err)
+	before := lstat
+	defer func() { lstat = before }()
+	lstat = func(path string, _ *unix.Stat_t) error { t.Errorf("looked at %s", path); return unix.ENOENT }
+	if find(w.old, false) == "" {
+		t.Error("not found")
+	}
+}
+
+func TestProtection_NothingAndCancelled(t *testing.T) {
+	if find, problems, err := Protection(t.Context(), nil); find != nil || problems != nil || err != nil {
+		t.Errorf("nothing protected: %q, %v", problems, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := Protection(ctx, []string{"/none"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
+	}
+}
+
+func TestProtection_GoesOnByName(t *testing.T) {
+	w := newWorld(t)
+	w.file(w.home+"/locked/in/x", 1, 1)
+	w.check(errors.Join(os.Symlink(w.home+"/loop", w.home+"/loop"), os.Chmod(w.home+"/locked", 0)))
+	t.Cleanup(func() { _ = os.Chmod(w.home+"/locked", 0o700) })
+	limit := checkLimit
+	checkLimit = time.Second
+	defer func() { checkLimit = limit }()
+	before, asked := lstat, make(chan struct{})
+	lstat = func(at string, st *unix.Stat_t) error {
+		if at == w.home+"/dead" {
+			close(asked)
+			select {} // a share that never answers
+		}
+		return before(at, st)
+	}
+	defer func() { lstat = before }()
+
+	paths := []string{w.home + "/dead/a", w.home + "/locked/in", w.home + "/loop", w.old}
+	find, problems, err := Protection(t.Context(), paths)
+	<-asked
+	w.check(err)
+	var want []string
+	for i, why := range []string{"no answer in time", "permission denied", "too many levels of symbolic links"} {
+		want = append(want, paths[i]+", which the config protects, can't be checked ("+why+"). Rows are marked by its name only.")
+	}
+	if !slices.Equal(problems, want) {
+		t.Errorf("problems = %q, want %q", problems, want)
+	}
+	for _, path := range paths {
+		if find(path+"/x", false) != path || find(path+"2", false) != "" {
+			t.Errorf("%s is not known by its name", path)
+		}
+	}
+}

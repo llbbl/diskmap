@@ -491,3 +491,13 @@ func TestRun_QuitStopsTheListOfFiles(t *testing.T) {
 		t.Errorf("err = %v", msg.err)
 	}
 }
+
+func TestFiles_Protected(t *testing.T) {
+	a, _ := setupFiles(t, "[protect]\npaths = [\"~/Documents/c\"]")
+	a.send(tea.WindowSizeMsg{Width: 600, Height: 60})
+	a.press("f")
+	a.shows("Large old files: 1 file, ", " protected, 0 B eligible for cleanup", "400 days old    protected  ~/Documents/c")
+	a.seekRow("Documents/c")
+	a.shows("The config protects ~/Documents/c.")
+	a.hides("Archive route: nas")
+}

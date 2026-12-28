@@ -305,6 +305,9 @@ func (row Row) explainFile() string {
 	default:
 		says = "Last use unknown: " + Reason(row.Unknown) + "."
 	}
+	if row.Protected != "" { // so it takes no route
+		return "Modified " + date(row.Newest) + ". " + says
+	}
 	route := "No archive route."
 	if len(row.Routes) == 1 {
 		route = "Archive route: " + row.Routes[0] + "."

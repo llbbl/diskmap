@@ -318,7 +318,10 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
 - A path stays protected while nothing is there. `diskmap doctor` lists all protected paths and warns about missing ones.
 - If a protected path goes through symlinks, those stay in place too. A symlink inside a protected folder is kept, but what
   it leads to is only protected if you list that as well.
-- Reports don't mark protected folders yet, and can still suggest a cleanup command for one. diskmap itself never runs those.
+- Reports and the viewer mark what is protected, also a folder that only holds something protected. It counts in the
+  totals, but not in what they call eligible for cleanup. Build output is marked for its own folders, not
+  for others in the project.
+- They show no cleanup command for a protected cache, nor for another one that the same command cleans.
 
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.

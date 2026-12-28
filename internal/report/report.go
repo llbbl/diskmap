@@ -18,6 +18,7 @@ import (
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/text"
 )
 
 // Request says what to report on.
@@ -28,6 +29,8 @@ type Request struct {
 	Rules    config.Rules // only compared with the stored ones, which apply
 	LastUsed LastUsed     // nil if the system has no such dates
 	Files    *FileSearch  // nil leaves LargeFiles empty
+	// Protected finds the path in the config that protects a row. It is nil if there are none.
+	Protected func(path string, filesOnly bool) string
 }
 
 // Section is a group of rows.
@@ -76,6 +79,8 @@ type Row struct {
 	Routes   []string      // only in LargeFiles: destinations with a mirror for its folder
 	InUse    bool          // clearing all of this cache slows down work in progress
 	Command  string        // how the tool itself cleans up, if it can
+	// Protected is the path in the config that keeps some of the row in place, empty if there is none.
+	Protected string
 
 	Explanation string
 }
@@ -84,6 +89,7 @@ type Row struct {
 type Total struct {
 	Rows      int
 	Allocated int64
+	Protected int64 // the part of Allocated in protected rows
 }
 
 // Report reads one index, the one that was at the path when it was opened. It must be closed,
@@ -100,11 +106,14 @@ type Report struct {
 	// but miss contents or file times. Rows can be inside them.
 	Undecided int
 
-	path   string
-	reader *index.Reader
-	atHome func(path string) bool // the home folder or above it
-	rows   [sections][]*Row
-	links  []link // sorted by inode, and one per inode and row
+	path      string
+	home      string
+	reader    *index.Reader
+	atHome    func(path string) bool                   // the home folder or above it
+	protected func(path string, filesOnly bool) string // nil if nothing is
+
+	rows  [sections][]*Row
+	links []link // sorted by inode, and one per inode and row
 
 	lastUsed LastUsed
 	used     [sections][]*Row      // left out by Page because Spotlight has a recent use
@@ -136,7 +145,7 @@ func Open(ctx context.Context, req Request) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Report{path: req.Path, reader: reader, Summary: reader.Summary(), lastUsed: req.LastUsed,
+	r := &Report{path: req.Path, home: req.Home, protected: req.Protected, reader: reader, Summary: reader.Summary(), lastUsed: req.LastUsed,
 		atHome: classify.HomeOrAbove(req.Home),
 		large:  map[*Row][]index.File{}, files: maxFiles, wait: maxWait}
 	if r.Classification, err = reader.Classification(); err == nil {
@@ -145,6 +154,9 @@ func Open(ctx context.Context, req Request) (*Report, error) {
 			r.BelowHome = r.BelowHome || classify.BelowHome(req.Home, root)
 		}
 		err = r.load(ctx, req.Files)
+	}
+	if err == nil && r.protected != nil {
+		err = r.protect(ctx)
 	}
 	if err != nil {
 		_ = reader.Close() // it was only read
@@ -183,6 +195,54 @@ func (r *Report) load(ctx context.Context, search *FileSearch) error {
 		})
 	}
 	return nil
+}
+
+// protect marks the other rows that have to stay, and takes back what caches say about cleaning up.
+func (r *Report) protect(ctx context.Context) error {
+	commands := map[string]string{} // the protected path that each of them could clean
+	for _, rows := range r.rows {
+		for _, row := range rows {
+			if row.Category == index.BuildOutput {
+				continue // loadBuilds went by each folder
+			}
+			if row.Path == "" { // Page sets it for Unused, which is after the totals need it
+				var err error
+				if row.Path, err = r.reader.Path(ctx, row.Dir); err != nil {
+					return err
+				}
+			}
+			row.Protected = r.protected(row.Path, row.FilesOnly)
+			if names := r.large[row]; row.Section == LargeFiles && len(names) > 1 {
+				for _, f := range names {
+					if row.Protected != "" {
+						break
+					}
+					dir, err := r.reader.Path(ctx, f.Dir)
+					if err != nil {
+						return err
+					}
+					row.Protected = r.protected(filepath.Join(dir, f.Name), false)
+				}
+			}
+			if row.Section == Caches && row.Protected != "" {
+				if row.Command != "" {
+					commands[row.Command] = row.Protected
+				}
+				row.Command, row.Explanation = "", minimum(row)
+			}
+		}
+	}
+	for _, row := range r.rows[Caches] {
+		// A tool cleans the cache that it is set to use, which can be any of its folders.
+		if kept := commands[row.Command]; kept != "" {
+			row.Command, row.Explanation = "", ""
+			if row.InUse {
+				row.Explanation = inUse
+			}
+			row.Explanation += "No cleanup command, because it could also clean " + text.Short(r.home, kept) + ", which the config protects." + minimum(row)
+		}
+	}
+	return ctx.Err()
 }
 
 // each calls fn for every entry of all pages until fn returns false.
@@ -236,6 +296,9 @@ func (r *Report) loadBuilds(ctx context.Context, owners map[int64]*Row) error {
 			r.add(row)
 		}
 		row.Allocated += t.Allocated
+		if row.Protected == "" && r.protected != nil {
+			row.Protected = r.protected(t.Path, false) // the row has only the build folders of its project
+		}
 		row.Incomplete = row.Incomplete || t.Incomplete
 		if !slices.Contains(row.Rules, t.Rule) {
 			row.Rules = append(row.Rules, t.Rule)
@@ -284,6 +347,8 @@ func minimum(row *Row) string {
 	}
 	return ""
 }
+
+const inUse = "In use, don't clear wholesale. "
 
 // CommandNote belongs next to any Command.
 const CommandNote = "Each command cleans the cache that its tool is set to use, which may not be the listed folder."
@@ -337,7 +402,7 @@ func (r *Report) addTag(t index.Tag) *Row {
 			row.Explanation = "No cleanup command is known."
 		}
 		if row.InUse {
-			row.Explanation = "In use, don't clear wholesale. " + row.Explanation
+			row.Explanation = inUse + row.Explanation
 		}
 	}
 	row.Explanation += minimum(row)
@@ -634,11 +699,19 @@ func (r *Report) Reasons() map[index.Unknown]Total {
 }
 
 func (r *Report) total(rows []*Row) Total {
-	t := Total{Rows: len(rows)}
+	// A file that several of these rows share is protected if one of them is, because its space stays in use.
+	kept := slices.DeleteFunc(slices.Clone(rows), func(row *Row) bool { return row.Protected == "" })
+	return Total{Rows: len(rows), Allocated: r.allocated(rows), Protected: r.allocated(kept)}
+}
+
+func (r *Report) allocated(rows []*Row) (total int64) {
+	if len(rows) == 0 {
+		return 0
+	}
 	in := make(map[*Row]bool, len(rows))
 	for _, row := range rows {
 		in[row] = true
-		t.Allocated += row.Allocated
+		total += row.Allocated
 	}
 	var last link
 	for _, l := range r.links {
@@ -646,11 +719,11 @@ func (r *Report) total(rows []*Row) Total {
 			continue
 		}
 		if l.dev == last.dev && l.ino == last.ino {
-			t.Allocated -= l.allocated
+			total -= l.allocated
 		}
 		last = l
 	}
-	return t
+	return total
 }
 
 // Page returns up to limit rows of a section, the largest first, after skipping offset of
@@ -668,7 +741,11 @@ func (r *Report) Page(ctx context.Context, s Section, offset, limit int) ([]Row,
 	rows := r.rows[s]
 	var page []Row
 	for _, row := range rows[min(offset, len(rows)):min(offset+limit, len(rows))] {
-		page = append(page, *row)
+		shown := *row
+		if row.Protected != "" {
+			shown.Explanation = strings.TrimSpace(row.Explanation + " The config protects " + text.Short(r.home, row.Protected) + ".")
+		}
+		page = append(page, shown)
 	}
 	return page, ctx.Err()
 }

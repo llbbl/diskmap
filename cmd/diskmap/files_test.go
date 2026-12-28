@@ -113,3 +113,25 @@ func TestFiles_Unclassified(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestFiles_Protected(t *testing.T) {
+	reportable(t, "/homes/me", "[protect]\npaths = [\"~/downloads/holiday.mov\"]\n"+mirrors, mixedHome()...)
+	out := filed(t)
+	for _, want := range []string{
+		"\nLarge old files: 2 files, 12 GiB total, 10 GiB protected, 2.0 GiB eligible for\ncleanup\n",
+		"\n  Not modified for more than 365 days: 2 files, 12 GiB\n",
+		"\n      10 GiB  500 days old  protected  ~/Downloads/holiday.mov\n",
+		"Spotlight. The config protects ~/downloads/holiday.mov.\n",
+		"\n     2.0 GiB  400 days old  ~/Movies/",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is missing", want)
+		}
+	}
+	if strings.Contains(out, "Archive route: nas") {
+		t.Error("has a route for a protected file")
+	}
+	if t.Failed() {
+		t.Log("\n" + out)
+	}
+}
