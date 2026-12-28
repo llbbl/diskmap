@@ -321,3 +321,6 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
 ## Config
 Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.
 Real paths belong there, not in this repo.
+
+## Development
+See [docs/development.md](docs/development.md) for the build, tests and checks.
