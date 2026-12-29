@@ -37,6 +37,25 @@ sample of the longest tables. CI always runs all of them.
 | `internal/transfer`, `internal/moves` or `internal/plan` | the tests of that package, then `just test-short ./internal/apply` |
 | Anything, before a pull request | `just check` |
 
+## Benchmarks
+
+Only `-bench` runs these, so `just check` and CI don't. This one writes and compares made-up scans of a million files:
+
+```sh
+go test -run '^$' -bench History -benchtime=1x -timeout 15m ./internal/diff
+```
+
+One run on one machine, an Apple Silicon desktop that was also doing other work, with 999,180 files in 166,530 folders:
+
+| Measured | Result |
+|---|---|
+| Size of an index | 77 MB, or 77 bytes for each file with its share of the folders |
+| Writing it, without reading a disk | 2.6 s |
+| Comparing two that differ in about 4% of the folders | 0.9 s |
+| Peak memory of the Go runtime while comparing | 151 MB |
+
+Longer names and fewer files in each folder make an index larger. The tags that `diskmap classify` adds aren't included.
+
 ## Recovery tests
 
 The tests that interrupt `diskmap rust-targets` at every step take several minutes, so they aren't part of `just check` or CI.
