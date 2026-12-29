@@ -36,6 +36,7 @@ const (
 	usageDiff        = "diskmap diff [--all] [old.db new.db]"
 	usageDoctor      = "diskmap doctor"
 	usageFiles       = "diskmap files [--days N] [--all] [index]"
+	usageHistory     = "diskmap history"
 	usageImport      = "diskmap import <gdu.json>"
 	usageMoves       = "diskmap moves"
 	usagePlan        = "diskmap plan [--all] [--save] [index]"
@@ -62,6 +63,7 @@ func main() {
 		"files": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return printFiles(ctx, args, report.Spotlight(), os.Stdout) })
 		},
+		"history": func(args []string) error { return listHistory(args, os.Stdout) },
 		"import": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return importGDU(ctx, args, os.Stdout) })
 		},
@@ -91,6 +93,7 @@ func main() {
 			usageDiff,
 			usageDoctor,
 			usageFiles,
+			usageHistory,
 			usageImport,
 			usageMoves,
 			usagePlan,

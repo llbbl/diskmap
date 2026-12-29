@@ -1,17 +1,17 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/diff"
+	"github.com/llbbl/diskmap/internal/history"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/text"
 )
@@ -53,8 +53,8 @@ func indexPair(args []string) (before, after string, err error) {
 	switch len(args) {
 	case 0:
 	case 2:
-		if before, err = filepath.EvalSymlinks(args[0]); err == nil {
-			after, err = filepath.EvalSymlinks(args[1])
+		if before, err = findIndex(args[0]); err == nil {
+			after, err = findIndex(args[1])
 		}
 		return before, after, err
 	default:
@@ -64,40 +64,32 @@ func indexPair(args []string) (before, after string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	snapshots, err := index.Snapshots(cfg.DataDir)
+	scans, err := history.List(cfg.DataDir)
 	if err != nil {
 		return "", "", err
 	}
-	if len(snapshots) < 2 {
-		return "", "", fmt.Errorf("a comparison needs two indexes, and data_dir has %d. Make one with \"%s\"", len(snapshots), usageScan)
+	if len(scans) < 2 {
+		return "", "", fmt.Errorf("a comparison needs two indexes, and data_dir has %d. Make one with \"%s\"", len(scans), usageScan)
 	}
-	// A name has the time when its scan started, and scans can overlap.
-	ended := map[string]int64{}
-	for _, s := range snapshots {
-		ended[s.Path] = endOf(s.Path)
-	}
-	slices.SortStableFunc(snapshots, func(a, b index.Snapshot) int {
-		if c := cmp.Compare(ended[b.Path], ended[a.Path]); c != 0 || a.Current == b.Current {
-			return c
-		}
-		if a.Current {
-			return -1
-		}
-		return 1
-	})
-	return snapshots[1].Path, snapshots[0].Path, nil
+	return scans[1].Path, scans[0].Path, nil
 }
 
-// endOf returns when a scan ended, or else the time in the name of its index. An index that can't
-// be opened keeps its place that way, and the comparison says what is wrong with it.
-func endOf(path string) int64 {
-	if r, err := index.Open(path); err == nil {
-		defer func() { _ = r.Close() }() // it was only read
-		if end := r.Summary().FinishedAt; !end.IsZero() {
-			return end.Unix()
-		}
+// findIndex resolves the links in a path. A name that isn't in the working folder is looked up in data_dir.
+func findIndex(arg string) (string, error) {
+	_, missing := os.Lstat(arg)
+	if !errors.Is(missing, fs.ErrNotExist) || filepath.Base(arg) != arg {
+		return filepath.EvalSymlinks(arg)
 	}
-	return index.NameTime(path).Unix()
+	cfg, err := config.Load()
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", missing // comparing two paths needs no config
+	} else if err != nil {
+		return "", err
+	}
+	if err := index.CheckDataDir(cfg.DataDir); err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(filepath.Join(cfg.DataDir, arg))
 }
 
 func (p *printer) side(name, path string, s index.Summary) {

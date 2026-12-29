@@ -39,7 +39,7 @@ func (c *Comparison) NotCompared(home string) (lines []string) {
 
 // Line is the overall change of a root.
 func (r Root) Line(home string) string {
-	return fmt.Sprintf("%10s  %s before, %s now  %s", growth(r.Delta()), text.Size(r.Old), text.Size(r.New), text.Short(home, r.Path))
+	return fmt.Sprintf("%10s  %s before, %s now  %s", text.Change(r.Delta()), text.Size(r.Old), text.Size(r.New), text.Short(home, r.Path))
 }
 
 // Doubt says why the overall change can be wrong, or "".
@@ -99,7 +99,7 @@ func (r Row) Line(home string) string {
 	if r.State == Unknown {
 		return fmt.Sprintf("%10s  %s", r.State, r.Place(home))
 	}
-	return fmt.Sprintf("%10s  %-7s  %s", growth(r.Delta()), r.State, r.Place(home))
+	return fmt.Sprintf("%10s  %-7s  %s", text.Change(r.Delta()), r.State, r.Place(home))
 }
 
 // Evidence has the sizes of a row if they aren't in its Line, and why they can be wrong.
@@ -127,19 +127,9 @@ func (t Total) text(unsure bool) string {
 	if unsure {
 		return sizes(t.Old, t.New)
 	}
-	return growth(t.Delta())
+	return text.Change(t.Delta())
 }
 
 func sizes(before, after int64) string {
 	return text.Size(before) + " in the old index and " + text.Size(after) + " in the new one"
-}
-
-func growth(n int64) string {
-	switch {
-	case n > 0:
-		return "+" + text.Size(n)
-	case n < 0:
-		return "-" + text.Size(-n)
-	}
-	return text.Size(0)
 }

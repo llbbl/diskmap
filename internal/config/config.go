@@ -24,6 +24,10 @@ type Config struct {
 		// OneFilesystem is true unless the config says otherwise.
 		OneFilesystem bool `toml:"one_filesystem"`
 	} `toml:"scan"`
+	History struct {
+		// Budget is how much space the index files may take before there is a warning, or 0 for no limit.
+		Budget Size `toml:"budget"`
+	} `toml:"history"`
 	Protect struct {
 		// Paths are files and folders that nothing may move or write into, with everything below them.
 		Paths []string `toml:"paths"`
@@ -72,6 +76,7 @@ func LoadFile(path string) (*Config, error) {
 	cfg := &Config{Path: path}
 	cfg.Scan.OneFilesystem = true
 	cfg.Rules = defaultRules()
+	cfg.History.Budget = 10 << 30
 	md, err := toml.DecodeFile(path, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("load config %s: %w", path, err)

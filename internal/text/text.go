@@ -58,3 +58,14 @@ func Short(home, path string) string {
 	}
 	return path
 }
+
+// Change is Size with a sign, for a difference between two sizes.
+func Change(n int64) string {
+	switch {
+	case n > 0:
+		return "+" + Size(n)
+	case n < 0:
+		return "-" + Size(-n)
+	}
+	return Size(0)
+}

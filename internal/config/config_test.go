@@ -236,3 +236,29 @@ func TestLoad_Protect(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_HistoryBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	for body, want := range map[string]Size{
+		"":                              10 << 30,
+		"[history]":                     10 << 30,
+		"[history]\nbudget = 0":         0,
+		"[history]\nbudget = '500 MB'":  500_000_000,
+		"[history]\nbudget = '1.5 TiB'": 3 << 39,
+	} {
+		write(t, path, body)
+		if cfg, err := Load(); err != nil || cfg.History.Budget != want {
+			t.Errorf("%q: %+v, %v, want %d", body, cfg, err, want)
+		}
+	}
+	for _, bad := range []string{"10737418240", "'10'", "-1", "'-1 GiB'", "''", "'lots'", "'1,5 GiB'", "true"} {
+		write(t, path, "[history]\nbudget = "+bad)
+		if cfg, err := Load(); err == nil {
+			t.Errorf("%s was accepted as %d", bad, cfg.History.Budget)
+		}
+	}
+	if cfg, err := LoadFile("../../config.example.toml"); err != nil || cfg.History.Budget != 10<<30 {
+		t.Errorf("the example doesn't show the default: %+v, %v", cfg, err)
+	}
+}
