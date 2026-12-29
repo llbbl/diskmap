@@ -639,6 +639,14 @@ func TestOpen_Version4ReadsAsBefore(t *testing.T) {
 	if got, err := old.Children(t.Context(), 2, BySize, 0, 10); err != nil || len(got) != 1 || !slices.Equal(got, rows) {
 		t.Errorf("rows = %v, %v, want %v", got, err, rows)
 	}
+	if err := old.EachIn(t.Context(), 2, func(e Entry) error {
+		if e.Name != "f" || e.Size != 3 || e.Mode != 0 {
+			t.Errorf("entry = %+v", e)
+		}
+		return nil
+	}); err != nil || old.HasModes() {
+		t.Errorf("err = %v, has modes: %v", err, old.HasModes())
+	}
 	if err := old.Classify(t.Context(), Classification{}, nil, nil); err != nil {
 		t.Error(err)
 	}

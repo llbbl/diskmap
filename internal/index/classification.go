@@ -291,6 +291,22 @@ func (r *Reader) EachName(ctx context.Context, fn func(dir int64, name []byte) e
 	}, "SELECT dir_id, name FROM files")
 }
 
+// EachIn calls fn for every folder and file directly in folder dir, in no fixed order. Folder 0 holds the
+// roots, whose names are full paths. A folder only has its ID, its name and Missing, without totals.
+func (r *Reader) EachIn(ctx context.Context, dir int64, fn func(Entry) error) error {
+	return r.each(ctx, func(rows *sql.Rows) error {
+		var e Entry
+		var mtime sql.NullInt64
+		if err := rows.Scan(&e.Dir, &e.Name, &e.Size, &mtime, &e.Mode, &e.Missing); err != nil {
+			return err
+		}
+		e.Mtime = unixTime(mtime)
+		return fn(e)
+	}, fmt.Sprintf(`SELECT id, name, 0, NULL, 0, %s FROM dirs WHERE parent_id IS NULLIF(?, 0)
+		UNION ALL
+		SELECT 0, name, size, mtime, %s, '' FROM files WHERE dir_id = ?`, r.reason, r.mode), dir, dir)
+}
+
 // EachUnusual calls fn for every file without a time, with several hard links, larger than
 // large bytes or called .git. Only the last two have their name, and only a linked one an Ino.
 func (r *Reader) EachUnusual(ctx context.Context, large int64, fn func(File) error) error {

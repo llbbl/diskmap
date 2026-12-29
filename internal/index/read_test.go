@@ -15,6 +15,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // buildPath is like build but returns the path of the new index.
@@ -155,9 +157,9 @@ func TestReader_KeepsUnknownApartFromZero(t *testing.T) {
 	}
 	old := time.Unix(-42, 0)
 	for dir, want := range map[int64][]Entry{
-		0: {{1, "/one", 3, 30, 2, old, ""}, {2, "/two", 1, 10, 1, time.Time{}, ""}},
-		1: {{3, "sub", 3, 30, 1, old, ""}, {0, "empty", 0, 0, 0, time.Time{}, ""}},
-		3: {{0, "dated", 3, 30, 0, old, ""}},
+		0: {{1, "/one", 3, 30, 2, old, "", 0}, {2, "/two", 1, 10, 1, time.Time{}, "", 0}},
+		1: {{3, "sub", 3, 30, 1, old, "", 0}, {0, "empty", 0, 0, 0, time.Time{}, "", 0}},
+		3: {{0, "dated", 3, 30, 0, old, "", 0}},
 	} {
 		if got, err := r.Children(t.Context(), dir, BySize, 0, 10); err != nil || !slices.Equal(got, want) {
 			t.Errorf("folder %d = %v, %v, want %v", dir, got, err, want)
@@ -600,5 +602,29 @@ func TestReclaim_StopsWhenCancelled(t *testing.T) {
 	cancel()
 	if _, err := openIndex(t, marked(t, nil)).Reclaim(ctx, []int64{1}, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestEachIn_ListsAFolder(t *testing.T) {
+	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}, {2, 1, "a", 1}, {3, 2, "deeper", 1}},
+		[]File{{Dir: 1, Name: "f\xff", Size: 3, Allocated: 30, Mtime: 7, Mode: unix.S_IFREG}, {Dir: 1, Name: "l", Mode: unix.S_IFLNK}, {Dir: 2, Name: "x", Mode: unix.S_IFREG}})
+	r := openIndex(t, path)
+	for dir, want := range map[int64][]Entry{
+		0: {{Dir: 1, Name: "/r"}},
+		1: {{Dir: 2, Name: "a"}, {Name: "f\xff", Size: 3, Mtime: time.Unix(7, 0), Mode: unix.S_IFREG}, {Name: "l", Mode: unix.S_IFLNK}},
+		3: nil,
+	} {
+		var got []Entry
+		err := r.EachIn(t.Context(), dir, func(e Entry) error {
+			got = append(got, e)
+			return nil
+		})
+		slices.SortFunc(got, func(a, b Entry) int { return cmp.Compare(a.Name, b.Name) })
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("folder %d = %v, %v, want %v", dir, got, err, want)
+		}
+	}
+	if !r.HasModes() {
+		t.Error("the modes are not found")
 	}
 }

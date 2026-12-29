@@ -1,6 +1,6 @@
 # JSON output
 
-`diskmap report`, `files`, `diff`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` take `--json`, for use in scripts. It goes before other arguments:
+`diskmap report`, `files`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` take `--json`, for use in scripts. It goes before other arguments:
 
 ```sh
 diskmap history --json | jq '.data.used_bytes'
@@ -158,6 +158,63 @@ Each row has `path`, `allocated_bytes`, `protected_by` and `message` as in `repo
 Warnings: `reversed` (the first index is the newer one), `old-not-recorded` and `new-not-recorded` (the index doesn't say what its scan left out),
 `excludes-changed`, `filesystems-changed` (only one scan stayed on one filesystem), `other-drive` (a drive could be mounted in a scanned folder)
 and `hard-links` (rows don't add up to the overall change).
+
+## present
+What the latest scan of each destination lists of the folders that the config mirrors to it. It comes from two indexes only. It is as old as these two scans,
+and no file was read, so it is not a verified copy. A removal always needs one, as `moves` and `audit` have it.
+
+| Field | Value |
+|---|---|
+| `index`, `finished_at` | As in `report`: the current index, and the end of its scan |
+| `compared_by` | `size-and-time` |
+| `message` | What the result is worth, for people |
+| `destinations` | The destinations in the config, or the named one |
+
+Each destination has:
+
+- `name`, and `path`: its root in the config
+- `index` and `finished_at`: its latest scan that can be read. Both are null if there is none
+- `volume_uuid`: the UUID that the destination reported to that scan, or null if it isn't known
+- `mirrors`: one for each mirrored folder. It is empty if the config has none, and then nothing was looked up
+
+Each mirror has `original` and `copy`, the two folders as in the config, and:
+
+- `problem`: null, or why nothing was compared: `no-destination-scan`, `destination-scan-unreadable`, `destination-changed` or `mirror-not-scanned`. All fields after it are then null
+- `present`, `differing`, `only_internal`, `ambiguous` and `unknown`: sections. Every regular file in the mirrored folder that the internal scan lists is in one of them
+- `elsewhere`: a section with those files of `only_internal` whose name and size are also listed at another path in `copy`. That is only a hint. These files are already counted in `only_internal`. Empty files are left out
+- `not_regular_count`: symlinks and special files in the mirrored folder. They are never compared
+- `nested_mirror_count`: folders in the mirrored folder that have a mirror of their own, at any destination. As in `plan`, only the closest mirror counts, so what is in them is not compared here
+- `original_incomplete_folder_count`: folders in the mirrored folder, or itself, whose contents the internal scan could not read or left out, wholly or in part. Files in there are in no section
+- `copy_incomplete_folder_count`: the same for `copy` in the scan of the destination. It is 1 if the contents of a folder on the way to `copy` are missing, or a link is on the way.
+  If that folder is just not listed, it is 0 and the files are `only-internal`
+
+A section has `total_count` and `size_bytes` of all files (the length, as in `moves`), `truncated` and `rows`: the first 10, or all with `--all`. The files directly in a folder come before those in its folders.
+
+Each row has `original`, `size_bytes` and `modified_at` from the internal scan. In `elsewhere` it also has `candidate`, `candidate_modified_at` and `candidate_count`: one of the places, and how many there are.
+In the other sections it has `state`, `reason`, and `copy`, `copy_size_bytes` and `copy_modified_at` for what is listed at the destination. `copy` is null if nothing is, or several names are,
+and `copy_size_bytes` also if it isn't a regular file.
+
+| State | Meaning |
+|---|---|
+| `present` | A regular file with the same size is listed at that path, and the times differ by 2 seconds at most |
+| `differing` | Something else is listed at that path. `reason` is `size`, `time`, `size-and-time` or `other-kind` (not a regular file) |
+| `only-internal` | Nothing is listed at that path |
+| `ambiguous` | Several names there, or several of the originals, differ only in case or Unicode form |
+| `unknown` | The scans don't say enough. `reason` is `undated` (same size, but a time is not recorded), `behind-link` (a symlink is on the way there) or why the contents of a folder on the way are missing, as in `old_problem` of `diff` |
+
+`reason` is null in the other states. Names match if they differ only in case or Unicode form, and by their exact bytes if they are not valid UTF-8.
+
+Warnings: `no-destination-scan`, `destination-scan-unreadable` (an index can't be read that could be a newer scan of the destination, or the only one), `destination-scan-older` (it ended before the internal scan),
+`destination-changed` (the scan has another UUID than `volume_uuid` in the config, or without that, another root, or with the same UUID a root inside or above the configured one), `destination-incomplete` (`copy_incomplete_folder_count` isn't 0),
+`internal-incomplete` (`original_incomplete_folder_count` isn't 0) and `mirror-not-scanned` (the internal scan doesn't cover the mirrored folder).
+
+`status` is `ok` whatever was found, also if nothing could be compared. Nothing was missing from the listing only if all of this is so:
+
+- `mirrors` is not empty, and every `problem` is null
+- `total_count` is 0 in `only_internal`, `differing`, `ambiguous` and `unknown`
+- `original_incomplete_folder_count` and `copy_incomplete_folder_count` are 0
+
+Files in a folder with a mirror of its own are only in that mirror, which can be of another destination. An index without file types, from an import or an earlier diskmap, is an error.
 
 ## moves
 `moves` is a list of the copies made from plans, the newest first. Moves of `rust-targets` are not in it. Each has:

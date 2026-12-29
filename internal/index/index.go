@@ -47,7 +47,7 @@ type File struct {
 	Mtime           int64  // unix seconds, 0 if unknown
 	Dev             uint64 // 0 if unknown
 	Ino, Nlink      uint64
-	Mode            uint32 // the file type bits as in S_IFMT, 0 if unknown; only written, not read back
+	Mode            uint32 // the file type bits as in S_IFMT, 0 if unknown; only EachIn reads it back
 }
 
 // Scan describes where the rows came from.
