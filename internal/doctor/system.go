@@ -1,24 +1,24 @@
 package doctor
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/llbbl/diskmap/internal/mount"
 )
 
 var volume = mount.Lookup
 
-// system returns the probes that ask macOS.
+// system returns the probes that ask the real system.
 func system() Probes {
 	return Probes{
+		Linux:          runtime.GOOS == "linux",
 		Timeout:        5 * time.Second,
 		List:           list,
 		Writable:       writable,
@@ -59,22 +59,16 @@ func resolve(path string) (Location, error) {
 		}
 		path = filepath.Dir(path)
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return Location{}, err
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return Location{}, err
-	}
 	// EvalSymlinks would keep the letter case it was given, so equal folders could look different.
-	var buf [1024]byte // MAXPATHLEN, which F_GETPATH requires
-	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_GETPATH, uintptr(unsafe.Pointer(&buf[0])))
-	if errno != 0 {
-		return Location{}, errno
+	found, err := mount.Canonical(path)
+	if err != nil {
+		return Location{}, err
 	}
-	return Location{Path: string(buf[:bytes.IndexByte(buf[:], 0)]), Device: device(info)}, nil
+	info, err := os.Stat(path)
+	if err != nil {
+		return Location{}, err
+	}
+	return Location{Path: found, Device: uint64(info.Sys().(*syscall.Stat_t).Dev)}, nil
 }
 
 func sameFile(a, b string) (bool, error) {
@@ -100,8 +94,4 @@ func openPrivacyDatabase() error {
 		return err
 	}
 	return f.Close()
-}
-
-func device(info os.FileInfo) int32 {
-	return info.Sys().(*syscall.Stat_t).Dev
 }
