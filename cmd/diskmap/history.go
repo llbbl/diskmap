@@ -19,11 +19,12 @@ import (
 
 func listHistory(args []string, out io.Writer) error {
 	flags := newFlags("history", usageHistory)
+	asJSON := jsonFlag(flags)
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: " + usageHistory)
+		return usageError{errors.New("usage: " + usageHistory)}
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -38,6 +39,9 @@ func listHistory(args []string, out io.Writer) error {
 		return err
 	}
 	used, incomplete := history.Usage(cfg.DataDir)
+	if *asJSON {
+		return writeJSON(out, historyJSON(scans, used, int64(cfg.History.Budget), incomplete))
+	}
 	p := printer{home: home}
 	p.history(scans, used, int64(cfg.History.Budget), incomplete)
 	_, err = io.WriteString(out, p.String())
@@ -58,26 +62,34 @@ func (p *printer) history(scans []history.Scan, used, budget int64, incomplete e
 	}
 
 	// These aren't wrapped, so that their paths can be copied.
-	var notes []string
-	for _, s := range scans {
-		if s.Err != nil {
-			notes = append(notes, "Warning: "+text.Clean(s.Err.Error())+"\n")
+	for i, problem := range historyProblems(scans, incomplete) {
+		if i == 0 {
+			p.WriteString("\n")
 		}
-		if s.PinErr != nil {
-			notes = append(notes, "Warning: "+text.Clean(s.PinErr.Error())+"\n")
-		}
-	}
-	if incomplete != nil {
-		notes = append(notes, "Warning: The total size is incomplete: "+text.Clean(incomplete.Error())+"\n")
-	}
-	if len(notes) > 0 {
-		p.WriteString("\n" + strings.Join(notes, ""))
+		p.WriteString("Warning: " + text.Clean(problem) + "\n")
 	}
 	if budget > 0 && used > budget {
 		p.line(0, "\nWarning: Scan history uses %s, %s over the %s budget. diskmap deletes nothing on its own.",
 			atLeast(used, incomplete), atLeast(used-budget, incomplete), text.Size(budget))
 		p.line(0, "To see what could go, run: diskmap prune")
 	}
+}
+
+// historyProblems says what could not be read. The messages can hold any character.
+func historyProblems(scans []history.Scan, incomplete error) []string {
+	var problems []string
+	for _, s := range scans {
+		if s.Err != nil {
+			problems = append(problems, s.Err.Error())
+		}
+		if s.PinErr != nil {
+			problems = append(problems, s.PinErr.Error())
+		}
+	}
+	if incomplete != nil {
+		problems = append(problems, "The total size is incomplete: "+incomplete.Error())
+	}
+	return problems
 }
 
 // groups prints one table, or one for each set of roots if they differ.

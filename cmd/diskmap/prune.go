@@ -94,7 +94,7 @@ func (p *printer) preview(cfg *config.Config, found history.Pruning) {
 			"you can delete them by hand. In data_dir, their names have \".db.partial\" in them.", text.Size(found.Leftovers))
 	}
 	if found.Code != "" {
-		p.line(0, "This deletes only diskmap's own index files, never scanned files. A summary of each stays in \"%s\".", usageHistory)
+		p.line(0, "This deletes only diskmap's own index files, never scanned files. A summary of each stays in \"diskmap history\".")
 		p.line(0, "Nothing was deleted. To delete them, run:")
 		p.WriteString("  diskmap prune --remove " + found.Code + "\n")
 	}
