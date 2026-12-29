@@ -49,7 +49,8 @@ const (
 	Dependencies                // packages and environments in projects
 	Output                      // the other build output
 	Stores                      // of tools, whose files several projects use
-	OtherCaches                 // of tools
+	OtherCaches                 // of tools, and data of tools that isn't in another section
+	Toolchains                  // installed versions
 	sections
 )
 
@@ -86,8 +87,10 @@ type Row struct {
 	Routes   []string      // only in LargeFiles: destinations with a mirror for its folder
 	InUse    bool          // clearing all of this cache slows down work in progress
 	Command  string        // how the tool itself cleans up, if it can
-	Tool     string        // only in Stores and OtherCaches, empty if unknown
-	Inspect  string        // only there: how the tool prints the folder that it uses, if known
+	Tool     string        // only in an inventory and not for build output, empty if unknown
+	Version  string        // only in Toolchains
+	Versions int           // only there: how many of this tool are in the index
+	Inspect  string        // only in Stores and OtherCaches: how the tool prints the folder that it uses, if known
 	// Protected is the path in the config that keeps some of the row in place, empty if there is none.
 	Protected string
 
@@ -120,6 +123,7 @@ type Report struct {
 	path      string
 	home      string
 	inventory bool
+	tooling   []string // folders whose rows include the build output in them, only in an inventory
 	reader    *index.Reader
 	atHome    func(path string) bool                   // the home folder or above it
 	protected func(path string, filesOnly bool) string // nil if nothing is
@@ -194,18 +198,25 @@ func (r *Report) File() fs.FileInfo { return r.reader.File() }
 
 func (r *Report) load(ctx context.Context, search *FileSearch) error {
 	owners := map[int64]*Row{} // by tagged folder
-	if err := r.loadBuilds(ctx, owners); err != nil {
-		return err
+	kinds := []index.TagKind{index.ToolCache, index.ManualReview}
+	if r.inventory {
+		kinds = append(kinds, index.Toolchain, index.ToolData)
 	}
-	for _, kind := range []index.TagKind{index.ToolCache, index.ManualReview} {
+	for _, kind := range kinds {
 		if err := each(ctx, func(offset, limit int) ([]index.Tag, error) {
 			return r.reader.Tags(ctx, kind, offset, limit)
 		}, func(t index.Tag) bool {
 			owners[t.Dir] = r.addTag(t)
+			if kind == index.Toolchain || kind == index.ToolData {
+				r.tooling = append(r.tooling, t.Path)
+			}
 			return true
 		}); err != nil {
 			return err
 		}
+	}
+	if err := r.loadBuilds(ctx, owners); err != nil { // needs r.tooling
+		return err
 	}
 	if r.inventory {
 		r.regroup() // before links are counted, which goes by section too
@@ -322,6 +333,9 @@ func (r *Report) loadBuilds(ctx context.Context, owners map[int64]*Row) error {
 	if err := each(ctx, func(offset, limit int) ([]index.Tag, error) {
 		return r.reader.Tags(ctx, index.BuildOutput, offset, limit)
 	}, func(t index.Tag) bool {
+		if slices.ContainsFunc(r.tooling, func(dir string) bool { return config.Within(dir, t.Path) }) {
+			return true
+		}
 		p, owned := projects[t.Project]
 		k := key{project: p.Dir}
 		if r.inventory {

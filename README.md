@@ -164,7 +164,9 @@ if a newer diskmap with other built-in rules says that an index is not classifie
   `/Library`, `/System`, `/opt`, `/usr` or `/nix` is a project. Build output there has no known owner, unless the `.app` is
   in a project.
 - A gdu export doesn't say which folders gdu was told to ignore, so activity there goes unnoticed.
-- Caches are looked for in their default places in your home folder, not where a tool's settings may have moved them.
+- Installed toolchains, and everything else in `~/.rustup`, `~/.nvm`, `~/.pyenv`, `~/.rbenv` and `~/.local/share/uv`, aren't projects or
+  your own data, so nothing suggests moving them.
+- Caches and toolchains are looked for in their default places in your home folder, not where a tool's settings may have moved them.
 - The result goes into a copy that then replaces the index, so an open viewer isn't disturbed. This needs free space
   for a second copy for a moment. Ctrl-C keeps the earlier result. A crash can leave an `index-*.db.partial-*` folder,
   which you can delete.
@@ -206,7 +208,7 @@ User data that may be unused: 1 folder, 12 GiB
   `nas_after_days`. A folder with missing contents or file times, or with a file in `scan.exclude`, isn't listed, only
   counted as undecided.
 - A git repo, or a folder whose name has an extension such as `.photoslibrary`, is listed as a whole or not at all, because
-  its contents only work together. It isn't listed if it also holds a project or build output.
+  its contents only work together. It isn't listed if it also holds a project, build output or a toolchain.
 - On macOS, Spotlight is asked when each file over 100 MB in the folders shown was last used, for at most 50 files per
   folder, 500 files and 10 seconds in all. It isn't asked about a file in the cloud or behind a link, which can happen with
   an imported export of a linked folder. A recent use takes the folder off the list, and so does a recent change to one
@@ -224,9 +226,11 @@ diskmap dev          # the current index, the 10 largest rows of each category
 diskmap dev --all    # every row
 ```
 
-- It lists project dependencies, build output, stores that several projects share, and caches. The total counts each file once, also
+- It lists project dependencies, build output, stores that several projects share, caches, and the installed versions of Rust (rustup),
+  Node (nvm), Python (pyenv and uv), Ruby (rbenv) and Go (`~/sdk`). The total counts each file once, also
   if it has hard links in a store and in projects. Clones can't be seen, so with pnpm, uv or bun the total can be too high.
-- Installed toolchains aren't listed yet. Stores and caches are only looked for in their default places.
+- Xcode's build output, simulators, the data of Docker Desktop on macOS and `~/.local/share/virtualenvs` are there too.
+- Everything is only looked for in its default place. An index from before toolchains were listed needs `diskmap classify` first.
 
 ### Large old files
 The report judges the files directly in a folder as a group, so one new file next to an old video hides the video. This lists
