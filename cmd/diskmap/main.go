@@ -22,6 +22,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/mount"
@@ -53,6 +54,7 @@ const (
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
 	usageScanTo      = "diskmap scan --destination <name>"
+	usageTimeMachine = "diskmap timemachine [--json] [path...]"
 	usageTUI         = "diskmap tui"
 	usageUnpin       = "diskmap unpin <scan>"
 )
@@ -108,6 +110,9 @@ func main() {
 		"scan": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return scanFolders(ctx, args, os.Stdout) })
 		},
+		"timemachine": func(args []string) error {
+			return withJSONError(os.Stdout, "timemachine", args, stoppable(func(ctx context.Context) error { return printBackups(ctx, args, doctor.TimeMachine(), os.Stdout) }))
+		},
 		"tui":   openViewer,
 		"unpin": func(args []string) error { return pinScan(args, false, os.Stdout) },
 	}
@@ -135,6 +140,7 @@ func main() {
 			usageRustTargets,
 			usageScan,
 			usageScanTo,
+			usageTimeMachine,
 			usageTUI,
 			usageUnpin,
 		}, "\n       "))

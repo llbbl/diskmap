@@ -472,6 +472,20 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"prune", "Warnings: ", codeLeftovers, "scan-leftovers"},
 		{"prune", "Warnings: ", codePlans, "plans-unchecked"},
 		{"prune", "`saved_plans` means nothing", codeNote, "note"},
+		{"timemachine", "| `mode` |", modePaths, "paths"},
+		{"timemachine", "| `mode` |", modeKnown, "known"},
+		{"timemachine", "- `status`: ", string(doctor.BackupIncluded), "included"},
+		{"timemachine", "- `status`: ", string(doctor.BackupExcluded), "excluded"},
+		{"timemachine", "- `status`: ", string(doctor.BackupUnknown), "unknown"},
+		{"timemachine", "| `missing` |", string(doctor.ReasonMissing), "missing"},
+		{"timemachine", "| `not-connected` |", string(doctor.ReasonNotConnected), "not-connected"},
+		{"timemachine", "| `no-answer` |", string(doctor.ReasonNoAnswer), "no-answer"},
+		{"timemachine", "| `unreadable` |", string(doctor.ReasonUnreadable), "unreadable"},
+		{"timemachine", "| `tool-failed` |", string(doctor.ReasonToolFailed), "tool-failed"},
+		{"timemachine", "| `unmatched` |", string(doctor.ReasonUnmatched), "unmatched"},
+		{"timemachine", "On Linux ", string(doctor.ReasonNotSupported), "not-supported"},
+		{"timemachine", "On Linux ", codeNotSupported, "not-supported"},
+		{"timemachine", "`status` of the envelope", codeRecord, "record-problem"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)

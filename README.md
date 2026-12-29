@@ -384,7 +384,7 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
   also after a scan or import. Nothing is deleted on its own.
-- For scripts, `report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
+- For scripts, `report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply`, `prune` and `timemachine` can print [JSON](docs/json.md) with `--json`.
   `apply` and `prune` do so only for the check and the preview.
 
 Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
@@ -449,6 +449,23 @@ Largest increases: 1 folder
 - A decrease says how much less is allocated in that folder, not how much free space the drive gained.
 - The viewer shows the same comparison: press `c` on two scans in its History.
 
+### Time Machine
+On a Mac, see which paths Time Machine excludes. This only asks, and changes no setting:
+
+```sh
+diskmap timemachine ~/Projects/app ~/Documents   # these paths
+diskmap timemachine                              # the places diskmap knows
+```
+
+- Each path is `included`, `excluded` or `unknown`, with the reason if it is unknown. `included` only means that Time Machine doesn't report
+  the path as excluded right now. It can say that of a path that it never copies, such as a system folder. It doesn't mean that a
+  backup exists, ran or can be restored.
+- diskmap can't tell whether Time Machine is turned on, nor which rule excludes a path.
+- This is only about the paths themselves. Something inside an included folder can still be excluded.
+- If a path leads elsewhere through a symlink, such as a `target` moved by `rust-targets`, the place it leads to is asked about and shown.
+- Without paths it lists the config file, protected paths, mirrored folders and their targets, `rust_targets` folders, and the copies of finished moves.
+- The exit code is 0 whatever the answers are.
+
 ### Viewer
 Scan, browse and read the report in one place:
 
@@ -499,6 +516,7 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
 - These work: `scan`, `classify`, `report`, `files`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
   ext4, xfs or btrfs drive.
 - `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
+- `timemachine` is refused, because Time Machine exists only on macOS.
 - `scan --destination` is refused, because diskmap can't check which drive or share is mounted. So `present` has nothing to compare with.
 - diskmap can't check which drive is mounted, so make sure that it is the right one before you use `rust-targets --apply`.
 - It builds and passes CI on Ubuntu (amd64, ext4), but hasn't been used on real hardware. xfs, btrfs, network shares and arm64
