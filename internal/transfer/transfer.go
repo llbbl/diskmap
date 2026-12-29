@@ -658,8 +658,8 @@ const (
 	Published              // at the target
 )
 
-// Changed is an error of Inspect about something that isn't as Copy and Publish left it. Every other error is
-// about reading, and can pass by itself.
+// Changed is an error about something that is no longer as Copy and Publish left it, or as it was Listed. Every
+// other error is about reading, and can pass by itself.
 type Changed struct{ error }
 
 func (e Changed) Unwrap() error { return e.error }

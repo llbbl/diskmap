@@ -161,7 +161,7 @@ and `hard-links` (rows don't add up to the overall change).
 
 ## present
 What the latest scan of each destination lists of the folders that the config mirrors to it. It comes from two indexes only. It is as old as these two scans,
-and no file was read, so it is not a verified copy. A removal always needs one, as `moves` and `audit` have it.
+and no file was read unless you add `--check`. Either way it is not a verified copy. A removal always needs one, as `moves` and `audit` have it.
 
 | Field | Value |
 |---|---|
@@ -179,7 +179,7 @@ Each destination has:
 
 Each mirror has `original` and `copy`, the two folders as in the config, and:
 
-- `problem`: null, or why nothing was compared: `no-destination-scan`, `destination-scan-unreadable`, `destination-changed` or `mirror-not-scanned`. All fields after it are then null
+- `problem`: null, or why nothing was compared: `no-destination-scan`, `destination-scan-unreadable`, `destination-changed`, `mirror-not-scanned`, or with `--check` also `destination-unavailable`. All fields after it are then null
 - `present`, `differing`, `only_internal`, `ambiguous` and `unknown`: sections. Every regular file in the mirrored folder that the internal scan lists is in one of them
 - `elsewhere`: a section with those files of `only_internal` whose name and size are also listed at another path in `copy`. That is only a hint. These files are already counted in `only_internal`. Empty files are left out
 - `not_regular_count`: symlinks and special files in the mirrored folder. They are never compared
@@ -215,6 +215,27 @@ Warnings: `no-destination-scan`, `destination-scan-unreadable` (an index can't b
 - `original_incomplete_folder_count` and `copy_incomplete_folder_count` are 0
 
 Files in a folder with a mirror of its own are only in that mirror, which can be of another destination. An index without file types, from an import or an earlier diskmap, is an error.
+
+### With --check
+`present --check` also reads the files of `differing` whose `reason` is `time`, at both places, and compares their SHA-256. It reads no others. In particular, the files of `present` are not read.
+Each destination must pass the same checks as for `scan --destination`, from start to end. If one doesn't, for example because it isn't connected, the others are still compared.
+The warning `destination-unavailable` says why, and its mirrors have that `problem`. If only one destination has mirrors to compare, the result is an error instead.
+`message` is longer then. How much there is to read, and on a terminal the progress, goes to standard error.
+
+`checked` is null without `--check` and for a mirror with a `problem`. Otherwise it is an object.
+`compared_by` is `contents` in there, and every file with the `reason` `time` is in one of its four sections:
+
+| Section | `outcome` | Meaning |
+|---|---|---|
+| `same_content` | `same-content` | Both files were read in full just now and have the same content, only with another time. That is only true of this moment. It is not a verified copy, and nothing is recorded |
+| `other_content` | `other-content` | Both were read in full, and the content differs too |
+| `changed_since_scan` | `changed-since-scan` | One of the files is gone, was replaced, for example by a link, or has another size or time than in its scan, so neither was read. Or one changed while it was read |
+| `unreadable` | `unreadable` | One of the files can't be read, or is in the cloud, where reading would download it |
+
+Each row has `original`, `size_bytes` and `modified_at` as above, `copy`: the path that was looked at, `copy_modified_at` from the scan of the destination, `outcome`, `side` and `message`.
+`side` is `original` or `copy`, the file with the problem that `message` describes. The original is looked at first, so the copy can have a problem too. In `same_content` and `other_content`, `side` is null and `message` is empty.
+
+`status` is `ok` here too, whatever was found.
 
 ## moves
 `moves` is a list of the copies made from plans, the newest first. Moves of `rust-targets` are not in it. Each has:

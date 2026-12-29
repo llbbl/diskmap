@@ -1,5 +1,5 @@
 // Package present finds out what the latest scan of a destination lists of the folders mirrored to it.
-// It only reads indexes, so it works without the destination, and it is never proof of a copy.
+// Compare only reads indexes, so it works without the destination. Neither it nor Check is proof of a copy.
 package present
 
 import (
@@ -60,6 +60,7 @@ const (
 	Incomplete   Code = "destination-incomplete"
 	NotScanned   Code = "mirror-not-scanned"
 	InternalGaps Code = "internal-incomplete"
+	Away         Code = "destination-unavailable" // only from Check
 )
 
 // Warning has a message that can hold any name, so it isn't safe to print yet.
@@ -79,6 +80,8 @@ type Row struct {
 	State                  State
 	Reason                 Reason // "" if State says it all
 	Candidates             int    // only in Elsewhere
+	Side                   Side   // only in Checked, "" if both files are meant
+	Why                    string // only in Checked: what is wrong with the file of Side, not safe to print yet
 }
 
 // Section has the sums of all files, and the first rows. The files directly in a folder come before
@@ -88,10 +91,19 @@ type Section struct {
 	Rows         []Row
 }
 
+// add makes the row only if there is still room for it.
+func (s *Section) add(limit int, size int64, row func() Row) {
+	s.Files++
+	s.Bytes += size
+	if limit <= 0 || len(s.Rows) < limit {
+		s.Rows = append(s.Rows, row())
+	}
+}
+
 // Mirror is one mirrored folder. Every regular file in it is in one of the Sections, unless Problem is set.
 type Mirror struct {
 	From, To string // as in the config
-	Problem  Code   // NoScan, Unreadable, Changed or NotScanned if nothing was compared
+	Problem  Code   // NoScan, Unreadable, Changed, NotScanned or Away if nothing was compared
 	Sections map[State]*Section
 	// Elsewhere has those of OnlyInternal whose name and size the scan also has at another path below To.
 	// Empty files are left out, because they all look the same.
@@ -100,6 +112,11 @@ type Mirror struct {
 	Nested    int64 // folders in From that have a mirror of their own, and so are not compared here
 	// Gaps and CopyGaps count the folders whose contents the scan of that side lacks, wholly or in part.
 	Gaps, CopyGaps int64
+	Checked        map[Outcome]*Section // the files that differ by Time again, nil without Check or with a Problem
+
+	keep     bool   // collect pairs
+	pairs    []pair // what to read
+	copyRoot string // the scanned root that the copy is in
 }
 
 // Destination has the mirrors of one destination, sorted by path.
@@ -117,6 +134,8 @@ type Request struct {
 	Index  string   // the internal index itself, not a link to it
 	Names  []string // of destinations in the config
 	Limit  int      // rows for each section, or 0 for all
+
+	keep bool // the files to read
 }
 
 // Result is the comparison.
@@ -159,7 +178,7 @@ func Compare(ctx context.Context, req Request) (*Result, error) {
 		conf := req.Config.Destinations[name]
 		d := Destination{Name: name, Root: conf.Root}
 		for _, from := range slices.Sorted(maps.Keys(conf.Mirror)) {
-			d.Mirrors = append(d.Mirrors, Mirror{From: from, To: conf.Mirror[from]})
+			d.Mirrors = append(d.Mirrors, Mirror{From: from, To: conf.Mirror[from], keep: req.keep})
 		}
 		if len(d.Mirrors) == 0 {
 			result.Destinations = append(result.Destinations, d)

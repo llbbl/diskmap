@@ -94,18 +94,21 @@ diskmap scan --destination nas
 - `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `plan` and `classify` refuse it. `diskmap history`
   shows it as `destination nas`, the viewer can browse it, and `diskmap diff` compares it if you name it.
 
-Then see which files of your mirrored folders are listed there. This only reads the two indexes, so the drive or share can be away:
+Then see which files of your mirrored folders are listed there. Without `--check`, this only reads the two indexes, so the drive or share can be away:
 
 ```sh
 diskmap present          # every destination, the first 10 files of each kind
 diskmap present nas      # only this one
 diskmap present --all    # every file
+diskmap present --check  # also read the files that differ only by time, and compare them
 ```
 
 - For each folder in `[destinations.<name>.mirror]`, it compares the current index with the latest scan of the destination by path, size
   and time. It counts what is listed at the destination, what is different there, what isn't there and what can't be told.
-- The result is as old as the two scans and isn't a verified copy. No contents are compared, so don't delete
+- The result is as old as the two scans and isn't a verified copy, so don't delete
   anything because of it.
+- `--check` reads the files with the same size and another time in full at both places, so the destination must be connected and it can take long.
+  It says which have the same content now. That is recorded nowhere and is not a verified copy. Files listed with the same size and time are not read.
 - A mirrored folder inside another one is compared only with its own mirror, as in a plan.
 - The scan must be of the volume in `volume_uuid`, or without that, of the `root` in the config. With a matching UUID, a `root` inside or above the scanned one is not accepted either. Otherwise nothing is compared.
 - A file with the same name and size at another path is only a hint that it was moved by hand.

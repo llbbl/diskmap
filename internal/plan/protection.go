@@ -34,7 +34,7 @@ func Protection(ctx context.Context, paths []string) (protected func(path string
 	var group sync.WaitGroup
 	for i, path := range paths { // at the same time, so that one without an answer takes no time from the others
 		group.Go(func() {
-			all[i], errs[i] = wait(limited, func() (guarded, error) { return lookUp(path) })
+			all[i], errs[i] = Wait(limited, func() (guarded, error) { return lookUp(path) })
 		})
 	}
 	group.Wait()

@@ -217,6 +217,7 @@ func (c *comparer) target(ctx context.Context, rel string) (place, error) {
 	if len(roots) != 1 {
 		return place{}, fmt.Errorf("the scan of the destination has %d roots instead of one", len(roots))
 	}
+	c.mirror.copyRoot = roots[0].Name
 	at := place{dir: roots[0].Dir, path: roots[0].Name, missing: roots[0].Missing}
 	if rel == "." {
 		return at, nil
@@ -375,21 +376,19 @@ func (c *comparer) file(dir string, e index.Entry, there *listing) {
 		state, reason = judge(e, *found)
 	}
 	row.State, row.Reason = state, reason
-	add := func(s *Section) {
-		s.Files++
-		s.Bytes += e.Size
-		if c.limit > 0 && len(s.Rows) >= c.limit {
-			return
-		}
+	full := func() Row {
 		row.Original = filepath.Join(dir, e.Name)
 		if found != nil {
 			row.Copy = filepath.Join(there.path, found.Name)
 		}
-		s.Rows = append(s.Rows, row)
+		return row
 	}
-	add(c.mirror.Sections[state])
+	c.mirror.Sections[state].add(c.limit, e.Size, full)
 	if state == OnlyInternal && e.Size > 0 && len(c.at(e)) > 0 {
-		add(&c.mirror.Elsewhere)
+		c.mirror.Elsewhere.add(c.limit, e.Size, full)
+	}
+	if reason == Time && c.mirror.keep {
+		c.mirror.pairs = append(c.mirror.pairs, pair{dir, there.path, e.Name, found.Name, e.Size, e.Mtime.Unix(), found.Mtime.Unix()})
 	}
 }
 
