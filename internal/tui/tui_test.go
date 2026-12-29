@@ -735,6 +735,19 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 			a.checkHostile()
 			a.applying.check.lines = problem(apply.Explain(context.Background(), "", moves.Refused{hostile}))
 		},
+		"code field":          func() { a.checkHostile(); a.applying.check.field = &codeField{typed: hostile, wrong: true} },
+		"copy starts":         func() { a.copyHostile(copyProgress{}) },
+		"copying":             func() { a.copyHostile(hostileProgress(apply.Copying)) },
+		"copying, other page": func() { a.copyHostile(hostileProgress(apply.Copying)); a.press("6") },
+		"copy stops":          func() { a.copyHostile(hostileProgress(apply.Reading)); a.copying.stopping = true },
+		"copy, asking":        func() { a.copyHostile(hostileProgress(apply.Copying)); a.asking = true },
+		"copy, leaving":       func() { a.copyHostile(hostileProgress(apply.Started)); a.leaving = true },
+		"copy ended": func() {
+			a.copyHostile(copyProgress{})
+			left := hostileProgress(apply.Started).Entry
+			lines, err := apply.Result{Notes: []string{hostile}, Before: hostileMoves(), Left: []moves.Entry{left}}.Lines(context.Background(), "/", errors.New(hostile))
+			a.copying.finished, a.copying.lines = true, append(lines, problem(err)...)
+		},
 		"notice": func() { a.press("1"); a.notice = clean(strings.Repeat(hostile, 20)) },
 		"help":   func() { a.press("1", "?") },
 	}
@@ -742,7 +755,7 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			a.job, a.asking, a.leaving, a.help, a.form = nil, false, false, false, form{}
 			a.dropComparison()
-			a.mark, a.applying = nil, nil
+			a.mark, a.applying, a.copying = nil, nil, nil
 			a.page, a.open.inspect = homePage, false
 			a.send(tea.WindowSizeMsg{Width: 200, Height: 60})
 			enter()

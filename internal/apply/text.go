@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/moves"
 	"github.com/llbbl/diskmap/internal/plan"
+	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/text"
 )
 
@@ -21,6 +23,19 @@ type Line struct {
 	Indent int
 	Text   string
 	Whole  bool // not to be wrapped, so that its paths can be copied
+}
+
+// NewRequest reads the plan at path as it is now. The text of its error is safe to print.
+func NewRequest(ctx context.Context, path string, lastUsed report.LastUsed, volume func(root string) (mount.Volume, error)) (Request, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Request{}, err
+	}
+	file, err := plan.Read(ctx, path)
+	if err != nil {
+		return Request{}, Explain(ctx, "the check was stopped, and nothing was copied or removed", err)
+	}
+	return Request{File: file, Home: home, LastUsed: lastUsed, Volume: volume}, nil
 }
 
 // Earlier warns about the record of moves and lists what earlier runs left unfinished.
@@ -76,6 +91,58 @@ func (c Checked) Removals(home string, volume func(root string) (mount.Volume, e
 		Line{},
 		Line{Text: "Removal code: " + c.RemovalCode},
 		Line{Text: "The code changes when another entry is copied."})
+}
+
+// Lines says how a run ended that returned r and err. The error it returns says why it ended early, and is safe to print.
+func (r Result) Lines(ctx context.Context, home string, err error) ([]Line, error) {
+	lines := Warnings(r.Notes)
+	if err != nil && len(r.Before)+len(r.Copied)+len(r.Left) == 0 {
+		return lines, fmt.Errorf("nothing was copied: %w", Explain(ctx, "stopped", err))
+	}
+	lines = append(lines, ListCopied(home, "Copied before with this file", r.Before, nil)...)
+	var size int64
+	for _, e := range r.Copied {
+		size += e.Logical
+	}
+	switch {
+	case len(r.Copied) > 0:
+		lines = append(lines, Line{Text: fmt.Sprintf("Copied and checked %s with %s.", text.Count(int64(len(r.Copied)), "folder"), text.Size(size))})
+	case err != nil:
+		lines = append(lines, Line{Text: "Nothing was copied."})
+	default:
+		lines = append(lines, Line{Text: "Everything in this plan was copied before."})
+	}
+	if len(r.Left) > 0 {
+		lines = append(lines, Line{Text: "Not copied:"})
+		for _, e := range r.Left {
+			lines = append(lines, Line{Indent: 2, Text: text.Clean(e.Place(home)), Whole: true})
+		}
+	}
+	lines = append(lines, Line{Text: Untouched})
+	if err != nil {
+		err = Explain(ctx, "stopped before everything was copied", err)
+	}
+	return lines, err
+}
+
+// Copying says which entry is being copied, and where to.
+func (p Progress) Copying(home string) []Line {
+	return []Line{
+		{Text: fmt.Sprintf("Copying %s, %s", text.Clean(p.Entry.Place(home)), text.Size(p.Entry.Logical)), Whole: true},
+		{Indent: 2, Text: text.Clean(p.Entry.Target()), Whole: true},
+	}
+}
+
+// Read says how much was read in a phase that reads.
+func (p Progress) Read() string {
+	done := "copied"
+	switch p.Phase {
+	case Reading:
+		done = "read back"
+	case Removing:
+		done = "read again while removing"
+	}
+	return fmt.Sprintf("%s of %s %s", text.Size(p.Bytes), text.Size(p.Entry.Logical), done)
 }
 
 // Explain says why a check or a run ended early. Its text is safe to print, with each reason of plan.Refused on its own line.

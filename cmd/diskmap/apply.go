@@ -14,7 +14,6 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/llbbl/diskmap/internal/apply"
-	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/text"
 )
@@ -49,15 +48,10 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	if path == "" || approve != nil && remove != nil {
 		return errors.New("usage: " + usageApply)
 	}
-	home, err := os.UserHomeDir()
+	req, err := apply.NewRequest(ctx, path, lastUsed, volume)
 	if err != nil {
 		return err
 	}
-	file, err := plan.Read(ctx, path)
-	if err != nil {
-		return apply.Explain(ctx, "the check was stopped, and nothing was copied or removed", err)
-	}
-	req := apply.Request{File: file, Home: home, LastUsed: lastUsed, Volume: volume}
 	if approve != nil {
 		return copyPlan(ctx, req, *approve, out)
 	}
@@ -67,18 +61,18 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 
 	checked, err := apply.Check(ctx, req)
 	command := "  diskmap apply '" + strings.ReplaceAll(text.Clean(path), "'", `'\''`) + "' "
-	p := printer{home: home}
-	p.lines(checked.Earlier(home))
+	p := printer{home: req.Home}
+	p.lines(checked.Earlier(req.Home))
 	if err != nil {
 		err = apply.Explain(ctx, "the check was stopped, and nothing was copied", err)
 	} else {
-		lines, code := checked.Approval(file)
+		lines, code := checked.Approval(req.File)
 		if code != "" && checked.Plan != nil {
 			p.plan(checked.Plan)
 		}
 		p.withCode(lines, code, "To copy the entries and keep the originals, run:", command+"--approve ")
 	}
-	if lines := checked.Removals(home, volume); len(lines) > 0 {
+	if lines := checked.Removals(req.Home, volume); len(lines) > 0 {
 		if p.Len() > 0 && !strings.HasSuffix(p.String(), "\n\n") {
 			p.WriteString("\n")
 		}
@@ -115,35 +109,9 @@ func copyPlan(ctx context.Context, req apply.Request, code string, out io.Writer
 	req.Progress = shown.progress
 	res, err := apply.Run(ctx, req, code)
 	shown.clear()
+	lines, err := res.Lines(ctx, req.Home, err)
 	p := printer{home: req.Home}
-	p.lines(apply.Warnings(res.Notes))
-	if err != nil && len(res.Before)+len(res.Copied)+len(res.Left) == 0 {
-		_, failed := io.WriteString(out, p.String())
-		return errors.Join(fmt.Errorf("nothing was copied: %w", apply.Explain(ctx, "stopped", err)), failed)
-	}
-
-	p.lines(apply.ListCopied(p.home, "Copied before with this file", res.Before, nil))
-	var size int64
-	for _, e := range res.Copied {
-		size += e.Logical
-	}
-	if len(res.Copied) > 0 {
-		p.line(0, "Copied and checked %s with %s.", text.Count(int64(len(res.Copied)), "folder"), text.Size(size))
-	} else if err != nil {
-		p.line(0, "Nothing was copied.")
-	} else {
-		p.line(0, "Everything in this plan was copied before.")
-	}
-	if len(res.Left) > 0 {
-		p.line(0, "Not copied:")
-		for _, e := range res.Left {
-			p.WriteString("  " + text.Clean(e.Place(p.home)) + "\n")
-		}
-	}
-	p.line(0, "%s", originalsUntouched)
-	if err != nil {
-		err = apply.Explain(ctx, "stopped before everything was copied", err)
-	}
+	p.lines(lines)
 	_, failed := io.WriteString(out, p.String())
 	return errors.Join(err, failed)
 }
@@ -249,12 +217,14 @@ func (c *copying) progress(p apply.Progress) {
 	switch p.Phase {
 	case apply.Started:
 		c.since = time.Now()
-		format := "Copying %s, %s\n  %s\n"
 		if c.removing {
 			c.clear() // the entry before can have ended without Removed
-			format = "Comparing the originals and the copy of %s, %s\n  copied %s\n"
+			_, _ = fmt.Fprintf(c.out, "Comparing the originals and the copy of %s, %s\n  copied %s\n", text.Clean(p.Entry.Place(c.home)), size, text.Clean(p.Entry.Target()))
+			return
 		}
-		_, _ = fmt.Fprintf(c.out, format, text.Clean(p.Entry.Place(c.home)), size, text.Clean(p.Entry.Target()))
+		var start printer
+		start.lines(p.Copying(c.home))
+		_, _ = io.WriteString(c.out, start.String())
 	case apply.Copied:
 		c.clear()
 		_, _ = fmt.Fprintf(c.out, "  Copied and checked %s in %s\n", size, time.Since(c.since).Round(time.Second))
@@ -266,14 +236,7 @@ func (c *copying) progress(p apply.Progress) {
 			return
 		}
 		c.last = time.Now()
-		done := "copied"
-		switch p.Phase {
-		case apply.Reading:
-			done = "read back"
-		case apply.Removing:
-			done = "read again while removing"
-		}
-		_, _ = fmt.Fprintf(c.out, "\r\x1b[K  %s of %s %s", text.Size(p.Bytes), size, done)
+		_, _ = io.WriteString(c.out, "\r\x1b[K  "+p.Read())
 	}
 }
 

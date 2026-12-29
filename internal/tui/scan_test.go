@@ -287,6 +287,13 @@ func TestScan_QuitWaits(t *testing.T) {
 			if got := a.job.outcome()[0]; !a.quit || !strings.HasPrefix(got, want) {
 				t.Errorf("quit = %v, outcome %q, want %q", a.quit, got, want)
 			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			var out bytes.Buffer
+			_ = run(ctx, cancel, a.model, &out, tea.WithInput(nil), tea.WithOutput(&bytes.Buffer{}))
+			if !strings.HasPrefix(out.String(), want) {
+				t.Errorf("printed %q, want %q", out.String(), want)
+			}
 		})
 	}
 }
@@ -308,6 +315,24 @@ func TestScan_SignalWaits(t *testing.T) {
 	}
 	if got := files(t, dataDir); len(got) != 0 {
 		t.Errorf("left %q", got)
+	}
+}
+
+func TestScan_SecondCtrlCWaitsWithoutTheViewer(t *testing.T) {
+	a, _, _ := setupScan(t)
+	p, _ := a.startPausedScan()
+	a.press("q", "x")
+	a.shows("Ctrl-C closes the viewer")
+	a.press("ctrl+c")
+	if !a.quit || a.job.finished {
+		t.Fatalf("quit = %v", a.quit)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var out bytes.Buffer
+	_ = run(ctx, func() { close(p.resume) }, a.model, &out, tea.WithInput(nil), tea.WithOutput(&bytes.Buffer{}))
+	if !strings.HasPrefix(out.String(), "Waiting for the scan to end safely.\nScan stopped.") {
+		t.Errorf("printed %q", out.String())
 	}
 }
 
