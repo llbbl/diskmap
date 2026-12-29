@@ -22,7 +22,8 @@ const SizeNote = "Sizes are allocated space, not a promise of what would be free
 const FilesNote = "Sizes are allocated space, not a promise of what would be freed. A file with several hard links is " +
 	"listed once. This report changed nothing."
 
-const belowHome = "The scan started below your home folder, so these could belong to a project above the scanned folder."
+// BelowHomeNote belongs next to Unused and LargeFiles, if BelowHome is set.
+const BelowHomeNote = "The scan started below your home folder, so these could belong to a project above the scanned folder."
 
 // About says what the ages in the report refer to.
 func (r *Report) About() string {
@@ -77,7 +78,7 @@ func (r *Report) Text(s Section) (title string, above, below []string) {
 			above = append(above, fmt.Sprintf("Large files last used long ago: %s. Last use unknown: %s.", savings(known, "folder"), savings(unknown, "folder")))
 		}
 		if r.BelowHome {
-			above = append(above, belowHome)
+			above = append(above, BelowHomeNote)
 		}
 		used, changed := r.LeftOut(s)
 		if used.Rows > 0 {
@@ -109,18 +110,18 @@ func (r *Report) filesText() (above, below []string) {
 	above = append(above, fmt.Sprintf("Single files %s in your user data, not modified for more than %s. Check them before you act.",
 		size, text.Count(r.days, "day")))
 	for _, w := range r.windows {
-		above = append(above, fmt.Sprintf("Not modified for more than %s: %s", text.Count(w.days, "day"), total(w.Total, "file")))
+		above = append(above, fmt.Sprintf("Not modified for more than %s: %s", text.Count(w.Days, "day"), total(w.Total, "file")))
 	}
 	above = append(above, "These counts go by modification time only. They include files that are left out below for a recent use or change.")
 	if r.Total(LargeFiles, 0).Rows > 0 {
 		known, unknown := r.LastUses(LargeFiles)
-		with, without := r.split(LargeFiles, func(row *Row) bool { return len(row.Routes) == 1 })
+		files := r.FileTotals()
 		above = append(above, fmt.Sprintf("Last used long ago: %s. Last use unknown or not checked: %s.", savings(known, "file"), savings(unknown, "file")),
 			fmt.Sprintf("With an archive route: %s. Without one: %s. This only tells whether a mirror in the config covers the folder of the file.",
-				savings(with, "file"), savings(without, "file")))
+				savings(files.Routed, "file"), savings(files.Unrouted, "file")))
 	}
 	if r.BelowHome {
-		above = append(above, belowHome)
+		above = append(above, BelowHomeNote)
 	}
 	undated := "their modification time is missing or in the future"
 	if !r.recorded() {

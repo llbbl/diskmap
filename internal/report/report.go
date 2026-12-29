@@ -56,7 +56,7 @@ const (
 	Changed     index.Unknown = "changed"
 	CheckFailed index.Unknown = "check-failed"
 	NotChecked  index.Unknown = "not-checked"
-	NoSpotlight index.Unknown = "no-spotlight"
+	NoSpotlight index.Unknown = "not-supported"
 )
 
 // Row is one line of a section. All build output of a project is one row.
@@ -129,7 +129,7 @@ type Report struct {
 
 	days           int64 // since the last change, for LargeFiles
 	destinations   map[string]config.Destination
-	windows        []window
+	windows        []Window
 	small, undated Total // files that are too small to list, or have no usable time
 	inUnits        Total // old files in a repository or package
 	folders        Total // rows of Unused, whose files are not in LargeFiles
@@ -802,6 +802,9 @@ func (r *Report) Estimate(ctx context.Context, s Section) error {
 	r.frees[s] = &e
 	return nil
 }
+
+// Estimated returns the result of Estimate, or nil if there is none.
+func (r *Report) Estimated(s Section) *index.Reclaim { return r.frees[s] }
 
 // Reason explains why evidence is unknown, to complete a sentence.
 func Reason(u index.Unknown) string {

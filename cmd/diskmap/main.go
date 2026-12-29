@@ -34,16 +34,16 @@ const (
 	usageApply       = "diskmap apply <plan> [--approve code | --remove code]"
 	usageAudit       = "diskmap audit [--full] [move ID]"
 	usageClassify    = "diskmap classify [index]"
-	usageDiff        = "diskmap diff [--all] [old.db new.db]"
+	usageDiff        = "diskmap diff [--all] [--json] [old.db new.db]"
 	usageDoctor      = "diskmap doctor [--json]"
-	usageFiles       = "diskmap files [--days N] [--all] [index]"
+	usageFiles       = "diskmap files [--days N] [--all] [--json] [index]"
 	usageHistory     = "diskmap history [--json]"
 	usageImport      = "diskmap import <gdu.json>"
 	usageMoves       = "diskmap moves"
 	usagePin         = "diskmap pin <scan>"
 	usagePlan        = "diskmap plan [--all] [--save] [index]"
 	usagePrune       = "diskmap prune [--remove code]"
-	usageReport      = "diskmap report [--all] [index]"
+	usageReport      = "diskmap report [--all] [--json] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
 	usageTUI         = "diskmap tui"
@@ -64,11 +64,11 @@ func main() {
 			return stoppable(func(ctx context.Context) error { return classifyIndex(ctx, args, os.Stdout) })
 		},
 		"diff": func(args []string) error {
-			return stoppable(func(ctx context.Context) error { return printDiff(ctx, args, os.Stdout) })
+			return withJSONError(os.Stdout, "diff", args, stoppable(func(ctx context.Context) error { return printDiff(ctx, args, os.Stdout) }))
 		},
 		"doctor": func(args []string) error { return withJSONError(os.Stdout, "doctor", args, checkSetup(args)) },
 		"files": func(args []string) error {
-			return stoppable(func(ctx context.Context) error { return printFiles(ctx, args, report.Spotlight(), os.Stdout) })
+			return withJSONError(os.Stdout, "files", args, stoppable(func(ctx context.Context) error { return printFiles(ctx, args, report.Spotlight(), os.Stdout) }))
 		},
 		"history": func(args []string) error {
 			return withJSONError(os.Stdout, "history", args, listHistory(args, os.Stdout))
@@ -87,7 +87,7 @@ func main() {
 			return stoppable(func(ctx context.Context) error { return pruneHistory(ctx, args, os.Stdout) })
 		},
 		"report": func(args []string) error {
-			return stoppable(func(ctx context.Context) error { return printReport(ctx, args, report.Spotlight(), os.Stdout) })
+			return withJSONError(os.Stdout, "report", args, stoppable(func(ctx context.Context) error { return printReport(ctx, args, report.Spotlight(), os.Stdout) }))
 		},
 		"rust-targets": rustTargets,
 		"scan": func(args []string) error {

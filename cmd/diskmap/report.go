@@ -24,13 +24,14 @@ const topRows = 10
 func printReport(ctx context.Context, args []string, lastUsed report.LastUsed, out io.Writer) error {
 	flags := newFlags("report", usageReport)
 	all := flags.Bool("all", false, "show every row, not only the largest of each section")
+	asJSON := jsonFlag(flags)
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	if flags.NArg() > 1 {
-		return errors.New("usage: " + usageReport)
+		return usageError{errors.New("usage: " + usageReport)}
 	}
-	return writeReport(ctx, flags.Args(), *all, nil, lastUsed, out)
+	return writeReport(ctx, flags.Args(), *all, *asJSON, nil, lastUsed, out)
 }
 
 const maxDays = 36_500
@@ -38,6 +39,7 @@ const maxDays = 36_500
 func printFiles(ctx context.Context, args []string, lastUsed report.LastUsed, out io.Writer) error {
 	flags := newFlags("files", usageFiles)
 	all := flags.Bool("all", false, "show every file, not only the largest")
+	asJSON := jsonFlag(flags)
 	search := &report.FileSearch{}
 	flags.Func("days", "list files not modified for more than `N` days (default nas_after_days, as stored in the index)", func(s string) error {
 		days, err := strconv.ParseInt(s, 10, 64)
@@ -48,16 +50,16 @@ func printFiles(ctx context.Context, args []string, lastUsed report.LastUsed, ou
 		return nil
 	})
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	if flags.NArg() > 1 {
-		return errors.New("usage: " + usageFiles)
+		return usageError{errors.New("usage: " + usageFiles)}
 	}
-	return writeReport(ctx, flags.Args(), *all, search, lastUsed, out)
+	return writeReport(ctx, flags.Args(), *all, *asJSON, search, lastUsed, out)
 }
 
 // writeReport writes the report on folders, or the one on large files if search is set.
-func writeReport(ctx context.Context, args []string, all bool, search *report.FileSearch, lastUsed report.LastUsed, out io.Writer) error {
+func writeReport(ctx context.Context, args []string, all, asJSON bool, search *report.FileSearch, lastUsed report.LastUsed, out io.Writer) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -75,9 +77,15 @@ func writeReport(ctx context.Context, args []string, all bool, search *report.Fi
 	}
 	// Nothing is written until all is known, so a stopped report doesn't look like a complete one.
 	p := printer{home: home, all: all}
+	var result envelope
 	protected, problems, err := plan.Protection(ctx, cfg.Protect.Paths)
 	if err == nil {
-		err = p.report(ctx, report.Request{Path: path, Home: home, Rules: cfg.Rules, LastUsed: lastUsed, Files: search, Protected: protected}, problems)
+		req := report.Request{Path: path, Home: home, Rules: cfg.Rules, LastUsed: lastUsed, Files: search, Protected: protected}
+		if asJSON {
+			result, err = reportJSON(ctx, req, all, problems)
+		} else {
+			err = p.report(ctx, req, problems)
+		}
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -86,6 +94,9 @@ func writeReport(ctx context.Context, args []string, all bool, search *report.Fi
 		return fmt.Errorf("%w. To classify it, run: %s", err, text.Clean(classify.Command(path)))
 	case err != nil:
 		return err
+	}
+	if asJSON {
+		return writeJSON(out, result)
 	}
 	_, err = io.WriteString(out, p.String())
 	return err
@@ -161,25 +172,34 @@ func (p *printer) section(ctx context.Context, r *report.Report, s report.Sectio
 	return nil
 }
 
-// rows writes the first rows of a section, or all of them, and adds up the rest.
-func (p *printer) rows(ctx context.Context, r *report.Report, s report.Section) error {
-	limit, shown := topRows, 0
-	if p.all {
+// listed returns the first rows of a section, or all of them.
+func listed(ctx context.Context, r *report.Report, s report.Section, all bool) ([]report.Row, error) {
+	var rows []report.Row
+	limit := topRows
+	if all {
 		limit = index.MaxPage
 	}
 	for {
-		page, err := r.Page(ctx, s, shown, limit)
+		page, err := r.Page(ctx, s, len(rows), limit)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for _, row := range page {
-			p.row(row)
-		}
-		if shown += len(page); !p.all || len(page) < limit {
-			break
+		if rows = append(rows, page...); !all || len(page) < limit {
+			return rows, nil
 		}
 	}
-	if more := r.More(s, shown); more != "" {
+}
+
+// rows writes the first rows of a section, or all of them, and adds up the rest.
+func (p *printer) rows(ctx context.Context, r *report.Report, s report.Section) error {
+	list, err := listed(ctx, r, s, p.all)
+	if err != nil {
+		return err
+	}
+	for _, row := range list {
+		p.row(row)
+	}
+	if more := r.More(s, len(list)); more != "" {
 		p.line(2, "%s", more)
 	}
 	return nil

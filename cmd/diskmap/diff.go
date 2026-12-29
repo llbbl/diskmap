@@ -19,8 +19,9 @@ import (
 func printDiff(ctx context.Context, args []string, out io.Writer) error {
 	flags := newFlags("diff", usageDiff)
 	all := flags.Bool("all", false, "show every row, not only the largest")
+	asJSON := jsonFlag(flags)
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -36,6 +37,13 @@ func printDiff(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		result, err := diffJSON(before, after, c, *all)
+		if err != nil {
+			return err
+		}
+		return writeJSON(out, result)
 	}
 	p := printer{home: home, all: *all}
 	p.side("Old", before, c.Old)
@@ -58,7 +66,7 @@ func indexPair(args []string) (before, after string, err error) {
 		}
 		return before, after, err
 	default:
-		return "", "", errors.New("usage: " + usageDiff)
+		return "", "", usageError{errors.New("usage: " + usageDiff)}
 	}
 	cfg, err := config.Load()
 	if err != nil {
