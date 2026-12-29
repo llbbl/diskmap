@@ -144,11 +144,16 @@ diskmap report <index.db>    # another index
 
 ```
 Stale build output: 1 project, 30 GiB, idle for more than 90 days
+  Removing all of it would free about 28 GiB. 2.0 GiB stays in use through hard
+  links elsewhere.
+  Clones, snapshots and later changes can make that less.
       30 GiB  412 days idle  ~/Projects/old-shop
               Holds node_modules, target. Last activity 2025-10-14.
   Active projects, not listed: 9 projects, 48 GiB
 
 User data that may be unused: 1 folder, 12 GiB
+  Removing all of it would free about 12 GiB.
+  Clones, snapshots and later changes can make that less.
   Large files last used long ago: none. Last use unknown: 1 folder, 12 GiB.
       12 GiB  800 days old  ~/Documents/holiday-videos
               Newest file 2024-09-21. Last use unknown: Spotlight has no date for

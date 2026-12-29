@@ -70,13 +70,13 @@ func TestReport_Prints(t *testing.T) {
 	data := reportable(t, "/homes/me", "", sampleHome()...)
 	out := reported(t)
 	for _, want := range []string{
-		"\nStale build output: 12 projects, 41 GiB, idle for more than 90 days\n      30 GiB  412 days idle  ~/Projects/bad\\x1b[2J\\u202e\n",
+		"\nStale build output: 12 projects, 41 GiB, idle for more than 90 days\n  Removing all of it would free about 41 GiB.\n  Clones, snapshots and later changes can make that less.\n      30 GiB  412 days idle  ~/Projects/bad\\x1b[2J\\u202e\n",
 		"\n  and 2 more, 2.0 GiB\n",
 		"\n  Active projects, not listed: 1 project, 7.0 GiB\n",
 		"\n  Unknown owner, so not called stale: 1 folder, 1.0 GiB. Reason: no project",
-		"\nTool caches: 2 folders, 6.0 GiB\n     4.0 GiB  ~/go/pkg/mod\n              In use, don't clear wholesale.",
+		"\nTool caches: 2 folders, 6.0 GiB\n  Removing all of it would free about 6.0 GiB.\n  Clones, snapshots and later changes can make that less.\n     4.0 GiB  ~/go/pkg/mod\n              In use, don't clear wholesale.",
 		"\n              Command: go clean -modcache\n",
-		"\nUser data that may be unused: 1 folder, 9.0 GiB\n",
+		"\nUser data that may be unused: 1 folder, 9.0 GiB\n  Removing all of it would free about 9.0 GiB.\n  Clones, snapshots and later changes can make that less.\n",
 		"\n     9.0 GiB  700 days old  ~/Documents/old-videos\n",
 		"Last use unknown: this system has no\n",
 		"\n  Each command cleans the cache that its tool is set to use, which may not be\n",
@@ -164,6 +164,63 @@ func TestReport_RecentUse(t *testing.T) {
 	}
 }
 
+func TestReport_EstimatesWhatIsStillListed(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(scanEnd-800*24*60*60, 0)
+	entries := []string{gduFile("new", 0, 1)}
+	for name, gib := range map[string]int64{"old": 2, "recent": 3} {
+		file := filepath.Join(root, name, "x")
+		if err := errors.Join(os.Mkdir(filepath.Dir(file), 0o700), os.WriteFile(file, nil, 0o600), os.Truncate(file, gib<<30), os.Chtimes(file, at, at)); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, gduFolder(name, gduFile("x", float64(gib), 800)))
+	}
+	reportable(t, root, "", entries...)
+	t.Setenv("HOME", root)
+	if err := classifyIndex(t.Context(), nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err = printReport(t.Context(), nil, func(_ context.Context, paths []string) (dates []time.Time, _ error) {
+		for _, path := range paths {
+			days := 700
+			if strings.Contains(path, "/recent/") {
+				days = 1
+			}
+			dates = append(dates, time.Unix(scanEnd, 0).AddDate(0, 0, -days))
+		}
+		return dates, nil
+	}, &out)
+	if err != nil || !strings.Contains(out.String(), "may be unused: 1 folder, 2.0 GiB\n  Removing all of it would free about 2.0 GiB.\n") {
+		t.Errorf("%v, printed\n%s", err, out.String())
+	}
+}
+
+func TestReport_FailedEstimate(t *testing.T) {
+	data := reportable(t, "/homes/me", "", gduFolder("app", gduFile("go.mod", 0, 100), gduFolder("node_modules", gduFile("broken", 0.01, 1))))
+	path, err := currentIndex(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the estimate reads the allocation of such a small file.
+	_, err = db.Exec(`ALTER TABLE files RENAME TO stored; CREATE VIEW files AS SELECT rowid, dir_id, name, size,
+		IIF(name = 'broken', abs(-9223372036854775807 - dir_id / dir_id), allocated) AS allocated, mtime, dev, ino, nlink FROM stored`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := printReport(t.Context(), nil, nil, &out); err == nil || !strings.Contains(err.Error(), "estimate reclaimable space") || out.Len() != 0 {
+		t.Errorf("err = %v, printed %q", err, out.String())
+	}
+}
+
 func TestReport_ChangedSinceTheScan(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -236,7 +293,7 @@ func TestReport_Protected(t *testing.T) {
 	reportable(t, "/homes/me", "[protect]\npaths = [\"~/go\", \"~/projects/BAD\\u001b[2J\\u202e/node_modules/x\", \"~/Documents/old\", \"/System/Volumes/Data/homes/me/app-00\"]\n", sampleHome()...)
 	out := reported(t, "--all")
 	for _, want := range []string{
-		"\nStale build output: 12 projects, 41 GiB total, 31 GiB protected, 10 GiB eligible\nfor cleanup, idle for more than 90 days\n",
+		"\nStale build output: 12 projects, 41 GiB total, 31 GiB protected, 10 GiB eligible\nfor cleanup, idle for more than 90 days\n  Removing what is eligible would free about 10 GiB.\n  Clones, snapshots and later changes can make that less.\n",
 		"\n      30 GiB  412 days idle  protected  ~/Projects/bad\\x1b[2J\\u202e\n",
 		"The config protects\n              ~/projects/BAD\\x1b[2J\\u202e/node_modules/x.\n",
 		"\n     1.0 GiB  100 days idle  protected  ~/app-00\n",

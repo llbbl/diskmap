@@ -117,6 +117,7 @@ func (r *Report) checkUse(ctx context.Context, s Section, end int) error {
 		}
 		if changed || used {
 			r.rows[s] = slices.Delete(r.rows[s], r.checked[s], r.checked[s]+1)
+			r.frees[s] = nil // it included this row
 			continue
 		}
 		row.Explanation = row.ExplainUse()

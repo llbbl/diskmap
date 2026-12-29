@@ -58,7 +58,7 @@ func (p *Plan) Total() []string {
 		need = sum(need, d.Need)
 	}
 	return []string{fmt.Sprintf("Together: needs %s at the destinations, would free about %s on the source.", text.Size(need), text.Size(allocated(p.Entries))),
-		"Clones, snapshots and later changes can make that less."}
+		text.Caveat}
 }
 
 // allocated can simply add, because entries never share an inode: one with a hard link outside it is

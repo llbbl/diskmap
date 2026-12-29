@@ -143,6 +143,9 @@ func (p *printer) section(ctx context.Context, r *report.Report, s report.Sectio
 	if err := rows.rows(ctx, r, s); err != nil {
 		return err
 	}
+	if err := r.Estimate(ctx, s); err != nil {
+		return err
+	}
 	title, above, below := r.Text(s)
 	p.line(0, "\n%s", title)
 	for _, note := range above {

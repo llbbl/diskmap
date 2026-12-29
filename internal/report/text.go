@@ -34,7 +34,23 @@ func (r *Report) About() string {
 
 // Text returns the title of a section and what to say above and below its rows. It can hold
 // text from the index. For Unused and LargeFiles, Page comes first, because it leaves out rows.
+// What removing the rows would free is only there after Estimate.
 func (r *Report) Text(s Section) (title string, above, below []string) {
+	if e := r.frees[s]; e != nil {
+		what := "all of it"
+		if slices.ContainsFunc(r.rows[s], func(row *Row) bool { return row.Protected != "" }) {
+			what = "what is eligible"
+		}
+		frees := "Removing " + what + " would free about " + text.Size(e.Reclaimable) + "."
+		if kept := e.Allocated - e.Reclaimable; kept > 0 {
+			frees += " " + text.Size(kept) + " stays in use through hard links elsewhere."
+		}
+		above = append(above, frees)
+		if unsure := e.Unsure(); unsure != "" {
+			above = append(above, unsure)
+		}
+		above = append(above, text.Caveat)
+	}
 	switch s {
 	case Stale:
 		title = "Stale build output: " + savings(r.Total(Stale, 0), "project") + ", idle for more than " + text.Count(r.Rules.StaleDays, "day")
