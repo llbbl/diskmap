@@ -523,7 +523,7 @@ func (r *Reader) replace(ctx context.Context, path string) error {
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	unlock, err := lockDir(filepath.Dir(r.path))
+	unlock, err := LockDir(filepath.Dir(r.path))
 	if err != nil {
 		return err
 	}
@@ -539,8 +539,8 @@ func (r *Reader) replace(ctx context.Context, path string) error {
 	return os.Rename(path, r.path)
 }
 
-// lockDir keeps other diskmap processes from publishing in dir until unlock is called.
-func lockDir(dir string) (unlock func(), err error) {
+// LockDir keeps other diskmap processes from publishing in dir until unlock is called.
+func LockDir(dir string) (unlock func(), err error) {
 	f, err := os.Open(dir)
 	if err != nil {
 		return nil, err

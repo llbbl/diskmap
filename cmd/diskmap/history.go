@@ -67,6 +67,9 @@ func (p *printer) history(scans []history.Scan, used, budget int64, incomplete e
 		if s.Err != nil {
 			notes = append(notes, "Warning: "+text.Clean(s.Err.Error())+"\n")
 		}
+		if s.PinErr != nil {
+			notes = append(notes, "Warning: "+text.Clean(s.PinErr.Error())+"\n")
+		}
 	}
 	if incomplete != nil {
 		notes = append(notes, "Warning: The total size is incomplete: "+text.Clean(incomplete.Error())+"\n")
@@ -126,6 +129,9 @@ func (p *printer) scans(scans []history.Scan) {
 		var tags []string
 		if s.Current {
 			tags = append(tags, "current")
+		}
+		if s.Pinned {
+			tags = append(tags, "pinned")
 		}
 		if s.Err != nil {
 			tags = append(tags, "can't be read")

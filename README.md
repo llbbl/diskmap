@@ -320,6 +320,15 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning.
   Nothing is deleted.
 
+Pin a scan to mark it as one to keep. `diskmap history` then shows `pinned` next to it:
+
+```sh
+diskmap pin <scan>    # by path or by name in data_dir
+diskmap unpin <scan>
+```
+
+A pin is an empty file next to the index, `<index>.pin`. The index itself is not changed.
+
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:
 
