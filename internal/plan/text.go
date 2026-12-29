@@ -43,6 +43,33 @@ func (d *Destination) Status() string {
 	return fmt.Sprintf("It has %s free now.", text.Size(d.Free))
 }
 
+// Frees says what removing the originals of the entries that go to d would free.
+func (p *Plan) Frees(d *Destination) string {
+	return fmt.Sprintf("Removing the originals later would free about %s on the source.", text.Size(allocated(p.To(d))))
+}
+
+// Total adds up all destinations. It is nil without entries.
+func (p *Plan) Total() []string {
+	if len(p.Entries) == 0 {
+		return nil
+	}
+	var need int64
+	for _, d := range p.Destinations {
+		need = sum(need, d.Need)
+	}
+	return []string{fmt.Sprintf("Together: needs %s at the destinations, would free about %s on the source.", text.Size(need), text.Size(allocated(p.Entries))),
+		"Clones, snapshots and later changes can make that less."}
+}
+
+// allocated can simply add, because entries never share an inode: one with a hard link outside it is
+// refused, and so is one that overlaps another.
+func allocated(entries []Entry) (total int64) {
+	for _, e := range entries {
+		total = sum(total, e.Allocated)
+	}
+	return total
+}
+
 // UndecidedTitle is the title above Undecided, or "" if there are none.
 func (p *Plan) UndecidedTitle() string {
 	if len(p.Undecided) == 0 {

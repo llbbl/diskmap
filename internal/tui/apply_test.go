@@ -181,8 +181,9 @@ func TestApply_SaysTheSameAsTheCommand(t *testing.T) {
 	approval, code := res.Approval(file)
 	d, e := res.Plan.Destinations[0], res.Plan.Entries[0]
 	want := slices.Concat(res.Earlier(home), []apply.Line{{Text: "Index " + res.Plan.Index}, {Text: res.Plan.About}, {Text: res.Plan.Title(d)},
-		{Indent: 2, Text: d.Status()}, {Indent: 2, Text: e.Line(home)}, {Indent: 14, Text: e.Target()}, {Indent: 14, Text: e.Evidence()[0]},
-		{Indent: 14, Text: e.Evidence()[1]}, {Text: moves.Note}}, approval, res.Removals(home, volume))
+		{Indent: 2, Text: d.Status()}, {Indent: 2, Text: "Removing the originals later would free about 3.0 MiB on the source."}, {Indent: 2, Text: e.Line(home)}, {Indent: 14, Text: e.Target()}, {Indent: 14, Text: e.Evidence()[0]},
+		{Indent: 14, Text: e.Evidence()[1]}, {Text: "Together: needs 3.0 MiB at the destinations, would free about 3.0 MiB on the source."},
+		{Text: "Clones, snapshots and later changes can make that less."}, {Text: moves.Note}}, approval, res.Removals(home, volume))
 	if code != file.Code {
 		t.Errorf("code %q", code)
 	}
@@ -383,19 +384,19 @@ Ages are counted from the scan.
 
 To nas at /mnt/archive: 1 folder, needs 3.0 MiB
   It has 9.0 GiB free now.
+  Removing the originals later would free about 3.0 MiB on the source.
      3.0 MiB  800 days old  ~/Documents/tapes
               to /mnt/archive/tapes
               3 files, 3.0 MiB allocated. Last used long ago.
               Warning: some files are hard links to each other.
 
+Together: needs 3.0 MiB at the destinations, would free about 3.0 MiB on the
+source.
+Clones, snapshots and later changes can make that less.
 Nothing was moved just now. diskmap apply can copy what is in a saved plan.
 The originals stay until you approve their removal too, so a copy alone frees
 no space.
 
-The plan still holds. Approval code: 65b35741b622
-The code changes when the file changes.
-
-Recorded as copied. A removal deletes the originals that still match their
 esc back  ↑↓ scroll  c copy  D delete originals  r check again  ? help  q quit`
 	if page != want {
 		t.Errorf("shows\n%s\nwant\n%s", page, want)

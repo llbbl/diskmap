@@ -244,12 +244,15 @@ Scanned DATE. Ages are counted up to then.
 
 To nas at /drive: 1 folder, needs 200 MiB
   It has 100 GiB free now.
+  Removing the originals later would free about 0 B on the source.
      200 MiB  800 days old  ~/Documents/mix (only the files directly in it)
               to /drive/Docs/mix
               1 file, 0 B allocated. Newest file DATE. Spotlight says now:
               newest last use DATE, for 1 of 1 files over 100 MB. Smaller
               files were not checked.
 
+Together: needs 200 MiB at the destinations, would free about 0 B on the source.
+Clones, snapshots and later changes can make that less.
 Nothing was moved just now. diskmap apply can copy what is in a saved plan. The
 originals stay until you approve their removal too, so a copy alone frees no
 space.

@@ -93,12 +93,16 @@ func (p *printer) plan(made *plan.Plan) {
 	if note := made.UnjudgedNote(); note != "" {
 		p.line(0, "\n%s", note)
 	}
-	p.line(0, "\n%s", plan.Note)
+	p.WriteString("\n")
+	for _, line := range append(made.Total(), plan.Note) {
+		p.line(0, "%s", line)
+	}
 }
 
 func (p *printer) destination(made *plan.Plan, d *plan.Destination) {
 	p.WriteString("\n" + text.Clean(made.Title(d)) + "\n")
 	p.line(2, "%s", text.Clean(d.Status()))
+	p.line(2, "%s", made.Frees(d))
 	for _, e := range made.To(d) {
 		p.WriteString("  " + text.Clean(e.Line(p.home)) + "\n")
 		p.WriteString("              " + text.Clean(e.Target()) + "\n")

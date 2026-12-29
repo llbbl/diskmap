@@ -96,9 +96,10 @@ func TestApply_Holds(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"\nTo nas at " + drive + ": 1 folder, needs 200 MiB\n  It has 100 GiB free now.\n",
+		"\nTo nas at " + drive + ": 1 folder, needs 200 MiB\n  It has 100 GiB free now.\n  Removing the originals later would free about ",
+		"\nTogether: needs 200 MiB at the destinations, would free about ",
 		"  ~/Documents/old\\x1b[2J\\u202e\n              to " + drive + "/Docs/old\\x1b[2J\\u202e\n              1 file, ",
-		"\nNothing was moved just now.",
+		"\nClones, snapshots and later changes can make that less.\nNothing was moved just now.",
 		"Approval code: " + fmt.Sprintf("%x", sha256.Sum256(data))[:12] + "\nThe code changes when the file changes.",
 		"\n  diskmap apply '" + path + "' --approve " + fmt.Sprintf("%x", sha256.Sum256(data))[:12] + "\n",
 	} {

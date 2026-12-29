@@ -191,8 +191,8 @@ func TestPreview_SaysTheSameAsTheCommand(t *testing.T) {
 			a.send(tea.WindowSizeMsg{Width: 600, Height: 60})
 			d, e, c := want.Destinations[0], want.Entries[0], want.Undecided[0]
 			last := 0
-			for _, line := range []string{want.About, report.RulesNote, classify.Command(path), want.Title(d), d.Status(), e.Line(home),
-				want.UndecidedTitle(), c.Line(home), "(" + c.Why + ")", moves.Note} {
+			for _, line := range []string{want.About, report.RulesNote, classify.Command(path), want.Title(d), d.Status(), want.Frees(d), e.Line(home),
+				want.UndecidedTitle(), c.Line(home), "(" + c.Why + ")", want.Total()[0], want.Total()[1], moves.Note} {
 				at := strings.Index(a.text(), line)
 				if at <= last {
 					t.Errorf("%q is missing or in the wrong place:\n%s", line, a.text())
@@ -219,6 +219,7 @@ func TestPreview_NothingToMove(t *testing.T) {
 	a.press("p")
 	a.shows(moves.Nothing, moves.Note)
 	a.hides("For you to decide")
+	a.hides("would free")
 	a.press("s")
 	a.shows("Problem: the plan was not saved: there is nothing to move")
 }
@@ -387,6 +388,30 @@ func TestPreview_LeaveOut(t *testing.T) {
 	if after, err := os.ReadFile(files[0]); err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the first file changed: %v", err)
 	}
+}
+
+func TestPreview_LeftOutFoldersAreNotCountedAsFreed(t *testing.T) {
+	a, _, _ := setupPlan(t, "Documents/old", "Documents/tapes", "Music/album")
+	a.press("p")
+	a.send(tea.WindowSizeMsg{Width: 120, Height: 60})
+	for i, e := range a.preview.plan.Entries {
+		a.preview.plan.Entries[i].Allocated = map[string]int64{"old": 3 << 20, "tapes": 5 << 20}[filepath.Base(e.Source)]
+	}
+	all := func() {
+		t.Helper()
+		a.shows("  Removing the originals later would free about 8.0 MiB on the source.", "Together: needs 400 MiB at the destinations, would free about 8.0 MiB on the source.")
+	}
+	all()
+	a.seekRow("~/Documents/tapes")
+	a.press(" ")
+	a.shows("  Removing the originals later would free about 3.0 MiB on the source.", "Together: needs 200 MiB at the destinations, would free about 3.0 MiB on the source.")
+	a.press(" ")
+	all()
+	a.press(" ")
+	a.seekRow("~/Documents/old")
+	a.press(" ")
+	a.hides("would free")
+	a.hides("Clones, snapshots")
 }
 
 func TestPreview_CheckingAgainKeepsWhatIsLeftOut(t *testing.T) {
