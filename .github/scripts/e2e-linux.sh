@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a built diskmap on made-up files in a temporary folder: scripts/e2e-linux.sh <binary>
+# Runs a built diskmap on made-up files in a temporary folder: .github/scripts/e2e-linux.sh <binary>
 set -euo pipefail
 
 fail() {

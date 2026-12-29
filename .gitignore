@@ -8,10 +8,13 @@ AGENTS.md
 GEMINI.md
 .*/
 .DS_Store
-# Of .github, only these two workflows are public.
+# Of .github, only these two workflows and the script that CI runs are public.
 !/.github/
 /.github/*
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/ci.yml
 !/.github/workflows/recovery.yml
+!/.github/scripts/
+/.github/scripts/*
+!/.github/scripts/e2e-linux.sh

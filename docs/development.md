@@ -22,7 +22,7 @@ Run `just` to see all commands, `just test` while you work, and `just check` bef
 - `just check` stops at the first step that fails and changes no source files. It doesn't include `tidy-check`.
 - The race detector needs cgo and a C compiler. On macOS, `xcode-select --install` has one.
 - The tests use made-up files in temporary folders. They never read your config.
-- `scripts/e2e-linux.sh <binary>` runs a built diskmap on such files. It only works on Linux, and CI runs it there.
+- `.github/scripts/e2e-linux.sh <binary>` runs a built diskmap on such files. It only works on Linux, and CI runs it there.
 
 ## Tests of internal/apply
 
