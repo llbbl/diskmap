@@ -21,6 +21,7 @@ import (
 	"github.com/llbbl/diskmap/internal/history"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/moves"
+	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
 )
 
@@ -259,7 +260,7 @@ func TestJSON_Errors(t *testing.T) {
 
 func TestJSON_OtherCommandsRejectTheFlag(t *testing.T) {
 	t.Setenv("DISKMAP_CONFIG", filepath.Join(t.TempDir(), "none.toml"))
-	for _, command := range []string{"apply", "classify", "import", "pin", "plan", "prune",
+	for _, command := range []string{"classify", "import", "pin",
 		"rust-targets", "scan", "tui", "unpin"} {
 		out, stderr, code := diskmap(t, command, "--json")
 		if out != "" || code != 1 || !strings.HasSuffix(stderr, "\ndiskmap: flag provided but not defined: -json\n") {
@@ -400,6 +401,41 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"audit", "| `unreadable` |", findUnreadable, "unreadable"},
 		{"audit", "| `original-changed` |", findOriginalChanged, "original-changed"},
 		{"audit", "| `original-unreadable` |", findOriginalUnreadable, "original-unreadable"},
+		{"plan", "- `problem`: ", problemOf(plan.ProblemNotConnected), "not-connected"},
+		{"plan", "- `problem`: ", problemOf(plan.ProblemUnchecked + "timed out"), "check-failed"},
+		{"plan", "- `problem`: ", problemOf(plan.ProblemNotMounted), "not-mounted"},
+		{"plan", "- `problem`: ", problemOf(plan.ProblemUUIDUnknown), "uuids-not-supported"},
+		{"plan", "  `no-uuid` ", problemOf(plan.ProblemNoUUID), "no-uuid"},
+		{"plan", "  `no-uuid` ", problemOf(plan.ProblemOtherVolume + "U-2"), "other-volume"},
+		{"plan", "  `no-uuid` ", problemOf(plan.ProblemSwapped), "other-volume"},
+		{"plan", "  `no-uuid` ", problemOf(plan.ProblemNoSize), "no-size"},
+		{"plan", "  `no-uuid` ", problemCode(&plan.Destination{Short: true}), "not-enough-room"},
+		{"plan", "  `no-uuid` ", problemOf("a new problem"), "other"},
+		{"plan", "- `warnings`: ", warnCode(plan.WarnHardLinked), "hard-linked-files"},
+		{"plan", "- `warnings`: ", warnCode(plan.WarnLeftOut), "links-left-out"},
+		{"plan", "| `last-use-unknown` |", whyCode(plan.Candidate{Row: report.Row{Unknown: report.NoDate}}), "last-use-unknown"},
+		{"plan", "| `no-mirror` |", whyOf(plan.WhyNoMirror), "no-mirror"},
+		{"plan", "| `several-mirrors` |", whyOf(plan.WhySeveralMirrors + "a, b"), "several-mirrors"},
+		{"plan", "| `same-volume` |", whyOf(plan.WhySameVolume + "nas"), "same-volume"},
+		{"plan", "| `target-taken` |", whyOf(plan.WhyTargetTaken + "/mnt/nas/a"), "target-taken"},
+		{"plan", "| `excluded` |", whyOf("it contains /home/me/a" + plan.WhyExcluded), "excluded"},
+		{"plan", "| `protected` |", whyOf("it contains /home/me/a" + plan.WhyProtected), "protected"},
+		{"plan", "| `other` |", whyOf("a new reason"), "other"},
+		{"plan", "Warnings: ", codeScanEnd, "scan-end-unknown"},
+		{"plan", "Warnings: ", codeRules, "rules-changed"},
+		{"plan", "Warnings: ", codeRoom, "not-enough-room"},
+		{"plan", "Warnings: ", codeDrive, "drive-unavailable"},
+		{"apply", "| `holds` |", outcomeHolds, "holds"},
+		{"apply", "| `only-interrupted` |", outcomeInterrupted, "only-interrupted"},
+		{"apply", "| `copied-before` |", outcomeCopied, "copied-before"},
+		{"apply", "| `no-longer-holds` |", outcomeRefused, "no-longer-holds"},
+		{"apply", "Warnings, ", codeRecord, "record-problem"},
+		{"apply", "Warnings, ", codeStaged, "staged-copy"},
+		{"apply", "Warnings, ", codeHalfRemoved, "copy-incomplete"},
+		{"prune", "Warnings: ", codeOverBudget, "over-budget"},
+		{"prune", "Warnings: ", codeLeftovers, "scan-leftovers"},
+		{"prune", "Warnings: ", codePlans, "plans-unchecked"},
+		{"prune", "`saved_plans` means nothing", codeNote, "note"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)
@@ -413,6 +449,10 @@ func TestJSON_FixedValues(t *testing.T) {
 		}
 	}
 }
+
+func problemOf(problem string) string { return problemCode(&plan.Destination{Problem: problem}) }
+
+func whyOf(why string) string { return whyCode(plan.Candidate{Why: why}) }
 
 func sourceOf(t *testing.T, data string) string {
 	t.Helper()

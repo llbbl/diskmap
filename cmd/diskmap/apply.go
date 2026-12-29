@@ -31,20 +31,25 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 		remove = &s
 		return nil
 	})
+	asJSON := jsonFlag(flags)
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	path := flags.Arg(0)
 	if flags.NArg() > 1 { // package flag stops at the plan
 		if err := flags.Parse(flags.Args()[1:]); err != nil {
-			return err
+			return usageError{err}
 		}
 		if flags.NArg() > 0 {
 			path = ""
 		}
 	}
+	// The arguments count, not the parsed flag: in "--remove --json" the flag would be taken for a code.
+	if wantsJSON(args) && (approve != nil || remove != nil) {
+		return usageError{errors.New("--json is only for the check, not for --approve or --remove. Nothing was copied or removed")}
+	}
 	if path == "" || approve != nil && remove != nil {
-		return errors.New("usage: " + usageApply)
+		return usageError{errors.New("usage: " + usageApply)}
 	}
 	req, err := apply.NewRequest(ctx, path, lastUsed, volume)
 	if err != nil {
@@ -58,11 +63,18 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	}
 
 	checked, err := apply.Check(ctx, req)
+	if *asJSON {
+		result, err := checkJSON(ctx, req, checked, err)
+		if err = errors.Join(err, writeJSON(out, result)); err != nil {
+			return shownError{err}
+		}
+		return nil
+	}
 	command := "  diskmap apply '" + strings.ReplaceAll(text.Clean(path), "'", `'\''`) + "' "
 	p := printer{home: req.Home}
 	p.lines(checked.Earlier(req.Home))
 	if err != nil {
-		err = apply.Explain(ctx, "the check was stopped, and nothing was copied", err)
+		err = apply.Explain(ctx, checkStopped, err)
 	} else {
 		lines, code := checked.Approval(req.File)
 		if code != "" && checked.Plan != nil {

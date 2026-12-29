@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	usageApply       = "diskmap apply <plan> [--approve code | --remove code]"
+	usageApply       = "diskmap apply <plan> [--json | --approve code | --remove code]"
 	usageAudit       = "diskmap audit [--full] [--json] [move ID]"
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [--json] [old.db new.db]"
@@ -41,8 +41,8 @@ const (
 	usageImport      = "diskmap import <gdu.json>"
 	usageMoves       = "diskmap moves [--json]"
 	usagePin         = "diskmap pin <scan>"
-	usagePlan        = "diskmap plan [--all] [--save] [index]"
-	usagePrune       = "diskmap prune [--remove code]"
+	usagePlan        = "diskmap plan [--all] [--save] [--json] [index]"
+	usagePrune       = "diskmap prune [--json | --remove code]"
 	usageReport      = "diskmap report [--all] [--json] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
@@ -53,9 +53,9 @@ const (
 func main() {
 	commands := map[string]func([]string) error{
 		"apply": func(args []string) error {
-			return stoppable(func(ctx context.Context) error {
+			return withJSONError(os.Stdout, "apply", args, stoppable(func(ctx context.Context) error {
 				return applyPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)
-			})
+			}))
 		},
 		"audit": func(args []string) error {
 			return withJSONError(os.Stdout, "audit", args, stoppable(func(ctx context.Context) error { return auditMoves(ctx, args, mount.Lookup, os.Stdout) }))
@@ -81,12 +81,12 @@ func main() {
 		},
 		"pin": func(args []string) error { return pinScan(args, true, os.Stdout) },
 		"plan": func(args []string) error {
-			return stoppable(func(ctx context.Context) error {
+			return withJSONError(os.Stdout, "plan", args, stoppable(func(ctx context.Context) error {
 				return printPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)
-			})
+			}))
 		},
 		"prune": func(args []string) error {
-			return stoppable(func(ctx context.Context) error { return pruneHistory(ctx, args, os.Stdout) })
+			return withJSONError(os.Stdout, "prune", args, stoppable(func(ctx context.Context) error { return pruneHistory(ctx, args, os.Stdout) }))
 		},
 		"report": func(args []string) error {
 			return withJSONError(os.Stdout, "report", args, stoppable(func(ctx context.Context) error { return printReport(ctx, args, report.Spotlight(), os.Stdout) }))

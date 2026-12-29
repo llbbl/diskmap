@@ -1,6 +1,6 @@
 # JSON output
 
-`diskmap report`, `files`, `diff`, `history`, `moves`, `audit` and `doctor` take `--json`, for use in scripts. It goes before other arguments:
+`diskmap report`, `files`, `diff`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` take `--json`, for use in scripts. It goes before other arguments:
 
 ```sh
 diskmap history --json | jq '.data.used_bytes'
@@ -8,7 +8,7 @@ diskmap report --json | jq -r '.data.caches.rows[].command // empty'
 diskmap doctor --json | jq -r '.data.findings[] | select(.level == "fail") | .message'
 ```
 
-Other commands reject the flag. The exit code is the same as without `--json`.
+Other commands reject the flag, and `apply` and `prune` do so if they would copy or delete something. The exit code is the same as without `--json`.
 
 ## The envelope
 Standard output has exactly one object on one line, also after an error. Errors go to standard error as text too.
@@ -28,7 +28,7 @@ With `--json`, a failed write to standard output, such as to a full disk, makes 
 | `warnings` | A list of `{"code", "message"}`. The codes are listed with each command. `note` is for any other warning |
 | `error` | null, or `{"code", "message"}`. The code is `usage` for a wrong flag or argument, `interrupted` after Ctrl-C, `unclassified` if the index needs `diskmap classify` first, otherwise `failed` |
 
-The codes `note` and `failed`, and `other` in `unsure`, mean that there is no more specific code. One can replace them later without a new `schema`.
+The codes `note` and `failed`, and `other` in `unsure`, `problem` and `reason`, mean that there is no more specific code. One can replace them later without a new `schema`.
 
 - Field names use underscores, and values of several words use hyphens. Only the values of `holds` are different.
 - Names that end in `_bytes` are whole numbers of bytes. Times are in UTC, like `2026-03-01T09:14:00Z`. An unknown value is null,
@@ -164,7 +164,8 @@ and `hard-links` (rows don't add up to the overall change).
 - `id`, for `diskmap audit`, and `started_at`: when the copy began
 - `original` and `copy`: a `{"path"}` each, of the folder that was copied and of its copy
 - `files_only`: only the files directly in the folder were copied, not the folders in it
-- `size_bytes`: the length of its files and links, not what they take up on the disk
+- `size_bytes`: the length of its files and links, not what they take up on the disk. A file with several names (hard links) in the folder counts once for each name,
+  so this can be more than the `length_bytes` of the same folder in `plan`
 - `state`: how far the move got, as it was recorded then
 
 | State | Meaning |
@@ -240,6 +241,106 @@ Each finding has `kind`, `level` (`fail` for a problem, otherwise `warn`), `mess
 
 `original_count` is null in the other kinds, and `change` is null in their rows. A path can be in more than one finding.
 A `.DS_Store` file that is missing, or has another size, time or contents, is not reported, because Finder changes these as it likes.
+
+## plan
+Without `--save`, nothing is written. With it, the plan file is the same as without `--json`. This output is not a plan file, and `apply` refuses it.
+
+| Field | Value |
+|---|---|
+| `index`, `finished_at`, `ages_until` | As in `report` |
+| `needed_bytes`, `reclaimable_bytes` | The sums over all destinations |
+| `destinations` | The destinations that folders would go to |
+| `not_planned` | Old folders that a person has to decide on: `total_count`, `truncated` and `rows`, the first 10, or all with `--all` |
+| `undecided_count` | As in `report`: folders not judged. They are in neither list |
+| `saved_plan` | `{"path"}` of the plan file with `--save`, otherwise null |
+
+Each destination has `name`, `path`, `message` and:
+
+- `problem`: null, or why the plan can't be saved: `not-connected`, `check-failed`, `not-mounted` (only a plain folder is there), `uuids-not-supported` (this system can't tell which drive it is),
+  `no-uuid` (it can't be compared with `volume_uuid`), `other-volume`, `no-size` (it doesn't report its space), `not-enough-room` or `other`.
+  Apart from `not-enough-room`, it was then not checked whether something is already at a target
+- `free_bytes`, or null if it isn't known because of `problem`
+- `needed_bytes`: the room to plan for, which can be more than the folders take up now. 1 GiB must stay free too, and destinations of the same total size are counted together
+- `reclaimable_bytes`: about what removing the originals later would free. It can turn out lower, as in `report`. A copy alone frees nothing
+- `entries`: the folders that would go there
+
+Each entry has `original` and `copy` (where it would go), `files_only`, `message`, `newest_file_at` and `age_days` as in the other commands, and:
+
+- `file_count`, and `allocated_bytes`: what the files take up on the disk
+- `length_bytes`: the length of its files and links. A file with several names (hard links) counts once, unlike in the `size_bytes` of `moves` and `apply`, so the two differ for such a folder
+- `warnings`: a list of `{"code", "message"}`. The codes are `hard-linked-files` (files are hard links to each other, which not every drive can store) and `links-left-out`
+  (links and special files directly in the folder would not be copied)
+
+Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_days` from the index, `message`, `last_use_unknown` as in `report`, and `reason`:
+
+| Reason | Meaning |
+|---|---|
+| `last-use-unknown` | `last_use_unknown` says why. On Linux, this is so for every folder |
+| `no-mirror` | No mirror in the config covers it |
+| `several-mirrors` | The config mirrors it to more than one place |
+| `same-volume` | It is already on the volume of its destination |
+| `target-taken` | Something is already at its target |
+| `excluded` | It is, is in or holds something that `scan.exclude` has |
+| `protected` | The same for something that the config protects, or its target is there |
+| `other` | Anything else, such as a change since the scan. Only `message` says what |
+
+Warnings: `scan-end-unknown` and `rules-changed` as in `report`, and one for each `problem`: `not-enough-room`, or `drive-unavailable` for all others.
+
+`status` is `ok` for every plan that could be made. Don't conclude from it that the plan can be saved. A plan without entries, with a `problem` or with `rules-changed` can't be,
+but there are other reasons too, such as an index without a scan ID. Only `--save` tells for sure.
+An empty plan doesn't mean that there is nothing old. See `not_planned` and `undecided_count`.
+If saving fails, `data` is null, also for the plan itself.
+
+## apply
+`diskmap apply --json <plan>` only checks a saved plan. The flag can also be after the plan. With `--approve` or `--remove` it is refused before anything is read, with the code `usage`.
+
+| Field | Value |
+|---|---|
+| `outcome` | What the check found, see below |
+| `refusals` | Why the plan no longer holds, a list of `{"message"}`. The last one can be advice |
+| `plan` | What is left to copy, with the fields of `plan` up to `destinations`. It is null unless `outcome` is `holds` |
+| `interrupted` | Copies from this plan that were interrupted. A run finishes them or cleans up. They can be in `plan` too |
+| `removable` | What was copied from this plan, by `state` |
+
+| Outcome | Meaning |
+|---|---|
+| `holds` | What is left to copy is still as in the plan |
+| `only-interrupted` | Nothing is left to copy, apart from what was `interrupted` |
+| `copied-before` | Everything was copied before. That doesn't mean that the copies are intact, so use `audit` |
+| `no-longer-holds` | Something changed or a destination can't be used. `status` is `problems` and the exit code is 1 |
+
+`interrupted` and `removable` have the fields `id`, `state`, `original`, `copy`, `files_only` and `size_bytes` as in `moves`. `removable` also has `drive_available` and `message` (why not, or empty).
+Without the drive, a removal leaves the originals as they are. `drive_available` is null if the `state` is `done`, because the drive wasn't looked up.
+
+**There is no code here.** Only the text command prints the codes that approve copying and removing, for a person who has read its list. A script can see that something awaits approval:
+copying if `outcome` is `holds` or `only-interrupted`, and deleting the originals of the `removable` rows whose `state` isn't `done`, also if the plan no longer holds.
+A removal compares each original with its copy first, but this check doesn't. So being in `removable` doesn't mean that the copy is intact.
+
+`status` is `error` if the check could not finish, for example on Linux, which has no last-use dates. It is also `error` if the check ran and refused because an earlier copy
+is incomplete, gone or can't be read. Then `error.message` says so, and `diskmap audit` has the details. `data` is null, although there can still be originals that await approval.
+
+Warnings, also after an error: `record-problem` as in `moves`, `staged-copy` (an unfinished copy stays in its staging folder. Keep it until you know that the originals are intact), `copy-incomplete`
+(a removal was interrupted, and the copy isn't all there or can't be compared. Keep both places) and `scan-end-unknown`.
+
+## prune
+`diskmap prune --json` only previews. With `--remove` it is refused before anything is read, with the code `usage`.
+
+| Field | Value |
+|---|---|
+| `used_bytes`, `used_complete`, `budget_bytes` | As in `history` |
+| `leftover_bytes` | The part of `used_bytes` from unfinished scans. `prune` leaves it alone |
+| `over_budget_bytes` | How much is over the budget now, or null without a budget. A minimum if `used_complete` is false |
+| `still_over_bytes` | How much would still be over it after the deletion, or null without a budget. A minimum if `used_complete` is false |
+| `would_delete_bytes`, `would_delete` | The indexes that would be deleted, the oldest first |
+
+Each index has `path`, `finished_at`, `index_bytes` and `saved_plans`: a list of `{"path"}` of plans that read it, and could not copy anything more without it.
+
+A `would_delete` that isn't empty awaits approval. As in `apply`, only the text command prints the code for that, for a person who has read the list.
+
+An empty `would_delete` doesn't mean that the history is within the budget. For that, `over_budget_bytes` must be 0 and `used_complete` true.
+
+Warnings: `over-budget` (even without the leftovers, it would still be over the budget, because no other scan may go), `scan-leftovers`, `plans-unchecked` (the saved plans can't be listed, so an empty
+`saved_plans` means nothing) and `note` if `used_complete` is false. Without a budget there are no warnings, so check `used_complete`.
 
 ## What stays the same
 - While `schema` is the same, fields, codes and other fixed values are only added. Ignore those that you don't know.

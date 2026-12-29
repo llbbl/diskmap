@@ -21,11 +21,16 @@ func pruneHistory(ctx context.Context, args []string, out io.Writer) error {
 		code = &s
 		return nil
 	})
+	asJSON := jsonFlag(flags)
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
+	}
+	// The arguments count, not the parsed flag: in "--remove --json" the flag would be taken for the code.
+	if wantsJSON(args) && code != nil {
+		return usageError{errors.New("--json is only for the preview, not for --remove. Nothing was deleted")}
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: " + usagePrune)
+		return usageError{errors.New("usage: " + usagePrune)}
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -35,7 +40,7 @@ func pruneHistory(ctx context.Context, args []string, out io.Writer) error {
 	var p printer
 	var found history.Pruning
 	if code == nil {
-		if found, err = history.Preview(cfg.DataDir, budget); err == nil {
+		if found, err = history.Preview(cfg.DataDir, budget); err == nil && !*asJSON {
 			p.preview(cfg, found)
 		}
 	} else {
@@ -48,11 +53,17 @@ func pruneHistory(ctx context.Context, args []string, out io.Writer) error {
 			p.pruned(cfg.DataDir, found.Delete, deleted)
 		}
 	}
+	if *asJSON && err == nil {
+		return writeJSON(out, pruneJSON(cfg.DataDir, budget, found))
+	}
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("prune stopped: %w", err)
 	}
 	if err != nil {
 		err = errors.New(text.Clean(err.Error()))
+		if ctx.Err() != nil {
+			err = stoppedError{err}
+		}
 	}
 	_, failed := io.WriteString(out, p.String())
 	return errors.Join(err, failed)
@@ -72,32 +83,58 @@ func (p *printer) preview(cfg *config.Config, found history.Pruning) {
 		p.line(0, "Scan history uses %s, %s over the %s budget.", used, atLeast(over, found.Incomplete), text.Size(budget))
 	}
 	if found.Incomplete != nil {
-		p.WriteString("Warning: The total size is incomplete: " + text.Clean(found.Incomplete.Error()) + "\n")
+		p.WriteString("Warning: " + sizeIncomplete + text.Clean(found.Incomplete.Error()) + "\n")
 	}
 	if len(found.Delete) > 0 {
 		p.deletions(cfg.DataDir, found)
 	}
-	const kept = "is current, pinned, renamed, among the newest two of its folders, or can't be read."
-	switch rest := over - found.Size; {
-	case rest <= 0:
-	case rest <= found.Leftovers && len(found.Delete) == 0:
-		p.line(0, "The scans fit the budget without the leftovers of unfinished ones. Nothing to prune.")
-	case rest <= found.Leftovers:
-		p.line(0, "The other scans fit the budget without the leftovers of unfinished ones.")
-	case len(found.Delete) == 0:
-		p.line(0, "Nothing can be deleted. Every scan %s", kept)
-	default:
-		p.line(0, "That leaves %s over the budget. Every other scan %s", atLeast(rest, found.Incomplete), kept)
+	if line, _ := remainder(found, budget); line != "" {
+		p.line(0, "%s", line)
 	}
 	if found.Leftovers > 0 {
-		p.line(0, "Leftovers of unfinished scans use %s. prune leaves them alone. If no scan, import or classification is running, "+
-			"you can delete them by hand. In data_dir, their names have \".db.partial\" in them.", text.Size(found.Leftovers))
+		p.line(0, "%s", leftovers(found))
 	}
 	if found.Code != "" {
 		p.line(0, "This deletes only diskmap's own index files, never scanned files. A summary of each stays in \"diskmap history\".")
 		p.line(0, "Nothing was deleted. To delete them, run:")
 		p.WriteString("  diskmap prune --remove " + found.Code + "\n")
 	}
+}
+
+// remainder says why pruning doesn't get the history below the budget, or "" if it does. It is stuck if that isn't only
+// because of leftovers.
+func remainder(found history.Pruning, budget int64) (line string, stuck bool) {
+	const kept = "is current, pinned, renamed, among the newest two of its folders, or can't be read."
+	switch rest := found.Used - budget - found.Size; {
+	case rest <= 0:
+		return "", false
+	case rest <= found.Leftovers && len(found.Delete) == 0:
+		return "The scans fit the budget without the leftovers of unfinished ones. Nothing to prune.", false
+	case rest <= found.Leftovers:
+		return "The other scans fit the budget without the leftovers of unfinished ones.", false
+	case len(found.Delete) == 0:
+		return "Nothing can be deleted. Every scan " + kept, true
+	default:
+		return "That leaves " + atLeast(rest, found.Incomplete) + " over the budget. Every other scan " + kept, true
+	}
+}
+
+func leftovers(found history.Pruning) string {
+	return "Leftovers of unfinished scans use " + text.Size(found.Leftovers) + ". prune leaves them alone. If no scan, import or classification is running, " +
+		"you can delete them by hand. In data_dir, their names have \".db.partial\" in them."
+}
+
+const plansUnlisted = "Saved plans that read these are not listed: "
+
+// readers returns the paths of the saved plans that read the index of s.
+func readers(plans []plan.SavedFile, s history.Scan) (paths []string) {
+	for _, f := range plans {
+		// The path can lead to the same folder in another way, and the time in the name is enough.
+		if filepath.Base(f.Index) == filepath.Base(s.Path) {
+			paths = append(paths, f.Path)
+		}
+	}
+	return paths
 }
 
 func (p *printer) deletions(dataDir string, found history.Pruning) {
@@ -108,17 +145,13 @@ func (p *printer) deletions(dataDir string, found history.Pruning) {
 		if end := s.Summary.FinishedAt; !end.IsZero() {
 			ended = end.Format("2006-01-02")
 		}
-		name := filepath.Base(s.Path)
-		_, _ = fmt.Fprintf(p, "  %s  %s  %s\n", text.Clean(name), ended, text.Size(s.Size))
-		for _, f := range plans {
-			// The path can lead to the same folder in another way, and the time in the name is enough.
-			if filepath.Base(f.Index) == name {
-				p.line(4, "A saved plan reads this index: %s. It could not copy anything more.", text.Clean(filepath.Base(f.Path)))
-			}
+		_, _ = fmt.Fprintf(p, "  %s  %s  %s\n", text.Clean(filepath.Base(s.Path)), ended, text.Size(s.Size))
+		for _, path := range readers(plans, s) {
+			p.line(4, "A saved plan reads this index: %s. It could not copy anything more.", text.Clean(filepath.Base(path)))
 		}
 	}
 	if err != nil {
-		p.WriteString("Warning: Saved plans that read these are not listed: " + text.Clean(err.Error()) + "\n")
+		p.WriteString("Warning: " + plansUnlisted + text.Clean(err.Error()) + "\n")
 	}
 }
 

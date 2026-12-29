@@ -15,6 +15,34 @@ const (
 	NotSaved = "the plan was not saved: "
 )
 
+// What Candidate.Why is or starts with, except that WhyExcluded and WhyProtected are at its end. There are others.
+const (
+	WhyNoMirror       = "no mirror in the config covers it"
+	WhySeveralMirrors = "the config mirrors it to several places: "
+	WhySameVolume     = "it is already on the volume of "
+	WhyTargetTaken    = "something is already at its target "
+	WhyExcluded       = ", which the config excludes"
+	WhyProtected      = ", which the config protects"
+)
+
+// What Destination.Problem is or starts with.
+const (
+	ProblemNotConnected = "it is not connected"
+	ProblemUnchecked    = "it can't be checked: "
+	ProblemNotMounted   = "only a plain folder is there, not a connected drive or share"
+	ProblemUUIDUnknown  = "this system can't tell which drive it is, because it can't read the UUIDs of drives"
+	ProblemNoUUID       = "it reports no UUID, so it can't be compared with volume_uuid"
+	ProblemOtherVolume  = "another volume is connected there, with the UUID "
+	ProblemSwapped      = "another volume was connected there during the check"
+	ProblemNoSize       = "it doesn't report how much space it has"
+)
+
+// What Entry.Warnings can have. A saved plan has them too, and holds only while they are the same.
+const (
+	WarnHardLinked = "some files are hard links to each other, which not every drive can store"
+	WarnLeftOut    = "links and special files directly in this folder are not included"
+)
+
 // The functions below return text that can hold names from the disk, so it isn't safe to print yet.
 
 // To returns the entries that go to d.
@@ -45,7 +73,15 @@ func (d *Destination) Status() string {
 
 // Frees says what removing the originals of the entries that go to d would free.
 func (p *Plan) Frees(d *Destination) string {
-	return fmt.Sprintf("Removing the originals later would free about %s on the source.", text.Size(allocated(p.To(d))))
+	return fmt.Sprintf("Removing the originals later would free about %s on the source.", text.Size(Allocated(p.To(d))))
+}
+
+// Needed adds up what the entries need at all destinations.
+func (p *Plan) Needed() (total int64) {
+	for _, d := range p.Destinations {
+		total = sum(total, d.Need)
+	}
+	return total
 }
 
 // Total adds up all destinations. It is nil without entries.
@@ -53,17 +89,13 @@ func (p *Plan) Total() []string {
 	if len(p.Entries) == 0 {
 		return nil
 	}
-	var need int64
-	for _, d := range p.Destinations {
-		need = sum(need, d.Need)
-	}
-	return []string{fmt.Sprintf("Together: needs %s at the destinations, would free about %s on the source.", text.Size(need), text.Size(allocated(p.Entries))),
+	return []string{fmt.Sprintf("Together: needs %s at the destinations, would free about %s on the source.", text.Size(p.Needed()), text.Size(Allocated(p.Entries))),
 		text.Caveat}
 }
 
-// allocated can simply add, because entries never share an inode: one with a hard link outside it is
+// Allocated adds up entries. It can simply add, because entries never share an inode: one with a hard link outside it is
 // refused, and so is one that overlaps another.
-func allocated(entries []Entry) (total int64) {
+func Allocated(entries []Entry) (total int64) {
 	for _, e := range entries {
 		total = sum(total, e.Allocated)
 	}

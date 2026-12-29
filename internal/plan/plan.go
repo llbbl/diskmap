@@ -61,6 +61,7 @@ type Plan struct {
 	Undecided    []Candidate `json:"-"`
 	Unjudged     int         `json:"-"` // large folders with missing contents or times, which the report can't name
 	About        string      `json:"-"` // what the ages refer to
+	AsOf         time.Time   `json:"-"` // the time that they are counted up to
 	RulesChanged bool        `json:"-"` // the config has other rules than the index, which apply
 
 	lookup func(root string) (mount.Volume, error)
@@ -221,7 +222,7 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 	}
 	p := &planner{Request: req, report: r, protected: map[fileID]keep{}, routes: map[fileID][]route{}, known: map[string]*Destination{},
 		Plan: &Plan{Format: format, ID: rand.Text(), Created: time.Now(), Index: path, ScanID: r.Summary.ID, ScanEnded: r.Summary.FinishedAt,
-			Destinations: []*Destination{}, Entries: []Entry{}, About: r.About(), RulesChanged: r.RulesChanged,
+			Destinations: []*Destination{}, Entries: []Entry{}, About: r.About(), AsOf: r.AsOf, RulesChanged: r.RulesChanged,
 			Unjudged: r.Undecided, lookup: req.Volume, file: r.File(), freed: req.Freed}}
 	if err := p.loadConfig(); err != nil {
 		return nil, err
@@ -252,7 +253,7 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 
 // loadConfig finds out which folders the paths in the config lead to.
 func (p *planner) loadConfig() error {
-	if err := p.protectAll(p.Config.Scan.Exclude, "excludes", false); err != nil {
+	if err := p.protectAll(p.Config.Scan.Exclude, WhyExcluded, false); err != nil {
 		return err
 	}
 	for _, own := range []struct{ path, what string }{
@@ -268,7 +269,7 @@ func (p *planner) loadConfig() error {
 		}
 	}
 	// Last, because it is the strictest and the last one counts for a folder that is in several.
-	if err := p.protectAll(p.Config.Protect.Paths, "protects", true); err != nil {
+	if err := p.protectAll(p.Config.Protect.Paths, WhyProtected, true); err != nil {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Config.Destinations)) {
@@ -288,17 +289,17 @@ func (p *planner) loadConfig() error {
 }
 
 // protectAll protects paths from the config, also where only case or Unicode form differs.
-func (p *planner) protectAll(paths []string, verb string, target bool) error {
+func (p *planner) protectAll(paths []string, why string, target bool) error {
 	for _, path := range paths {
 		found, err := lookalikes(path)
 		if err != nil {
-			return fmt.Errorf("%s, which the config %s: %w", path, verb, err)
+			return fmt.Errorf("%s%s: %w", path, why, err)
 		}
 		if !slices.Contains(found, path) {
 			found = append(found, path)
 		}
 		for _, path := range found {
-			if err := p.protect(path, keep{path + ", which the config " + verb, target}); err != nil {
+			if err := p.protect(path, keep{path + why, target}); err != nil {
 				return err
 			}
 		}
@@ -397,7 +398,7 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	d := p.destination(to.name)
 	if d.Problem == "" {
 		if d.volume.Device == from.id.dev {
-			return fmt.Errorf("it is already on the volume of %s", d.Name)
+			return fmt.Errorf(WhySameVolume+"%s", d.Name)
 		}
 		if err := checkTarget(ctx, d, e); err != nil {
 			return err
@@ -421,10 +422,10 @@ func (p *Plan) include(d *Destination, e Entry) {
 func (p *planner) warnings(found tree) []string {
 	warnings := []string{}
 	if found.hardLinked {
-		warnings = append(warnings, "some files are hard links to each other, which not every drive can store")
+		warnings = append(warnings, WarnHardLinked)
 	}
 	if found.other > 0 {
-		warnings = append(warnings, "links and special files directly in this folder are not included")
+		warnings = append(warnings, WarnLeftOut)
 	}
 	return warnings
 }
@@ -445,7 +446,7 @@ func (p *planner) route(from source) (route, error) {
 	}
 	switch len(best) {
 	case 0:
-		return route{}, errors.New("no mirror in the config covers it")
+		return route{}, errors.New(WhyNoMirror)
 	case 1:
 		return route{best[0].name, filepath.Join(best[0].target, rel)}, nil
 	}
@@ -454,7 +455,7 @@ func (p *planner) route(from source) (route, error) {
 		targets = append(targets, filepath.Join(r.target, rel))
 	}
 	slices.Sort(targets)
-	return route{}, fmt.Errorf("the config mirrors it to several places: %s", strings.Join(targets, ", "))
+	return route{}, fmt.Errorf(WhySeveralMirrors+"%s", strings.Join(targets, ", "))
 }
 
 // destination looks up a volume, once for all rows.
@@ -476,21 +477,21 @@ func (d *Destination) update(v mount.Volume, err error) {
 	switch {
 	case d.Problem != "":
 	case errors.Is(err, fs.ErrNotExist):
-		d.Problem = "it is not connected"
+		d.Problem = ProblemNotConnected
 	case err != nil:
-		d.Problem = "it can't be checked: " + err.Error()
+		d.Problem = ProblemUnchecked + err.Error()
 	case !v.Mounted:
-		d.Problem = "only a plain folder is there, not a connected drive or share"
+		d.Problem = ProblemNotMounted
 	case v.UUIDUnknown:
-		d.Problem = "this system can't tell which drive it is, because it can't read the UUIDs of drives"
+		d.Problem = ProblemUUIDUnknown
 	case d.expected != "" && v.UUID == "":
-		d.Problem = "it reports no UUID, so it can't be compared with volume_uuid"
+		d.Problem = ProblemNoUUID
 	case d.expected != "" && !strings.EqualFold(d.expected, v.UUID):
-		d.Problem = "another volume is connected there, with the UUID " + v.UUID
+		d.Problem = ProblemOtherVolume + v.UUID
 	case known && (v.Device != d.volume.Device || v.UUID != d.volume.UUID || v.Total != d.volume.Total):
-		d.Problem = "another volume was connected there during the check"
+		d.Problem = ProblemSwapped
 	case v.Total == 0:
-		d.Problem = "it doesn't report how much space it has"
+		d.Problem = ProblemNoSize
 	default:
 		d.VolumeUUID, d.volume, d.Free = v.UUID, v, int64(min(v.Free, math.MaxInt64))
 	}

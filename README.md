@@ -329,7 +329,8 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
   also after a scan or import. Nothing is deleted on its own.
-- For scripts, `report`, `files`, `diff`, `history`, `moves`, `audit` and `doctor` can print [JSON](docs/json.md) with `--json`.
+- For scripts, `report`, `files`, `diff`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
+  `apply` and `prune` do so only for the check and the preview.
 
 Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
 

@@ -55,6 +55,7 @@ type Checked struct {
 	Before      []moves.Move // what earlier runs of the same file copied, also if the originals are Removing or Done
 	Interrupted []moves.Move // what an earlier run of it left, and the next one cleans up or finishes
 	Notes       []string     // what is wrong with the record of moves, and which staged copies stay
+	RecordNotes int          // how many of Notes are about the record. They come first
 	RemovalCode string       // approves removing the originals of Removable, empty if all of them are Done
 	Removable   []moves.Move // all that RemovalCode covers, also what Before lacks because its drive isn't there
 }
@@ -197,7 +198,7 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 		if err != nil {
 			r.stay(ctx, gone...)
 		}
-		res.Notes = append(list.Notes, r.notes...)
+		res.Notes, res.RecordNotes = append(list.Notes, r.notes...), len(list.Notes)
 	}()
 	for _, m := range slices.Backward(list.Moves) { // the oldest first, as in cleanUp
 		if m.Plan == req.File.Hash && removing(m) {
