@@ -89,6 +89,9 @@ var (
 	}
 )
 
+// NoCache makes reads of f get what the drive holds, as far as the system allows.
+func NoCache(f *os.File) error { return noCache(f) }
+
 type fileID struct{ dev, ino uint64 }
 
 func idOf(st *unix.Stat_t) fileID { return fileID{uint64(st.Dev), st.Ino} }

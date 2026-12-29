@@ -526,15 +526,33 @@ func intact(ctx context.Context, m moves.Move, job transfer.Job, files iter.Seq2
 	return found, "", nil
 }
 
+// digest reads what is stored, not what is cached. It returns an error if path has another file or a changed one afterwards,
+// because the sum would then be of something that is no longer there.
 func digest(ctx context.Context, root *os.Root, path string) (sum [sha256.Size]byte, err error) {
 	f, err := root.Open(path)
 	if err != nil {
 		return sum, err
 	}
 	defer func() { _ = f.Close() }() // it was only read
+	before, err := f.Stat()
+	if err != nil {
+		return sum, err
+	}
+	if err := transfer.NoCache(f); err != nil {
+		return sum, err
+	}
 	h := sha256.New()
-	_, err = io.Copy(h, stoppable{ctx, f})
-	return [sha256.Size]byte(h.Sum(nil)), err
+	if _, err := io.Copy(h, stoppable{ctx, f}); err != nil {
+		return sum, err
+	}
+	after, err := root.Lstat(path)
+	if err != nil {
+		return sum, err
+	}
+	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return sum, errors.New("it changed while it was read")
+	}
+	return [sha256.Size]byte(h.Sum(nil)), nil
 }
 
 // wasChecked says whether the staging folder has a copy that was complete once. A move that failed after that can

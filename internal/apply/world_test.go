@@ -38,6 +38,8 @@ var (
 	transferInto func(f *os.File) io.Writer
 	//go:linkname transferFlush github.com/llbbl/diskmap/internal/transfer.flushOne
 	transferFlush func(f *os.File, drive bool) error
+	//go:linkname transferNoCache github.com/llbbl/diskmap/internal/transfer.noCache
+	transferNoCache func(f *os.File) error
 )
 
 const (
