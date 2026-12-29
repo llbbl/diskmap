@@ -3,8 +3,10 @@ package index
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -311,8 +313,9 @@ func TestReader_SaysWhatIsMissing(t *testing.T) {
 	}
 }
 
-func TestReader_OldIndexHasUnknownCoverage(t *testing.T) {
-	path := marked(t, &Scope{})
+// makeOld turns the index at path into one of version 1.
+func makeOld(t *testing.T, path string) {
+	t.Helper()
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
@@ -322,6 +325,11 @@ func TestReader_OldIndexHasUnknownCoverage(t *testing.T) {
 	if err := errors.Join(err, db.Close()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestReader_OldIndexHasUnknownCoverage(t *testing.T) {
+	path := marked(t, &Scope{})
+	makeOld(t, path)
 	r := openIndex(t, path)
 	if s := r.Summary(); s.Scope != nil || s.Missing != nil || s.Dirs != 3 || s.Files != 1 {
 		t.Errorf("summary = %+v", s)
@@ -430,5 +438,167 @@ func TestOpenFile_OverwrittenInPlace(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path); err != nil || !slices.Equal(got, other) {
 		t.Errorf("the other index changed, err = %v", err)
+	}
+}
+
+func reclaim(t *testing.T, r *Reader, folders, filesOnly []int64, want Reclaim) {
+	t.Helper()
+	if got, err := r.Reclaim(t.Context(), folders, filesOnly); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Reclaim(%v, %v) = %+v, %v, want %+v", folders, filesOnly, got, err, want)
+	}
+}
+
+func TestReclaim_CreditsAnInodeOnlyWithAllItsLinks(t *testing.T) {
+	const root, a, sub, b = 1, 2, 3, 4
+	dirs := []Dir{{ID: root, Name: "/home/me"}, {ID: a, Parent: root, Name: "a"}, {ID: sub, Parent: a, Name: "sub"}, {ID: b, Parent: root, Name: "b"}}
+	files := []File{
+		{Dir: a, Name: "one", Size: 100, Allocated: 4096, Dev: 1, Ino: 10, Nlink: 1},
+		{Dir: a, Name: "h1", Size: 1000, Allocated: 8192, Dev: 1, Ino: 11, Nlink: 2},
+		{Dir: sub, Name: "h2", Size: 1000, Allocated: 8192, Dev: 1, Ino: 11, Nlink: 2},
+		{Dir: a, Name: "x", Size: 5000, Allocated: 12288, Dev: 1, Ino: 12, Nlink: 2},
+		{Dir: b, Name: "x", Size: 5000, Allocated: 12288, Dev: 1, Ino: 12, Nlink: 2},
+		// The other link is not in the index. The same number on another device is another inode.
+		{Dir: b, Name: "out", Size: 3000, Allocated: 4096, Dev: 2, Ino: 11, Nlink: 2},
+		{Dir: a, Name: "sparse", Size: 1 << 30, Allocated: 4096, Dev: 1, Ino: 13, Nlink: 1},
+		{Dir: a, Name: "link", Size: 7, Dev: 1, Ino: 14, Nlink: 1},
+	}
+	r := openIndex(t, buildPath(t, t.TempDir(), dirs, files))
+	thin := []Cause{CauseThin}
+	inA := Reclaim{6, 1<<30 + 6107, 28672, 16384, thin}
+	all := Reclaim{8, 1<<30 + 9107, 32768, 28672, thin}
+	for _, tc := range []struct {
+		folders, filesOnly []int64
+		want               Reclaim
+	}{
+		{[]int64{a}, nil, inA},
+		{[]int64{b}, nil, Reclaim{2, 8000, 16384, 0, nil}},
+		{[]int64{sub}, nil, Reclaim{1, 1000, 8192, 0, nil}},
+		{[]int64{a, b}, nil, all},
+		{[]int64{root}, nil, all},
+		{[]int64{sub, a, a}, nil, inA},
+		{[]int64{root, a}, []int64{b}, all},
+		{nil, []int64{a}, Reclaim{5, 1<<30 + 6107, 28672, 8192, thin}},
+		{[]int64{sub}, []int64{a}, inA},
+		{nil, []int64{root}, Reclaim{}},
+		{nil, nil, Reclaim{}},
+	} {
+		reclaim(t, r, tc.folders, tc.filesOnly, tc.want)
+	}
+}
+
+func TestReclaim_WithoutLinkCounts(t *testing.T) {
+	const root, a, b, c = 1, 2, 3, 4
+	r := openIndex(t, buildPath(t, t.TempDir(),
+		[]Dir{{ID: root, Name: "/home/me"}, {ID: a, Parent: root, Name: "a"}, {ID: b, Parent: root, Name: "b"}, {ID: c, Parent: root, Name: "c"}},
+		[]File{
+			{Dir: a, Name: "x", Size: 5000, Allocated: 8192, Ino: 7},
+			{Dir: b, Name: "x", Size: 5000, Allocated: 8192, Ino: 7},
+			{Dir: b, Name: "mounted", Size: 100, Allocated: 16384, Dev: 3, Ino: 7},
+			{Dir: c, Name: "plain", Size: 4000, Allocated: 4096},
+			{Dir: root, Name: "other", Size: 100, Allocated: 4096},
+		}))
+	unsure := []Cause{CauseNoLinkCounts}
+	reclaim(t, r, []int64{a}, nil, Reclaim{1, 5000, 8192, 0, unsure})
+	reclaim(t, r, []int64{b}, nil, Reclaim{2, 5100, 24576, 16384, unsure})
+	reclaim(t, r, []int64{c}, nil, Reclaim{1, 4000, 4096, 4096, nil})
+	reclaim(t, r, []int64{a, b}, nil, Reclaim{3, 5100, 24576, 24576, unsure})
+	reclaim(t, r, []int64{root}, nil, Reclaim{5, 9200, 32768, 32768, unsure})
+}
+
+func TestReclaim_SaysWhyItIsUnsure(t *testing.T) {
+	path := marked(t, nil) // folder 3 was skipped
+	r := openIndex(t, path)
+	reclaim(t, r, []int64{1}, nil, Reclaim{Files: 1, Causes: []Cause{CauseIncomplete}})
+	reclaim(t, r, []int64{2}, nil, Reclaim{})
+	reclaim(t, r, nil, []int64{1}, Reclaim{Files: 1})
+	reclaim(t, r, nil, []int64{3}, Reclaim{Causes: []Cause{CauseIncomplete}})
+
+	makeOld(t, path)
+	reclaim(t, openIndex(t, path), []int64{3}, nil, Reclaim{Causes: []Cause{CauseNotRecorded}})
+
+	if got := (Reclaim{}).Unsure(); got != "" {
+		t.Errorf("Unsure = %q without a cause", got)
+	}
+	const want = "Unsure: some contents are missing from the scan; some files take up less space than their size, as sparse, compressed and cloud files do."
+	if got := (Reclaim{Causes: []Cause{CauseIncomplete, CauseThin}}).Unsure(); got != want {
+		t.Errorf("Unsure = %q, want %q", got, want)
+	}
+}
+
+func TestReclaim_LinksReadAtDifferentTimes(t *testing.T) {
+	const root, freed, kept = 1, 2, 3
+	r := openIndex(t, buildPath(t, t.TempDir(), []Dir{{ID: root, Name: "/home/me"}, {ID: freed, Parent: root, Name: "freed"}, {ID: kept, Parent: root, Name: "kept"}},
+		[]File{
+			{Dir: freed, Name: "before", Size: 5000, Allocated: 8192, Dev: 1, Ino: 7, Nlink: 1},
+			{Dir: freed, Name: "after", Size: 6000, Allocated: 12288, Dev: 1, Ino: 7, Nlink: 2},
+			{Dir: kept, Name: "after", Size: 6000, Allocated: 12288, Dev: 1, Ino: 8, Nlink: 3},
+			{Dir: kept, Name: "before", Size: 5000, Allocated: 8192, Dev: 1, Ino: 8, Nlink: 1},
+		}))
+	reclaim(t, r, []int64{freed}, nil, Reclaim{2, 6000, 12288, 12288, nil})
+	reclaim(t, r, []int64{kept}, nil, Reclaim{2, 6000, 12288, 0, nil})
+}
+
+func TestReclaim_ThinOnlyAboveOneBlock(t *testing.T) {
+	const root, symlink, block, links = 1, 2, 3, 4
+	r := openIndex(t, buildPath(t, t.TempDir(),
+		[]Dir{{ID: root, Name: "/home/me"}, {ID: symlink, Parent: root, Name: "a"}, {ID: block, Parent: root, Name: "b"}, {ID: links, Parent: root, Name: "c"}},
+		[]File{
+			{Dir: symlink, Name: "link", Size: 7, Dev: 1, Ino: 5, Nlink: 1},
+			{Dir: block, Name: "inline", Size: 4096, Dev: 1, Ino: 6, Nlink: 1},
+			{Dir: links, Name: "x", Size: 4097, Allocated: 4096, Dev: 1, Ino: 7, Nlink: 2},
+			{Dir: links, Name: "y", Size: 4097, Allocated: 4096, Dev: 1, Ino: 7, Nlink: 2},
+		}))
+	reclaim(t, r, []int64{symlink}, nil, Reclaim{1, 7, 0, 0, nil})
+	reclaim(t, r, []int64{block}, nil, Reclaim{1, 4096, 0, 0, nil})
+	reclaim(t, r, []int64{links}, nil, Reclaim{2, 4097, 4096, 4096, []Cause{CauseThin}})
+}
+
+func TestReclaim_TwoSkippedFoldersAreOneCause(t *testing.T) {
+	w, err := Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(w.AddDir(Dir{ID: 1, Name: "/home/me"}), w.AddDir(Dir{ID: 2, Parent: 1, Name: "a"}),
+		w.AddSkip(1, ExcludedFiles), w.AddSkip(2, Unreadable)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.Finish(Scan{Source: "walk", Roots: []string{"/home/me"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reclaim(t, openIndex(t, res.Path), []int64{1}, nil, Reclaim{Causes: []Cause{CauseIncomplete}})
+}
+
+func TestReclaim_ReturnsTheErrorOfEachQuery(t *testing.T) {
+	// The view fails for every inode number read from one folder. Only the search for links that
+	// are not selected reads folder 2.
+	const broken = `ALTER TABLE files RENAME TO stored; CREATE VIEW files AS SELECT rowid, dir_id, name, size, allocated, mtime, dev,
+		IIF(dir_id = %d, abs(-9223372036854775807 - dir_id / dir_id), ino) AS ino, nlink FROM stored`
+	for name, change := range map[string]string{
+		"selected files": fmt.Sprintf(broken, 1),
+		"all files":      fmt.Sprintf(broken, 2),
+		"skipped":        "ALTER TABLE skipped RENAME COLUMN dir_id TO gone",
+	} {
+		path := buildPath(t, t.TempDir(), []Dir{{ID: 1, Name: "/home/me"}, {ID: 2, Name: "/mnt/archive"}},
+			[]File{{Dir: 1, Name: "x", Ino: 7}, {Dir: 2, Name: "x", Ino: 7}})
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(change)
+		if err := errors.Join(err, db.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := openIndex(t, path).Reclaim(t.Context(), []int64{1}, nil); err == nil || !reflect.DeepEqual(got, Reclaim{}) {
+			t.Errorf("%s: %+v, %v, want only an error", name, got, err)
+		}
+	}
+}
+
+func TestReclaim_StopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := openIndex(t, marked(t, nil)).Reclaim(ctx, []int64{1}, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -814,5 +815,47 @@ func TestScan_ExcludesAFileByAnotherUnicodeSpelling(t *testing.T) {
 	_, err := Check(Request{Roots: []string{root}, Exclude: []string{filepath.Join(root, typed, typed)}})
 	if err == nil || !strings.Contains(err.Error(), `"cafe\u0301"`) {
 		t.Errorf("err = %v, want the possible names", err)
+	}
+}
+
+func TestReclaim_MatchesTheFilesystem(t *testing.T) {
+	root := tree(t, "in/one", "in/sub/two", "out/kept", "out/target")
+	must(t, os.WriteFile(root+"/out/target", make([]byte, 1<<20), 0o600))
+	must(t, os.Link(root+"/in/one", root+"/in/sub/one"))
+	must(t, os.Link(root+"/out/kept", root+"/in/kept"))
+	must(t, os.Symlink(root+"/out/target", root+"/in/symlink"))
+	must(t, os.WriteFile(root+"/in/sparse", nil, 0o600))
+	must(t, os.Truncate(root+"/in/sparse", 1<<20))
+
+	res := scan(t, Request{Roots: []string{root}})
+	got, err := open(t, res.Path).Reclaim(t.Context(), []int64{entries(t, res.Path)[root+"/in"].Dir}, nil)
+	must(t, err)
+
+	var want index.Reclaim
+	links := map[uint64]uint64{}
+	thin := false
+	must(t, filepath.WalkDir(root+"/in", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		var st unix.Stat_t
+		must(t, unix.Lstat(path, &st))
+		want.Files++
+		links[st.Ino]++
+		if links[st.Ino] == 1 {
+			want.Apparent += st.Size
+			want.Allocated += st.Blocks * 512
+		}
+		if links[st.Ino] == uint64(st.Nlink) {
+			want.Reclaimable += st.Blocks * 512
+		}
+		thin = thin || st.Size > 4096 && st.Blocks*512 < st.Size
+		return nil
+	}))
+	if thin {
+		want.Causes = []index.Cause{index.CauseThin}
+	}
+	if want.Files != 6 || !reflect.DeepEqual(got, want) {
+		t.Errorf("Reclaim = %+v, want %+v with 6 files", got, want)
 	}
 }
