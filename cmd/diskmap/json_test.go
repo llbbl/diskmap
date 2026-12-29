@@ -22,6 +22,7 @@ import (
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/moves"
 	"github.com/llbbl/diskmap/internal/plan"
+	"github.com/llbbl/diskmap/internal/present"
 	"github.com/llbbl/diskmap/internal/report"
 )
 
@@ -432,6 +433,29 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"apply", "Warnings, ", codeRecord, "record-problem"},
 		{"apply", "Warnings, ", codeStaged, "staged-copy"},
 		{"apply", "Warnings, ", codeHalfRemoved, "copy-incomplete"},
+		{"present", "| `compared_by` |", bySizeAndTime, "size-and-time"},
+		{"present", "- `problem`: ", string(present.NoScan), "no-destination-scan"},
+		{"present", "- `problem`: ", string(present.Unreadable), "destination-scan-unreadable"},
+		{"present", "- `problem`: ", string(present.Changed), "destination-changed"},
+		{"present", "- `problem`: ", string(present.NotScanned), "mirror-not-scanned"},
+		{"present", "| `present` |", string(present.Present), "present"},
+		{"present", "| `differing` |", string(present.Differing), "differing"},
+		{"present", "| `differing` |", string(present.Size), "size"},
+		{"present", "| `differing` |", string(present.Time), "time"},
+		{"present", "| `differing` |", string(present.SizeAndTime), "size-and-time"},
+		{"present", "| `differing` |", string(present.Kind), "other-kind"},
+		{"present", "| `only-internal` |", string(present.OnlyInternal), "only-internal"},
+		{"present", "| `ambiguous` |", string(present.Ambiguous), "ambiguous"},
+		{"present", "| `unknown` |", string(present.Unknown), "unknown"},
+		{"present", "| `unknown` |", string(present.Undated), "undated"},
+		{"present", "| `unknown` |", string(present.BehindLink), "behind-link"},
+		{"present", "Warnings: ", string(present.NoScan), "no-destination-scan"},
+		{"present", "Warnings: ", string(present.Unreadable), "destination-scan-unreadable"},
+		{"present", "Warnings: ", string(present.Older), "destination-scan-older"},
+		{"present", "`destination-changed` ", string(present.Changed), "destination-changed"},
+		{"present", "`destination-changed` ", string(present.Incomplete), "destination-incomplete"},
+		{"present", "`internal-incomplete` ", string(present.InternalGaps), "internal-incomplete"},
+		{"present", "`internal-incomplete` ", string(present.NotScanned), "mirror-not-scanned"},
 		{"prune", "Warnings: ", codeOverBudget, "over-budget"},
 		{"prune", "Warnings: ", codeLeftovers, "scan-leftovers"},
 		{"prune", "Warnings: ", codePlans, "plans-unchecked"},

@@ -47,6 +47,7 @@ const (
 	usageMoves       = "diskmap moves [--json]"
 	usagePin         = "diskmap pin <scan>"
 	usagePlan        = "diskmap plan [--all] [--save] [--json] [index]"
+	usagePresent     = "diskmap present [--all] [--json] [destination]"
 	usagePrune       = "diskmap prune [--json | --remove code]"
 	usageReport      = "diskmap report [--all] [--json] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
@@ -91,6 +92,9 @@ func main() {
 				return printPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)
 			}))
 		},
+		"present": func(args []string) error {
+			return withJSONError(os.Stdout, "present", args, stoppable(func(ctx context.Context) error { return printPresent(ctx, args, os.Stdout) }))
+		},
 		"prune": func(args []string) error {
 			return withJSONError(os.Stdout, "prune", args, stoppable(func(ctx context.Context) error { return pruneHistory(ctx, args, os.Stdout) }))
 		},
@@ -121,6 +125,7 @@ func main() {
 			usageMoves,
 			usagePin,
 			usagePlan,
+			usagePresent,
 			usagePrune,
 			usageReport,
 			usageRustTargets,
@@ -276,13 +281,20 @@ func scanFolders(ctx context.Context, args []string, out io.Writer) error {
 	return classifyNew(ctx, "scan", cfg, res.Result, out)
 }
 
+func knownDestination(cfg *config.Config, name string) error {
+	if _, known := cfg.Destinations[name]; known {
+		return nil
+	}
+	return fmt.Errorf("the config has no destination %q. It has: %s", name, cmp.Or(text.Clean(strings.Join(slices.Sorted(maps.Keys(cfg.Destinations)), ", ")), "none"))
+}
+
 // scanDestination lists a destination in an index that is neither made current nor classified. It
 // writes nothing on the destination, except in data_dir if that is there.
 func scanDestination(ctx context.Context, cfg *config.Config, name string, volume volumeLookup, out io.Writer) error {
-	conf, known := cfg.Destinations[name]
-	if !known {
-		return fmt.Errorf("the config has no destination %q. It has: %s", name, cmp.Or(text.Clean(strings.Join(slices.Sorted(maps.Keys(cfg.Destinations)), ", ")), "none"))
+	if err := knownDestination(cfg, name); err != nil {
+		return err
 	}
+	conf := cfg.Destinations[name]
 	unusable := func(why string) error {
 		return errors.New(text.Clean(fmt.Sprintf("destination %s at %s can't be scanned: %s", name, conf.Root, why)))
 	}

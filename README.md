@@ -94,6 +94,23 @@ diskmap scan --destination nas
 - `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `plan` and `classify` refuse it. `diskmap history`
   shows it as `destination nas`, the viewer can browse it, and `diskmap diff` compares it if you name it.
 
+Then see which files of your mirrored folders are listed there. This only reads the two indexes, so the drive or share can be away:
+
+```sh
+diskmap present          # every destination, the first 10 files of each kind
+diskmap present nas      # only this one
+diskmap present --all    # every file
+```
+
+- For each folder in `[destinations.<name>.mirror]`, it compares the current index with the latest scan of the destination by path, size
+  and time. It counts what is listed at the destination, what is different there, what isn't there and what can't be told.
+- The result is as old as the two scans and isn't a verified copy. No contents are compared, so don't delete
+  anything because of it.
+- A mirrored folder inside another one is compared only with its own mirror, as in a plan.
+- The scan must be of the volume in `volume_uuid`, or without that, of the `root` in the config. Otherwise nothing is compared.
+- A file with the same name and size at another path is only a hint that it was moved by hand.
+- It needs a scan made by this version or a later one, because older indexes and imports don't say what is a regular file.
+
 ### Import a gdu scan
 Build the index from a [gdu](https://github.com/dundee/gdu) export:
 
@@ -343,7 +360,7 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
   also after a scan or import. Nothing is deleted on its own.
-- For scripts, `report`, `files`, `diff`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
+- For scripts, `report`, `files`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
   `apply` and `prune` do so only for the check and the preview.
 
 Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
@@ -458,7 +475,7 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
 - These work: `scan`, `classify`, `report`, `files`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
   ext4, xfs or btrfs drive.
 - `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
-- `scan --destination` is refused, because diskmap can't check which drive or share is mounted.
+- `scan --destination` is refused, because diskmap can't check which drive or share is mounted. So `present` has nothing to compare with.
 - diskmap can't check which drive is mounted, so make sure that it is the right one before you use `rust-targets --apply`.
 - It builds and passes CI on Ubuntu (amd64, ext4), but hasn't been used on real hardware. xfs, btrfs, network shares and arm64
   are untried.

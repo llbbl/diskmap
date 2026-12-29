@@ -105,6 +105,7 @@ type Reader struct {
 	db             *sql.DB
 	summary        Summary
 	reason         string // SQL for a folder's Entry.Missing
+	mode           string // SQL for Entry.Mode
 	path           string
 	file           fs.FileInfo     // identifies the file that was at path
 	classification *Classification // nil if there is none
@@ -236,7 +237,9 @@ func (r *Reader) load() error {
 			return err
 		}
 	}
+	r.mode = "0"
 	if version >= 5 {
+		r.mode = "IFNULL(mode, 0)"
 		if err := r.db.QueryRow("SELECT IFNULL(destination, ''), IFNULL(volume_uuid, '') FROM scans").Scan(&s.Destination, &s.VolumeUUID); err != nil {
 			return err
 		}
@@ -317,6 +320,7 @@ type Entry struct {
 	// Missing says why a folder's contents are missing or incomplete. If it is empty, nothing
 	// is known to be missing, which means little without Summary.Missing.
 	Missing Reason
+	Mode    uint32 // of a file, the type bits as in S_IFMT; 0 if unknown, and only set by EachIn
 }
 
 // Children returns up to limit entries directly inside folder dir, after skipping offset of
@@ -358,6 +362,10 @@ const childrenQuery = `
 	UNION ALL
 	SELECT 0, rowid, name, size, allocated, 0, mtime, '' FROM files WHERE dir_id = ?
 	ORDER BY `
+
+// HasModes reports whether the index says which entries are regular files. An import and an index made
+// before version 5 don't.
+func (r *Reader) HasModes() bool { return r.mode != "0" && r.summary.Source != "gdu" }
 
 // Replaced reports whether another file is at the path now, such as a classified copy. It is
 // false if that can't be told.
