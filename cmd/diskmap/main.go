@@ -40,11 +40,13 @@ const (
 	usageHistory     = "diskmap history"
 	usageImport      = "diskmap import <gdu.json>"
 	usageMoves       = "diskmap moves"
+	usagePin         = "diskmap pin <scan>"
 	usagePlan        = "diskmap plan [--all] [--save] [index]"
 	usageReport      = "diskmap report [--all] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
 	usageTUI         = "diskmap tui"
+	usageUnpin       = "diskmap unpin <scan>"
 )
 
 func main() {
@@ -72,6 +74,7 @@ func main() {
 			return stoppable(func(ctx context.Context) error { return importGDU(ctx, args, os.Stdout) })
 		},
 		"moves": func(args []string) error { return listMoves(args, os.Stdout) },
+		"pin":   func(args []string) error { return pinScan(args, true, os.Stdout) },
 		"plan": func(args []string) error {
 			return stoppable(func(ctx context.Context) error {
 				return printPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)
@@ -84,7 +87,8 @@ func main() {
 		"scan": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return scanFolders(ctx, args, os.Stdout) })
 		},
-		"tui": openViewer,
+		"tui":   openViewer,
+		"unpin": func(args []string) error { return pinScan(args, false, os.Stdout) },
 	}
 	var run func([]string) error
 	if len(os.Args) > 1 {
@@ -101,11 +105,13 @@ func main() {
 			usageHistory,
 			usageImport,
 			usageMoves,
+			usagePin,
 			usagePlan,
 			usageReport,
 			usageRustTargets,
 			usageScan,
 			usageTUI,
+			usageUnpin,
 		}, "\n       "))
 		os.Exit(2)
 	}

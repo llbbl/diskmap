@@ -1,4 +1,4 @@
-// Package history lists the scans kept in data_dir and the space they take up. It only reads.
+// Package history lists the scans kept in data_dir and the space they take up, and pins them.
 package history
 
 import (
@@ -20,6 +20,8 @@ type Scan struct {
 	Summary index.Summary // empty if the index can't be opened
 	Size    int64         // of the index file
 	Err     error         // why the index can't be read
+	Pinned  bool          // also if PinErr is set
+	PinErr  error         // what is wrong with the marker
 }
 
 // List returns the scans in dataDir, the one that ended last first.
@@ -31,6 +33,7 @@ func List(dataDir string) ([]Scan, error) {
 	scans := make([]Scan, len(snapshots))
 	for i, s := range snapshots {
 		scans[i].Snapshot = s
+		scans[i].Pinned, scans[i].PinErr = pinned(s.Path)
 		if st, err := os.Lstat(s.Path); err == nil {
 			scans[i].Size = st.Size()
 		}

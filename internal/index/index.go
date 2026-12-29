@@ -335,7 +335,7 @@ func (w *Writer) publish() error {
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	unlock, err := lockDir(filepath.Dir(w.path))
+	unlock, err := LockDir(filepath.Dir(w.path))
 	if err != nil {
 		return err
 	}
