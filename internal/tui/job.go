@@ -174,7 +174,7 @@ func (m *model) typeKey(msg tea.KeyPressMsg) tea.Cmd {
 // newKey handles the keys of the choice between scan and import, of a plan, and of a job.
 func (m *model) newKey(key string) (done bool, cmd tea.Cmd) {
 	switch j, f := m.job, &m.form; {
-	case j == nil && m.copies():
+	case j == nil && m.runs():
 		return false, nil
 	case j == nil && f.plan != nil && key == "y":
 		return true, m.start(*f.plan)

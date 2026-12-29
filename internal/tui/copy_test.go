@@ -27,38 +27,46 @@ import (
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// pausedCopy is a copy that ends as the test says.
-type pausedCopy struct {
+// pausedRun is a copy or a removal that ends as the test says.
+type pausedRun[R any] struct {
 	calls   int
 	ctx     context.Context
 	req     apply.Request
 	code    string
 	running chan struct{}
 	resume  chan struct{}
-	res     apply.Result
+	res     R
 	err     error
 }
 
-// setupCopy shows the check of a plan that can be copied, and returns its approval code.
-func setupCopy(t *testing.T) (a *app, p *pausedCopy, path, code string) {
+type pausedCopy = pausedRun[apply.Result]
+
+func newPausedRun[R any]() *pausedRun[R] {
+	return &pausedRun[R]{running: make(chan struct{}, 9), resume: make(chan struct{})}
+}
+
+func (p *pausedRun[R]) run(ctx context.Context, req apply.Request, code string) (R, error) {
+	if p.calls++; p.calls > 1 {
+		return p.res, errors.New("another run")
+	}
+	p.ctx, p.req, p.code = ctx, req, code
+	p.running <- struct{}{}
+	<-p.resume
+	return p.res, p.err
+}
+
+// setupCopy shows the check of a plan that can be copied, and returns its path.
+func setupCopy(t *testing.T) (a *app, p *pausedCopy, path string) {
 	t.Helper()
 	a, dir := setupApply(t, "a.json")
 	res, volume := everything(os.Getenv("HOME"))
 	a.checker, a.volume, a.lastUsed = fake(res, nil), volume, longAgo
-	p = &pausedCopy{running: make(chan struct{}, 9), resume: make(chan struct{})}
-	a.copier = func(ctx context.Context, req apply.Request, code string) (apply.Result, error) {
-		if p.calls++; p.calls > 1 {
-			return p.res, errors.New("another copy ran")
-		}
-		p.ctx, p.req, p.code = ctx, req, code
-		p.running <- struct{}{}
-		<-p.resume
-		return p.res, p.err
-	}
+	p = newPausedRun[apply.Result]()
+	a.copier = p.run
 	a.press("enter")
 	a.send(tea.WindowSizeMsg{Width: 400, Height: 60})
 	path = dir + "/a.json"
-	return a, p, path, codeOf(t, path)
+	return a, p, path
 }
 
 func codeOf(t *testing.T, path string) string {
@@ -70,14 +78,11 @@ func codeOf(t *testing.T, path string) string {
 	return file.Code
 }
 
-func (a *app) typeText(text string) { a.press(strings.Split(text, "")...) }
-
-// startCopying types the code and returns the command that waits for the next event.
-func (a *app) startCopying(p *pausedCopy, code string) tea.Cmd {
+// startCopying confirms the copy and returns the command that waits for the next event.
+func (a *app) startCopying(p *pausedCopy) tea.Cmd {
 	a.t.Helper()
 	a.press("c")
-	a.typeText(code)
-	next := a.send(key("enter"))
+	next := a.send(key("y"))
 	receive(a.t, p.running)
 	return next
 }
@@ -92,67 +97,123 @@ func partly() (apply.Result, error) {
 		Before: []record.Move{{Source: "/home/me/old", Destination: "/mnt/archive/old", Kind: moves.Folder, State: record.Verified}}}, errors.New("the drive is full")
 }
 
-func TestCopy_OnlyTheExactCodeStarts(t *testing.T) {
-	a, p, path, code := setupCopy(t)
-	upper := strings.ToUpper(code)
-	if upper == code {
-		t.Fatalf("%s has no letter", code)
+// everyKey has all keys but y, also those that are close to it.
+func everyKey() []tea.KeyPressMsg {
+	keys := []tea.KeyPressMsg{{Code: 'y', Mod: tea.ModCtrl}, {Code: 'y', Mod: tea.ModAlt}, {Code: tea.KeyHome}, {Code: tea.KeyPgDown}, {Code: tea.KeySpace, Text: " "},
+		{Code: 'u', Mod: tea.ModCtrl}, {Code: tea.KeyTab, Mod: tea.ModShift}}
+	for _, k := range special {
+		keys = append(keys, k)
 	}
-	removal := "0123456789ab"
-	close(p.resume) // a copy that shouldn't start ends at once
-	for _, typed := range []string{"123456789012", code[:11], code[1:], code + "0", " " + code, code + " ", upper, removal, "q?1r"} {
-		a.press("c")
-		a.typeText(typed)
-		a.shows("> " + typed + "_")
-		a.press("enter")
-		a.shows("Problem: that isn't the approval code, so nothing was copied.", "> "+typed+"_")
-		a.press("backspace")
-		a.hides("Problem: ")
-		a.press("esc")
-		a.shows("Press c to copy")
+	for r := '!'; r <= '~'; r++ {
+		if r != 'y' {
+			keys = append(keys, key(string(r)))
+		}
 	}
-	a.press("c", "enter")
-	a.shows("> _")
-	a.hides("Problem: ")
-	a.press("esc")
+	return keys
+}
 
+// backTo shows this check on Reports as if nothing else had happened.
+func (a *app) backTo(check *planCheck) {
+	a.page, a.help, a.quit, a.asking, a.form, a.job, a.run = reportsPage, false, false, false, form{}, nil, nil
+	a.applying.check, check.asks = check, false
+}
+
+// onlyYStarts expects that no other key starts what open asks about, and that y does so only while the question is shown.
+func (a *app) onlyYStarts(open string, calls *int) {
+	a.t.Helper()
+	check := a.applying.check
+	for _, k := range everyKey() {
+		a.backTo(check)
+		a.press(open)
+		a.settle(a.send(k))
+		a.settle(a.send(tea.PasteMsg{Content: "y"}))
+		if *calls != 0 || a.run != nil {
+			a.t.Fatalf("%s started it", k)
+		}
+	}
+	for _, leave := range []string{"esc", "1", "2", "4", "5", "6", "tab", "r"} {
+		a.backTo(check)
+		a.press(open, leave, "y")
+		if leave != "esc" && leave != "r" {
+			a.press("3")
+		}
+		a.press("y")
+		if *calls != 0 {
+			a.t.Fatalf("y started it after %s", leave)
+		}
+	}
+	for _, k := range everyKey() {
+		if k.String() == open {
+			continue
+		}
+		a.backTo(check)
+		a.settle(a.send(k))
+		a.press("y", "enter")
+		if *calls != 0 {
+			a.t.Fatalf("%s and then y started it", k)
+		}
+	}
+	for _, state := range []func(){func() { a.press("?") }, func() { a.asking = true }, func() { a.job, a.leaving = &job{}, true }} {
+		a.backTo(check)
+		a.press(open)
+		state()
+		a.press("y")
+		if *calls != 0 {
+			a.t.Fatal("y started it below another page")
+		}
+		a.leaving = false
+	}
+	a.backTo(check)
+	a.press(open, map[string]string{"c": "D", "D": "c"}[open], "?", "?", "enter", "down", "y")
+	if *calls != 1 {
+		a.t.Errorf("%d runs after y", *calls)
+	}
+}
+
+func TestCopy_OnlyYStarts(t *testing.T) {
+	a, p, _ := setupCopy(t)
+	close(p.resume) // a copy that shouldn't start ends at once
+	removals := 0
+	a.remover = func(context.Context, apply.Request, string) (apply.Removal, error) {
+		removals++
+		return apply.Removal{}, nil
+	}
+	a.onlyYStarts("c", &p.calls)
+	if removals != 1 { // from D and then y
+		t.Errorf("%d removals", removals)
+	}
+}
+
+func TestCopy_PassesTheCodeOfTheCheckOnScreen(t *testing.T) {
+	a, p, path := setupCopy(t)
+	close(p.resume)
+	old := codeOf(t, path)
 	if err := os.WriteFile(path, []byte(`{"format": 2, "entries": [{"id": "3"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.press("r", "c")
-	a.shows(codeOf(t, path))
-	a.typeText(code)
-	a.press("enter")
-	a.shows("Problem: that isn't the approval code")
-	if a.copying != nil || p.calls != 0 {
-		t.Errorf("%d copies started", p.calls)
+	a.press("c", "y")
+	if p.code != old {
+		t.Errorf("code %q of a file that wasn't checked", p.code)
+	}
+	a.press("r")
+	p.calls = 0
+	a.press("c", "y")
+	if p.code != codeOf(t, path) || p.code == old {
+		t.Errorf("code %q after a new check", p.code)
 	}
 }
 
 func TestCopy_StartsOneRunLikeTheCommand(t *testing.T) {
-	a, p, path, code := setupCopy(t)
-	next := a.startCopying(p, code)
+	a, p, path := setupCopy(t)
+	next := a.startCopying(p)
 	for _, k := range []string{"enter", "c", "enter", "y"} {
 		if a.send(key(k)) != nil {
 			t.Errorf("%q did something during the copy", k)
 		}
 	}
-	want, err := apply.NewRequest(t.Context(), path, longAgo, a.volume) // as cmd/diskmap does
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := p.req
-	if got.Progress == nil || p.code != code {
-		t.Errorf("no progress, or code %q", p.code)
-	}
-	for _, f := range [][2]any{{got.LastUsed, want.LastUsed}, {got.Volume, want.Volume}} {
-		if reflect.ValueOf(f[0]).Pointer() != reflect.ValueOf(f[1]).Pointer() {
-			t.Error("another lookup")
-		}
-	}
-	got.Progress, got.LastUsed, got.Volume, want.LastUsed, want.Volume = nil, nil, nil, nil, nil
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("request %+v, want %+v", got, want)
+	a.wantsRequest(p.req, path)
+	if p.code != codeOf(t, path) {
+		t.Errorf("code %q", p.code)
 	}
 	close(p.resume)
 	a.settle(next)
@@ -161,52 +222,39 @@ func TestCopy_StartsOneRunLikeTheCommand(t *testing.T) {
 	}
 }
 
+// wantsRequest expects the request that cmd/diskmap makes for the plan at path.
+func (a *app) wantsRequest(got apply.Request, path string) {
+	a.t.Helper()
+	want, err := apply.NewRequest(a.t.Context(), path, longAgo, a.volume)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if got.Progress == nil {
+		a.t.Error("no progress")
+	}
+	for _, f := range [][2]any{{got.LastUsed, want.LastUsed}, {got.Volume, want.Volume}} {
+		if reflect.ValueOf(f[0]).Pointer() != reflect.ValueOf(f[1]).Pointer() {
+			a.t.Error("another lookup")
+		}
+	}
+	got.Progress, got.LastUsed, got.Volume, want.LastUsed, want.Volume = nil, nil, nil, nil, nil
+	if !reflect.DeepEqual(got, want) {
+		a.t.Errorf("request %+v, want %+v", got, want)
+	}
+}
+
 // The checks before a copy belong to apply.Run, so a file that changed after the one on the screen must reach it.
 func TestCopy_FileChangedAfterTheCheck(t *testing.T) {
-	a, _, path, code := setupCopy(t)
+	a, _, path := setupCopy(t)
 	a.copier = apply.Run
 	if err := os.WriteFile(path, []byte(`{"format": 2, "entries": [{"id": "3"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshot(t, os.Getenv("HOME"))
-	a.press("c")
-	a.typeText(code)
-	a.press("enter")
+	a.press("c", "y")
 	a.shows("Problem: nothing was copied: the code doesn't approve this file as it is now")
 	if after := snapshot(t, os.Getenv("HOME")); !reflect.DeepEqual(before, after) {
 		t.Errorf("before %v\nafter  %v", before, after)
-	}
-}
-
-func TestCopy_NoOtherKeyStarts(t *testing.T) {
-	a, p, _, code := setupCopy(t)
-	close(p.resume)
-	keys := []string{"enter", "y", " ", "d", "f", "p", "s", "x", "o", "i", "n", "esc", "right", "a", "ctrl+u"}
-	a.typeText(code)
-	a.press("enter", "y")
-	for _, page := range []string{"1", "2", "3", "4", "5", "6"} {
-		for _, k := range keys {
-			a.press("esc", page)
-			a.press(k)
-			a.typeText(code)
-			a.press("enter")
-		}
-	}
-	a.press("esc", "esc", "3", "a", "enter", "c")
-	a.shows("To start, type the approval code: " + code)
-	a.settle(a.send(tea.PasteMsg{Content: code}))
-	a.shows("> _")
-	a.press("enter")
-	a.typeText("12")
-	if a.page != reportsPage {
-		t.Errorf("a digit led to page %d", a.page)
-	}
-	a.press("tab", "3")
-	a.shows("Press c to copy") // the field is gone with what was typed
-	a.press("c")
-	a.shows("> _")
-	if a.copying != nil || p.calls != 0 {
-		t.Errorf("%d copies", p.calls)
 	}
 }
 
@@ -215,14 +263,14 @@ func TestCopy_NeedsACode(t *testing.T) {
 	res, volume := everything(os.Getenv("HOME"))
 	a.checker, a.volume = fake(res, errors.New("no")), volume
 	a.press("enter", "c")
-	if a.applying.check.field != nil {
+	if a.applying.check.asks {
 		t.Error("a refused plan can be copied")
 	}
 }
 
 func TestCopy_Progress(t *testing.T) {
-	a, p, _, code := setupCopy(t)
-	next := a.startCopying(p, code)
+	a, p, _ := setupCopy(t)
+	next := a.startCopying(p)
 	a.shows("Checking the plan, the folders and earlier copies…", "esc stop safely")
 	for _, phase := range []apply.Phase{apply.Started, apply.Copying, apply.Reading, apply.Copied} {
 		p.req.Progress(apply.Progress{Entry: entry("tapes"), Phase: phase}) // none may block, and all but one get lost
@@ -248,15 +296,15 @@ func TestCopy_Progress(t *testing.T) {
 }
 
 func TestCopy_EscStops(t *testing.T) {
-	a, p, _, code := setupCopy(t)
-	next := a.startCopying(p, code)
+	a, p, _ := setupCopy(t)
+	next := a.startCopying(p)
 	a.press("?", "esc", "1", "esc", "3")
 	if p.ctx.Err() != nil {
 		t.Error("stopped by esc on another page")
 	}
 	a.press("esc")
 	a.shows("Stopping safely")
-	if p.ctx.Err() == nil || !a.copies() {
+	if p.ctx.Err() == nil || !a.runs() {
 		t.Error("the stop did not reach the copy, or did not wait for it")
 	}
 	a.press("esc", "1", "3")
@@ -272,15 +320,15 @@ func TestCopy_EscStops(t *testing.T) {
 func TestCopy_QuitAsksStopsAndWaits(t *testing.T) {
 	for i, quit := range []string{"q", "ctrl+c", "q", "ctrl+c"} {
 		page := []string{"1", "2", "3", "6"}[i]
-		a, p, _, code := setupCopy(t)
+		a, p, _ := setupCopy(t)
 		if i == 0 {
 			a.job = &job{finished: true, err: errors.New("an old scan")}
 		}
-		next := a.startCopying(p, code)
+		next := a.startCopying(p)
 		a.press(page, quit)
 		a.shows("The copy is still running.", "x stop and quit  esc stay")
 		a.press("esc", quit, quit, "enter", "y")
-		if a.quit || a.leaving || a.copying.stopping || p.ctx.Err() != nil {
+		if a.quit || a.leaving || a.run.stopping || p.ctx.Err() != nil {
 			t.Fatalf("page %s: stopped without a choice", page)
 		}
 		a.press("x")
@@ -304,8 +352,8 @@ func TestCopy_QuitAsksStopsAndWaits(t *testing.T) {
 		}
 	}
 
-	a, p, _, code := setupCopy(t)
-	next := a.startCopying(p, code)
+	a, p, _ := setupCopy(t)
+	next := a.startCopying(p)
 	a.press("q", "x", "esc")
 	close(p.resume)
 	a.settle(next)
@@ -313,8 +361,8 @@ func TestCopy_QuitAsksStopsAndWaits(t *testing.T) {
 		t.Error("quit after esc")
 	}
 
-	a, p, _, code = setupCopy(t)
-	next = a.startCopying(p, code)
+	a, p, _ = setupCopy(t)
+	next = a.startCopying(p)
 	a.press("q")
 	close(p.resume)
 	a.settle(next)
@@ -325,8 +373,8 @@ func TestCopy_QuitAsksStopsAndWaits(t *testing.T) {
 
 // Only a run of the program shows that the terminal is free while the copy ends, so that a signal can end diskmap.
 func TestCopy_SecondCtrlCClosesTheViewer(t *testing.T) {
-	a, p, _, code := setupCopy(t)
-	a.startCopying(p, code)
+	a, p, _ := setupCopy(t)
+	a.startCopying(p)
 	p.res, p.err = partly()
 	a.press("q", "x")
 	var out, screen bytes.Buffer
@@ -351,8 +399,8 @@ func TestCopy_SecondCtrlCClosesTheViewer(t *testing.T) {
 
 func TestCopy_QuitElsewherePrintsAResultThatWasNotLeft(t *testing.T) {
 	for _, page := range []string{"1", "3"} {
-		a, p, _, code := setupCopy(t)
-		next := a.startCopying(p, code)
+		a, p, _ := setupCopy(t)
+		next := a.startCopying(p)
 		p.res, p.err = partly()
 		close(p.resume)
 		a.press("1")
@@ -382,8 +430,8 @@ func TestCopy_ResultWithoutRemovals(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a, p, path, code := setupCopy(t)
-			next := a.startCopying(p, code)
+			a, p, path := setupCopy(t)
+			next := a.startCopying(p)
 			if err := change(a, path); err != nil {
 				t.Fatal(err)
 			}
@@ -399,8 +447,8 @@ func TestCopy_ResultWithoutRemovals(t *testing.T) {
 }
 
 func TestCopy_ResultAfterTheCheckWasLeft(t *testing.T) {
-	a, p, _, code := setupCopy(t)
-	next := a.startCopying(p, code)
+	a, p, _ := setupCopy(t)
+	next := a.startCopying(p)
 	p.res = apply.Result{Copied: []moves.Entry{entry("tapes")}}
 	close(p.resume)
 	check := a.send(next())
@@ -415,8 +463,8 @@ func TestCopy_ResultAfterTheCheckWasLeft(t *testing.T) {
 }
 
 func TestCopy_SignalWaits(t *testing.T) {
-	a, p, _, code := setupCopy(t)
-	a.startCopying(p, code)
+	a, p, _ := setupCopy(t)
+	a.startCopying(p)
 	p.res, p.err = partly()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -441,59 +489,76 @@ func TestCopy_SignalWaits(t *testing.T) {
 }
 
 func TestCopy_IsTheOnlyJob(t *testing.T) {
-	a, p, path, code := setupCopy(t)
-	checks, others := 0, 0
-	a.checker = func(context.Context, apply.Request) (apply.Checked, error) { checks++; return apply.Checked{}, nil }
+	a, p, path := setupCopy(t)
+	started := a.countJobs(path)
+	next := a.startCopying(p)
+	a.tryJobs()
+	a.shows("A copy is running. A scan or an import can start once it has ended.")
+	if *started != 0 || p.calls != 1 {
+		t.Errorf("%d other jobs, %d copies", *started, p.calls)
+	}
+	close(p.resume)
+	a.settle(next)
+	if *started != 1 {
+		t.Errorf("%d checks after the copy", *started)
+	}
+}
+
+// countJobs replaces the check, scan and import, and counts how many start.
+func (a *app) countJobs(path string) *int {
+	started := 0
+	a.checker = func(context.Context, apply.Request) (apply.Checked, error) { started++; return apply.Checked{}, nil }
 	a.scanner = func(context.Context, walk.Request, func(index.Progress)) (index.Built, error) {
-		others++
+		started++
 		return index.Built{}, errors.New("scanned")
 	}
 	a.importer = func(context.Context, gduimport.Request, func(index.Progress)) (gduimport.Result, error) {
-		others++
+		started++
 		return gduimport.Result{}, errors.New("imported")
 	}
-	configure(t, filepath.Dir(filepath.Dir(path)), fmt.Sprintf("roots = [%q]", newRoot(t))) // or else no scan could start anyway
-	next := a.startCopying(p, code)
-	running, export := a.copying, write(t, first)
+	configure(a.t, filepath.Dir(filepath.Dir(path)), fmt.Sprintf("roots = [%q]", newRoot(a.t))) // or else no scan could start anyway
+	return &started
+}
+
+// tryJobs presses all that starts a job, on each page and with each form, during a copy or removal.
+func (a *app) tryJobs() {
+	a.t.Helper()
+	running, export := a.run, write(a.t, first)
 	for _, before := range []form{{}, {importing: true, path: export}, {plan: hostilePlan()}} {
 		a.form = before
 		for _, page := range []string{"1", "2", "3", "4", "5", "6"} {
-			for _, k := range []string{"r", "a", "enter", "y", "c", "s", "y", "i", "enter", "y", "n", "o", "p", "f"} {
+			for _, k := range []string{"r", "a", "enter", "y", "c", "D", "s", "y", "i", "enter", "y", "n", "o", "p", "f"} {
 				a.page = 0
 				a.press(page, k)
 			}
 		}
 	}
-	a.form, a.page = form{importing: true, path: export}, newPage
+	a.page = reportsPage
+	a.press("c", "y", "D", "y")
+	a.form, a.page, a.help = form{importing: true, path: export}, newPage, false
 	a.press("enter")
 	if a.form.plan != nil {
-		t.Error("an import was checked during the copy")
+		a.t.Error("an import was checked during the run")
 	}
-	a.shows("A scan or an import can start once it has ended.")
-	if a.copying != running || a.job != nil || p.calls != 1 || checks+others != 0 {
-		t.Errorf("%d copies, %d checks, %d other jobs, job %v", p.calls, checks, others, a.job)
-	}
-	close(p.resume)
-	a.settle(next)
-	if checks != 1 {
-		t.Errorf("%d checks after the copy", checks)
+	if a.run != running || a.job != nil {
+		a.t.Errorf("another run or the job %v", a.job)
 	}
 }
 
 func TestCopy_NotDuringAScan(t *testing.T) {
-	a, _, _, _ := setupCopy(t)
+	a, _, _ := setupCopy(t)
 	a.job = &job{}
 	a.press("c")
 	a.shows("The import is still running. A copy can start once it has ended.")
-	if a.applying.check.field != nil {
-		t.Error("the field is open")
+	if a.applying.check.asks {
+		t.Error("asks during a scan")
 	}
 }
 
 func TestCopy_ResultSaysTheSameAsTheCommand(t *testing.T) {
-	a, p, _, code := setupCopy(t)
+	a, p, _ := setupCopy(t)
 	home := os.Getenv("HOME")
-	next := a.startCopying(p, code)
+	next := a.startCopying(p)
 	p.res, p.err = partly()
 	close(p.resume)
 	check := a.send(next())
@@ -504,8 +569,9 @@ func TestCopy_ResultSaysTheSameAsTheCommand(t *testing.T) {
 	a.send(tea.WindowSizeMsg{Width: 400, Height: 100})
 	a.showsLines(slices.Concat(lines, []apply.Line{{Text: "Problem: " + err.Error()}}, checked.Removals(home, volume)))
 	a.shows("Copied and checked 1 folder with 4.0 MiB.", "Not copied:\n  ~/Documents/photos\n  ~/Documents/films\n"+apply.Untouched+"\nProblem: the drive is full\n",
-		"Removal code: 0123456789ab", "The viewer never removes originals.")
+		"Removal code: 0123456789ab", "To delete the originals, press esc for the new check of the plan, and D there.")
 	a.hides("pproval code")
+	a.hides("checked again after that")
 
 	a.press("r")
 	a.shows("Press c to copy")
@@ -513,26 +579,26 @@ func TestCopy_ResultSaysTheSameAsTheCommand(t *testing.T) {
 }
 
 func TestCopy_LateRepliesAreIgnored(t *testing.T) {
-	a, p, _, code := setupCopy(t)
-	a.startCopying(p, code)
-	old := a.copying
+	a, p, _ := setupCopy(t)
+	a.startCopying(p)
+	old := a.run
 	close(p.resume)
 	receive(t, old.done)
-	a.settle(a.send(copyEndedMsg{old}))
+	a.settle(a.send(runEndedMsg{old}))
 	for _, left := range []bool{false, true} {
 		if left {
 			a.press("esc")
 		}
 		before := a.text()
-		for _, late := range []tea.Msg{copyEndedMsg{old}, copyProgressMsg{old, hostileProgress(apply.Copying)}} {
+		for _, late := range []tea.Msg{runEndedMsg{old}, runProgressMsg{old, hostileProgress(apply.Copying)}} {
 			if a.send(late) != nil || a.text() != before {
 				t.Errorf("left the result: %v, a late reply did something:\n%s", left, a.text())
 			}
 		}
 	}
-	a.copying, p.calls, p.resume = nil, 0, make(chan struct{})
-	next := a.startCopying(p, code)
-	if a.send(copyEndedMsg{old}) != nil || !a.copies() {
+	a.run, p.calls, p.resume = nil, 0, make(chan struct{})
+	next := a.startCopying(p)
+	if a.send(runEndedMsg{old}) != nil || !a.runs() {
 		t.Error("an old copy ended the new one")
 	}
 	close(p.resume)
@@ -540,17 +606,15 @@ func TestCopy_LateRepliesAreIgnored(t *testing.T) {
 }
 
 func TestCopy_CrashIsAnError(t *testing.T) {
-	a, _, _, code := setupCopy(t)
+	a, _, _ := setupCopy(t)
 	a.copier = func(context.Context, apply.Request, string) (apply.Result, error) { panic("boom") }
-	a.press("c")
-	a.typeText(code)
-	a.press("enter")
+	a.press("c", "y")
 	a.shows("Problem: the copy crashed: boom.")
 }
 
 func TestCopy_KeepsThePlaceOnOtherPages(t *testing.T) {
-	a, p, _, code := setupCopy(t)
-	next := a.startCopying(p, code)
+	a, p, _ := setupCopy(t)
+	next := a.startCopying(p)
 	a.press("?")
 	a.send(tea.WindowSizeMsg{Width: 80, Height: 10})
 	a.press("down", "down")
@@ -563,46 +627,27 @@ func TestCopy_KeepsThePlaceOnOtherPages(t *testing.T) {
 }
 
 func TestCopy_At80Columns(t *testing.T) {
-	a, p, _, code := setupCopy(t)
+	a, p, _ := setupCopy(t)
 	res, volume := everything(os.Getenv("HOME"))
 	res.Interrupted, res.Removable, res.Notes = nil, res.Removable[3:], nil
 	a.checker, a.volume = fake(res, nil), volume
 	a.send(tea.WindowSizeMsg{Width: 80, Height: 24})
-	page := func(want string) {
-		t.Helper()
-		var lines []string
-		_, text, _ := strings.Cut(a.text(), "No scan open\n")
-		for line := range strings.Lines(text) {
-			lines = append(lines, strings.TrimRight(line, " \n"))
-		}
-		end := len(lines) - 1
-		if strings.HasPrefix(lines[end-1], "Copy") {
-			end-- // the status line
-		}
-		body := strings.TrimRight(strings.Join(lines[:end], "\n"), "\n")
-		if got := body + "\n" + strings.Join(lines[end:], "\n"); got != want {
-			t.Errorf("shows\n%s\nwant\n%s", got, want)
-		}
-	}
+	page := a.showsPage
 	a.press("c")
 	path := a.applying.check.path
 	a.applying.check.path = "/data/plans/a.json"
-	a.typeText("65b3")
 	page(`Saved plan /data/plans/a.json
 
-This copies what is in the plan, as diskmap apply does. Each folder is checked
-again right before its turn, and its copy is read back and compared. The
-originals stay.
+Press y to copy what is in the plan, as diskmap apply does. Esc goes back.
 
-To start, type the approval code: 65b35741b622
-
-> 65b3_
-enter copy  ctrl+u clear  esc back  ctrl+c quit`)
+Each folder is checked again right before its turn, and its copy is read back
+and compared. The originals stay.
+y copy  esc back  ↑↓ scroll  ? help  q quit`)
 	a.press("esc")
 	a.applying.check.path = path
 	a.press("r")
-	next := a.startCopying(p, code)
-	a.copying.path = "/data/plans/a.json"
+	next := a.startCopying(p)
+	a.run.path = "/data/plans/a.json"
 	p.req.Progress(apply.Progress{Entry: entry("tapes"), Phase: apply.Copied})
 	p.req.Progress(apply.Progress{Entry: entry("photos"), Phase: apply.Copying, Bytes: 1 << 20})
 	next = a.send(next())
@@ -624,7 +669,7 @@ esc  stay and let it run
 Copy: 1.0 MiB of 4.0 MiB copied. 3 shows details.
 x stop and quit  esc stay`)
 	a.press("esc")
-	a.leaving, a.copying.stopping = true, true
+	a.leaving, a.run.stopping = true, true
 	page(`Stopping safely… The unfinished copy is discarded. What was copied and checked
 before stays.
 
@@ -633,13 +678,13 @@ Ctrl-C closes the viewer and waits without it. Another Ctrl-C then ends diskmap
 at once, which can leave something unfinished behind.
 Copy stopping. 3 shows details.
 esc stay in diskmap  ctrl+c close the viewer now`)
-	a.leaving, a.copying.stopping = false, false
+	a.leaving, a.run.stopping = false, false
 	p.res, p.err = partly()
 	p.res.Notes, p.res.Before = nil, nil
-	a.copying.path = path
+	a.run.path = path
 	close(p.resume)
 	a.settle(next)
-	a.copying.path = "/data/plans/a.json"
+	a.run.path = "/data/plans/a.json"
 	page(`Saved plan /data/plans/a.json
 
 Copied and checked 1 folder with 4.0 MiB.
@@ -664,23 +709,42 @@ Removal code: 0123456789ab
 esc back  ↑↓ scroll  r check again  ? help  q quit`)
 }
 
-func hostileProgress(phase apply.Phase) copyProgress {
+// showsPage expects all of the screen but its first two lines and the empty ones above the status or hints.
+func (a *app) showsPage(want string) {
+	a.t.Helper()
+	var lines []string
+	_, text, _ := strings.Cut(a.text(), "No scan open\n")
+	for line := range strings.Lines(text) {
+		lines = append(lines, strings.TrimRight(line, " \n"))
+	}
+	end := len(lines) - 1
+	if a.runStatus() != "" {
+		end--
+	}
+	body := strings.TrimRight(strings.Join(lines[:end], "\n"), "\n")
+	if got := body + "\n" + strings.Join(lines[end:], "\n"); got != want {
+		a.t.Errorf("shows\n%s\nwant\n%s", got, want)
+	}
+}
+
+func hostileProgress(phase apply.Phase) runProgress {
 	e := moves.Entry{Source: "/" + hostile, Destination: strings.Repeat("long", 60) + hostile, Kind: moves.Folder}
-	return copyProgress{Progress: apply.Progress{Entry: e, Phase: phase}, home: "/home/me"}
+	return runProgress{Progress: apply.Progress{Entry: e, Phase: phase}, home: "/home/me"}
 }
 
 // copyHostile shows a copy of a plan with unsafe names in every place.
-func (a *app) copyHostile(p copyProgress) {
+func (a *app) copyHostile(p runProgress) {
 	a.checkHostile()
-	a.copying = &copyRun{path: hostile, cancel: func() {}, progress: p}
+	a.run = &applyRun{path: hostile, cancel: func() {}, progress: p}
 }
 
 //go:linkname planLstat github.com/llbbl/diskmap/internal/plan.lstat
 var planLstat func(path string, st *unix.Stat_t) error
 
-// With the real check and copy, to a folder that seems to be another drive.
-func TestCopy_Real(t *testing.T) {
-	a, dataDir, _ := setupPlan(t)
+// setupReal has a plan for these folders, and a folder that seems to be another drive as its destination.
+func setupReal(t *testing.T, folders ...string) (a *app, dataDir, target string) {
+	t.Helper()
+	a, dataDir, _ = setupPlan(t)
 	home := os.Getenv("HOME")
 	target, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -708,16 +772,23 @@ func TestCopy_Real(t *testing.T) {
 		err := planLstat(root, &st)
 		return mount.Volume{Mounted: true, UUID: "U-1", Device: uint64(st.Dev), Free: 100 << 30, Total: 200 << 30}, err
 	}
-	sparse(t, home+"/Documents/old/x", 101<<20, 800) // the last use of smaller files isn't looked up
-	sparse(t, home+"/Documents/old/sub/y", 3<<10, 800)
+	for _, folder := range folders {
+		sparse(t, home+"/Documents/"+folder+"/x", 101<<20, 800) // the last use of smaller files isn't looked up
+		sparse(t, home+"/Documents/"+folder+"/sub/y", 3<<10, 800)
+	}
 	a.settle(a.openScan(scanned(t, home)))
 	a.press("3", "p", "s")
 	a.shows(moves.Saved)
+	return a, dataDir, target
+}
+
+// With the real check and copy.
+func TestCopy_Real(t *testing.T) {
+	a, dataDir, target := setupReal(t, "old")
+	home := os.Getenv("HOME")
 	a.press("a", "enter", "c")
-	path := plans(t, dataDir)[0]
 	before := snapshot(t, home+"/Documents")
-	a.typeText(codeOf(t, path))
-	a.press("enter")
+	a.press("y")
 	a.shows("Copied and checked 1 folder with 101 MiB.\n"+apply.Untouched+"\n", "Recorded as copied.", "~/Documents/old", "Removal code: ")
 	a.hides("Problem: ")
 
@@ -733,7 +804,7 @@ func TestCopy_Real(t *testing.T) {
 			t.Errorf("%s: %d bytes arrived, %v", name, len(got), err)
 		}
 	}
-	list, err := record.Read(dataDir, conf)
+	list, err := record.Read(dataDir, os.Getenv("DISKMAP_CONFIG"))
 	if err != nil || len(list.Moves) != 1 || list.Moves[0].State != record.Verified {
 		t.Errorf("recorded %+v, %v", list.Moves, err)
 	}

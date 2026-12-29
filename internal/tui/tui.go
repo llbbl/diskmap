@@ -31,7 +31,7 @@ import (
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// Run shows the viewer until the user quits. If that ends a scan, an import, a copy or the saving of
+// Run shows the viewer until the user quits. If that ends a scan, an import, a copy, a removal or the saving of
 // a plan, Run waits for it and writes how it ended to out.
 func Run(out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -67,11 +67,11 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 		wait(j.noun(), j.cancel, j.done)
 		ended = j.outcome()
 	}
-	if c := m.copying; c != nil && (!c.finished || m.page != reportsPage) {
+	if c := m.run; c != nil && (!c.finished || m.page != reportsPage) {
 		if !c.finished {
-			wait("copy", c.cancel, c.done)
+			wait(c.noun(), c.cancel, c.done)
 		}
-		ended = append(ended, plain(c.lines)...)
+		ended = append(ended, c.outcome()...)
 	}
 	for _, line := range ended {
 		_, _ = fmt.Fprintln(out, line)
@@ -116,6 +116,7 @@ type model struct {
 	lastUsed   report.LastUsed
 	checker    func(context.Context, apply.Request) (apply.Checked, error)
 	copier     copier
+	remover    remover
 	volume     func(root string) (mount.Volume, error) // nil for the real ones
 
 	width, height int
@@ -144,7 +145,7 @@ type model struct {
 	days     int64          // the age that the user chose for it, 0 for nas_after_days
 	preview  *preview       // nil unless Reports shows one
 	applying *applying      // nil unless Reports shows the saved plans
-	copying  *copyRun       // nil unless a copy runs or its result wasn't left yet
+	run      *applyRun      // nil unless a copy or removal runs or its result wasn't left yet
 	saving   *preview       // whose plan is being saved, until the page has shown how that ended
 	closing  sync.WaitGroup // reports, comparisons and previews
 
@@ -154,15 +155,15 @@ type model struct {
 
 	form    form
 	job     *job
-	asking  bool // whether to quit while a job or copy runs
-	leaving bool // quit as soon as the job or copy has ended
+	asking  bool // whether to quit while a job, copy or removal runs
+	leaving bool // quit as soon as that has ended
 
 	farewell []string // how that ended
 }
 
 func newModel() *model {
 	return &model{now: time.Now, checkup: doctor.Check, scanner: walk.Scan, importer: gduimport.Import,
-		classifier: classify.Run, checker: apply.Check, copier: apply.Run, lastUsed: report.Spotlight()}
+		classifier: classify.Run, checker: apply.Check, copier: apply.Run, remover: apply.Remove, lastUsed: report.Spotlight()}
 }
 
 type (
@@ -312,7 +313,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = ""
 		return m, m.key(msg)
 	case tea.PasteMsg:
-		if m.typingPath() { // an approval code has to be typed
+		if m.typing() {
 			m.form.edit(m.form.path + msg.Content)
 		}
 	case scansMsg:
@@ -338,14 +339,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.listedPlans(msg)
 	case planCheckedMsg:
 		m.checkedPlan(msg)
-	case copyProgressMsg:
-		if msg.run == m.copying && m.copies() {
-			m.copying.progress = msg.copyProgress
-			return m, m.copying.next
+	case runProgressMsg:
+		if msg.run == m.run && m.runs() {
+			m.run.progress = msg.runProgress
+			return m, m.run.next
 		}
-	case copyEndedMsg:
-		if msg.run == m.copying && m.copies() {
-			return m, m.copyEnded(msg.run)
+	case runEndedMsg:
+		if msg.run == m.run && m.runs() {
+			return m, m.runEnded(msg.run)
 		}
 	case findingsMsg:
 		m.checking, m.findings, m.checkedAt = false, msg, m.now()
@@ -475,11 +476,9 @@ func (m *model) ended(j *job) tea.Cmd {
 	return m.refresh()
 }
 
-// typing reports whether letters go into a field instead of being shortcuts.
-func (m *model) typing() bool { return m.typingPath() || m.typingCode() }
-
-func (m *model) typingPath() bool {
-	return m.page == newPage && m.job == nil && !m.copies() && m.form.importing && m.form.plan == nil && !m.help
+// typing reports whether letters go into the path instead of being shortcuts.
+func (m *model) typing() bool {
+	return m.page == newPage && m.job == nil && !m.runs() && m.form.importing && m.form.plan == nil && !m.help
 }
 
 func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
@@ -499,15 +498,15 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 			m.asking = false
 		case "x":
 			m.asking, m.leaving = false, true
-			if m.copies() {
-				m.copying.stop()
+			if m.runs() {
+				m.run.stop()
 			} else {
 				m.job.stop()
 			}
 		}
 		return nil
 	case key == "ctrl+c", key == "q" && !m.typing():
-		if m.job != nil && !m.job.finished || m.copies() {
+		if m.job != nil && !m.job.finished || m.runs() {
 			m.asking = true
 			return nil
 		}
@@ -523,10 +522,8 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		return m.show((m.page + 1) % pages)
 	case key == "shift+tab":
 		return m.show((m.page + pages - 1) % pages)
-	case m.typingPath():
+	case m.typing():
 		return m.typeKey(msg)
-	case m.typingCode():
-		return m.codeKey(msg)
 	}
 	switch key {
 	case "?":

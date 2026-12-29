@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -116,89 +114,17 @@ func copyPlan(ctx context.Context, req apply.Request, code string, out io.Writer
 	return errors.Join(err, failed)
 }
 
-// removeOriginals fails if any entry isn't finished, also if a part of it was removed.
 func removeOriginals(ctx context.Context, req apply.Request, code string, out io.Writer) error {
 	file, _ := out.(*os.File)
 	shown := copying{out: out, home: req.Home, live: file != nil && term.IsTerminal(file.Fd()), removing: true}
 	req.Progress = shown.progress
 	res, err := apply.Remove(ctx, req, code)
 	shown.clear()
-	if err != nil && len(res.Before)+len(res.Gone)+len(res.Left) == 0 {
-		return fmt.Errorf("nothing was removed: %w", apply.Explain(ctx, "stopped", err))
-	}
-	switch left := len(res.Left); {
-	case left > 0 && ctx.Err() != nil:
-		err = fmt.Errorf("stopped before the removal was finished: %w", ctx.Err())
-	case left > 0: // the output has each reason
-		err = fmt.Errorf("the removal isn't finished for %s", text.Count(int64(left), "folder"))
-	case err != nil:
-		err = apply.Explain(ctx, "stopped", err)
-	}
+	lines, err := res.Lines(ctx, req.Home, err)
 	p := printer{home: req.Home}
-	p.removal(res)
+	p.lines(lines)
 	_, failed := io.WriteString(out, p.String())
 	return errors.Join(err, failed)
-}
-
-func (p *printer) removal(res apply.Removal) {
-	p.lines(apply.ListMoves(p.home, "Originals removed before", res.Before, nil))
-	var files, bytes int64
-	list := func(title string, all []apply.Originals, left bool) {
-		if len(all) == 0 {
-			return
-		}
-		p.line(0, "%s:", title)
-		for _, o := range all {
-			files, bytes = files+int64(o.Removed.Files), bytes+o.Removed.Bytes
-			p.originals(o, left)
-		}
-		p.WriteString("\n")
-	}
-	list("Originals removed", res.Gone, false)
-	list("Not finished", res.Left, true)
-	if files == 0 {
-		p.line(0, "This run removed no file.")
-	} else {
-		p.line(0, "This run removed %s with %s.", text.Count(files, "file"), text.Size(bytes))
-	}
-}
-
-// originals says what a run did with the originals of one move, and if some are left, why and what to do.
-func (p *printer) originals(o apply.Originals, left bool) {
-	p.lines(apply.MoveLines(p.home, o.Move))
-	did := "This run removed no file of it."
-	if o.Removed.Files > 0 {
-		did = fmt.Sprintf("Removed %s with %s.", text.Count(int64(o.Removed.Files), "file"), text.Size(o.Removed.Bytes))
-	}
-	if o.Removed.Missing > 0 {
-		did += fmt.Sprintf(" Already gone before: %s.", text.Count(int64(o.Removed.Missing), "file"))
-	}
-	p.line(14, "%s", did)
-	const indent = "              "
-	stuck := errors.Is(o.Err, apply.ErrNoneThere)
-	if !left || stuck || o.Removed.Files > 0 { // or else all of it stays
-		for _, path := range slices.Sorted(slices.Values(o.Removed.Stayed)) {
-			why := "it isn't empty"
-			if filepath.Base(path) == ".DS_Store" {
-				why = "Finder probably changed it or its copy"
-			}
-			p.WriteString(indent + "Stays, because " + why + ": " + text.Clean(text.Short(p.home, filepath.Join(o.Move.Source, path))) + "\n")
-		}
-	}
-	if o.Err != nil {
-		p.WriteString(indent + "Reason: " + text.Clean(o.Err.Error()) + "\n") // not wrapped, so that its paths can be copied
-	} else if left {
-		p.line(14, "Reason: the run stopped before it.")
-	}
-	switch {
-	case stuck:
-		p.line(14, "If its originals are on a drive that isn't connected, connect it and run the same command again. If not, nothing is "+
-			"left to remove there, and no rerun can finish this entry. Nothing is lost as long as the copy is intact: all of it was "+
-			"read and compared before the first original was removed.")
-	case left && o.Begun:
-		p.line(14, "The removal of this entry has begun. Once the reason is dealt with, run the same command again. It goes on with what "+
-			"is left, if anything.")
-	}
 }
 
 // copying prints a line when an entry starts and one when it is done. If live is set, a line in between
@@ -217,13 +143,13 @@ func (c *copying) progress(p apply.Progress) {
 	switch p.Phase {
 	case apply.Started:
 		c.since = time.Now()
+		var start printer
 		if c.removing {
 			c.clear() // the entry before can have ended without Removed
-			_, _ = fmt.Fprintf(c.out, "Comparing the originals and the copy of %s, %s\n  copied %s\n", text.Clean(p.Entry.Place(c.home)), size, text.Clean(p.Entry.Target()))
-			return
+			start.lines(p.Comparing(c.home))
+		} else {
+			start.lines(p.Copying(c.home))
 		}
-		var start printer
-		start.lines(p.Copying(c.home))
 		_, _ = io.WriteString(c.out, start.String())
 	case apply.Copied:
 		c.clear()

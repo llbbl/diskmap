@@ -629,7 +629,9 @@ func TestRemoval_StoppedInAnEntry(t *testing.T) {
 `},
 	} {
 		p := printer{home: "/homes/me"}
-		p.removal(apply.Removal{Left: []apply.Originals{{Move: m, Removed: tc.removed, Begun: true, Err: errors.New("why\x1b")}, {Move: next}}})
+		res := apply.Removal{Left: []apply.Originals{{Move: m, Removed: tc.removed, Begun: true, Err: errors.New("why\x1b")}, {Move: next}}}
+		lines, _ := res.Lines(t.Context(), p.home, res.Left[0].Err)
+		p.lines(lines)
 		total := "no file"
 		if tc.removed.Files > 0 {
 			total = "1 file with 1.0 MiB"

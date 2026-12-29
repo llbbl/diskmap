@@ -30,13 +30,15 @@ type planCheck struct {
 	cancel context.CancelFunc
 	path   string
 	checkResult
-	field *codeField // nil unless the user is about to copy
+	asks     bool // whether the page asks to confirm a copy or a removal
+	removing bool // which of them
 }
 
 type checkResult struct {
-	lines    []apply.Line // the page, nil until it is checked
-	removals []apply.Line // the part of it that a copy changes
-	code     string       // that approves copying the plan as it was checked, empty if there is nothing to copy
+	lines       []apply.Line // the page, nil until it is checked
+	removals    []apply.Line // the part of it about removing originals
+	code        string       // that approves copying the plan as it was checked, empty if there is nothing to copy
+	removalCode string       // that approves deleting the originals in removals, empty if there are none
 }
 
 type (
@@ -96,14 +98,14 @@ func (m *model) dropCheck() {
 	}
 }
 
-// leaveCheck stops a check that runs when another page is shown. A finished one stays, but without a code field.
+// leaveCheck stops a check that runs when another page is shown. A finished one stays, but without its question.
 func (m *model) leaveCheck() {
 	switch v := m.applying; {
 	case v == nil || v.check == nil:
 	case v.check.lines == nil:
 		m.dropCheck()
 	default:
-		v.check.field = nil
+		v.check.asks = false
 	}
 }
 
@@ -130,7 +132,8 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 		if code != "" && checked.Plan != nil {
 			lines = append(lines, planLines(checked.Plan, req.Home)...)
 		}
-		lines = append(lines, approval...)
+		// The viewer can have deleted originals just now.
+		lines = append(lines, slices.DeleteFunc(approval, func(l apply.Line) bool { return l.Text == apply.Untouched })...)
 	}
 	removals := checked.Removals(req.Home, req.Volume)
 	if len(removals) > 0 {
@@ -141,14 +144,13 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 		uses = append(uses, "Press c to copy, which keeps the originals.")
 	}
 	if checked.RemovalCode != "" {
-		const remove = "The viewer never removes originals. That is done with diskmap apply: --remove <code> deletes the originals of what was copied."
-		uses = append(uses, remove)
-		removals = append(removals, apply.Line{}, apply.Line{Text: remove})
+		uses = append(uses, "Press D to delete the originals of what was copied.")
 	}
 	if uses != nil {
+		uses = append(uses, "Nothing starts before you confirm it. The codes are only for diskmap apply.")
 		lines = append(lines, apply.Line{}, apply.Line{Text: strings.Join(uses, " ")})
 	}
-	return checkResult{lines, removals, code}
+	return checkResult{lines, removals, code, checked.RemovalCode}
 }
 
 // problem keeps the lines of an error from apply.Explain.
@@ -189,11 +191,16 @@ func planLines(p *moves.Plan, home string) (lines []apply.Line) {
 func (m *model) applyKey(key string) tea.Cmd {
 	v := m.applying
 	switch {
-	case m.copying != nil:
-		m.copyKey(key)
+	case m.run != nil:
+		m.runKey(key)
 		return nil
+	case v.check != nil && v.check.asks:
+		return m.answer(key)
 	case key == "c" && v.check != nil:
-		m.openCodeField()
+		m.ask(false)
+		return nil
+	case key == "D" && v.check != nil:
+		m.ask(true)
 		return nil
 	case key == "esc" && v.check != nil:
 		m.dropCheck()
@@ -216,15 +223,15 @@ func (m *model) applyKey(key string) tea.Cmd {
 	return nil
 }
 
-// applyAgain repeats the check, or reads the list again. During a copy it does neither.
+// applyAgain repeats the check, or reads the list again. During a copy or removal it does neither.
 func (m *model) applyAgain() tea.Cmd {
 	v := m.applying
 	switch {
-	case m.copies():
+	case m.runs():
 		return nil
-	case m.copying != nil:
-		path := m.copying.path
-		m.copying = nil
+	case m.run != nil:
+		path := m.run.path
+		m.run = nil
 		return m.checkPlan(path)
 	case v.check != nil:
 		return m.checkPlan(v.check.path)
@@ -238,10 +245,10 @@ func (m *model) applyView() (lines []string, focus int, hints string) {
 	v := m.applying
 	hints = "esc back  r read again  ? help  tab next page  q quit"
 	switch {
-	case m.copying != nil:
-		return m.copyView()
-	case v.check != nil && v.check.field != nil:
-		return m.codeView(v.check)
+	case m.run != nil:
+		return m.runView()
+	case v.check != nil && v.check.asks:
+		return m.questionView(v.check)
 	case v.check != nil:
 		return m.checkView(v.check)
 	case !v.listed:
@@ -291,11 +298,14 @@ func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string
 	for _, l := range c.lines {
 		lines = append(lines, m.wrapLine(l)...)
 	}
-	hints = "esc back  ↑↓ scroll  r check again  ? help  q quit"
+	hints = "esc back  ↑↓ scroll  "
 	if c.code != "" {
-		hints = "esc back  ↑↓ scroll  c copy  r check again  ? help  q quit"
+		hints += "c copy  "
 	}
-	return lines, -1, hints
+	if c.removalCode != "" {
+		hints += "D delete originals  "
+	}
+	return lines, -1, hints + "r check again  ? help  q quit"
 }
 
 // wrapLine cuts a Whole line anywhere, because breaking it between words would drop spaces, and names can differ only in those.

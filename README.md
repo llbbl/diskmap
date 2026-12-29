@@ -350,12 +350,13 @@ diskmap tui
   the next age: 90, 180 or 365 days, or `nas_after_days`. Press `p` for the preview of `diskmap plan`: it checks the
   folders on the disk and moves nothing. There, Space leaves a folder out or puts it back, and `s`
   saves the rest of the plan as `--save` does. On the report, press `a` for the saved plans: Enter checks one as
-  `diskmap apply <plan>` does and shows the codes. There, press `c` and type the approval code to copy, as `--approve` does.
-  Esc stops the copy safely, and quitting asks first. To remove the originals, use the command.
+  `diskmap apply <plan>` does. There, press `c` and then `y` to copy, as `--approve` does, or `D` and then `y` to
+  [delete the originals](#remove-the-originals) of what was copied, as `--remove` does. No code has to be typed.
+  Esc stops a copy or a removal safely, and quitting asks first. Originals that are gone by then stay gone.
 - **History** opens earlier scans and compares two of them. Press `c` on one scan and then on another. The one that ended
   first is the old side, and `x` swaps them. Enter on a row shows its folder in Browse, in the scan that has it.
 - **Doctor** checks the setup, and **New scan** scans or imports and then classifies.
-- The viewer never deletes or changes the files you scan, and never runs a cleanup command. Press `?` for all keys.
+- Such a removal is the only way the viewer deletes files you scanned. It never runs a cleanup command. Press `?` for all keys.
 
 ## Protect files and projects
 List what has to stay where it is in the config:

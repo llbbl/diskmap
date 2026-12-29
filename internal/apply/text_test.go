@@ -1,6 +1,8 @@
 package apply
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"os"
 	"slices"
@@ -64,5 +66,34 @@ func TestCheck_Removals(t *testing.T) {
 	}
 	if want := map[string]int{"/drive/away": 1, "/drive/there": 1, "/drive/other": 1}; !maps.Equal(lookups, want) {
 		t.Errorf("lookups %v, want %v", lookups, want)
+	}
+}
+
+func TestRemoval_LinesReturnWhyItEnded(t *testing.T) {
+	t.Parallel()
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	why, one := errors.New("why\x1b"), []Originals{{}}
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		res  Removal
+		err  error
+		want string
+	}{
+		"refused":          {t.Context(), Removal{}, why, `nothing was removed: why\x1b`},
+		"stopped before":   {stopped, Removal{}, context.Canceled, "nothing was removed: stopped: context canceled"},
+		"stopped":          {stopped, Removal{Left: one}, context.Canceled, "stopped before the removal was finished: context canceled"},
+		"left":             {t.Context(), Removal{Gone: one, Left: one}, why, "the removal isn't finished for 1 folder"},
+		"failed at last":   {t.Context(), Removal{Gone: one}, why, `why\x1b`},
+		"stopped too late": {stopped, Removal{Gone: one}, nil, ""},
+	} {
+		lines, err := tc.res.Lines(tc.ctx, "/homes/me", tc.err)
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+		if none := len(tc.res.Gone)+len(tc.res.Left) == 0; got != tc.want || none != (len(lines) == 0) {
+			t.Errorf("%s: %q with %+v, want %q", name, got, lines, tc.want)
+		}
 	}
 }
