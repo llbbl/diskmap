@@ -95,6 +95,16 @@ func (r *Report) Text(s Section) (title string, above, below []string) {
 	case LargeFiles:
 		title = "Large old files: " + savings(r.Total(s, 0), "file")
 		above, below = r.filesText()
+	case Dependencies:
+		title = "Project dependencies"
+	case Output:
+		title = "Build output"
+	case Stores:
+		title = "Shared stores"
+		above = append(above, "Several projects can use these, so they have no owner.")
+	case OtherCaches:
+		title = "Caches"
+		above = append(above, "Every other folder in ~/Library/Caches and ~/.cache is here, also of programs that aren't developer tools.")
 	}
 	return title, above, below
 }
@@ -156,7 +166,7 @@ func (r *Report) More(s Section, shown int) string {
 		return ""
 	}
 	size := text.Size(rest.Allocated)
-	if s != Unclear && s != Review {
+	if s != Unclear && s != Review && !slices.Contains(InventorySections, s) {
 		size = parts(rest)
 	}
 	more := "and " + humanize.Comma(int64(rest.Rows)) + " more, " + size
@@ -166,13 +176,18 @@ func (r *Report) More(s Section, shown int) string {
 	return more
 }
 
-// Age says how old the evidence of a row is, if that is why the row is in its section.
+// Age says how old the evidence of a row is, if that is why the row is in its section, or in an
+// inventory how long the project is idle.
 func (row Row) Age() string {
 	switch row.Section {
 	case Stale:
 		return text.Count(row.IdleDays, "day") + " idle"
 	case Unused, LargeFiles:
 		return text.Count(row.IdleDays, "day") + " old"
+	case Dependencies, Output:
+		if row.Unknown == "" {
+			return "project idle " + text.Count(row.IdleDays, "day")
+		}
 	}
 	return ""
 }

@@ -32,19 +32,24 @@ type Request struct {
 	Files    *FileSearch  // nil leaves LargeFiles empty
 	// Protected finds the path in the config that protects a row. It is nil if there are none.
 	Protected func(path string, filesOnly bool) string
+	Inventory bool // fill InventorySections instead of those for build output and Caches
 }
 
 // Section is a group of rows.
 type Section int
 
 const (
-	Stale      Section = iota // build output of projects that are idle for too long
-	Active                    // build output of the other projects
-	Unclear                   // build output of projects with unknown activity, or without a known owner
-	Caches                    // of tools
-	Unused                    // user data that was not modified for long
-	Review                    // only for a person to decide
-	LargeFiles                // single old files of user data, in folders without a row
+	Stale        Section = iota // build output of projects that are idle for too long
+	Active                      // build output of the other projects
+	Unclear                     // build output of projects with unknown activity, or without a known owner
+	Caches                      // of tools
+	Unused                      // user data that was not modified for long
+	Review                      // only for a person to decide
+	LargeFiles                  // single old files of user data, in folders without a row
+	Dependencies                // packages and environments in projects
+	Output                      // the other build output
+	Stores                      // of tools, whose files several projects use
+	OtherCaches                 // of tools
 	sections
 )
 
@@ -59,7 +64,8 @@ const (
 	NoSpotlight index.Unknown = "not-supported"
 )
 
-// Row is one line of a section. All build output of a project is one row.
+// Row is one line of a section. All build output of a project is one row, or in an inventory one
+// each in Dependencies and Output.
 type Row struct {
 	Scan     string // path of the index, which identifies the scan
 	Section  Section
@@ -80,6 +86,8 @@ type Row struct {
 	Routes   []string      // only in LargeFiles: destinations with a mirror for its folder
 	InUse    bool          // clearing all of this cache slows down work in progress
 	Command  string        // how the tool itself cleans up, if it can
+	Tool     string        // only in Stores and OtherCaches, empty if unknown
+	Inspect  string        // only there: how the tool prints the folder that it uses, if known
 	// Protected is the path in the config that keeps some of the row in place, empty if there is none.
 	Protected string
 
@@ -111,6 +119,7 @@ type Report struct {
 
 	path      string
 	home      string
+	inventory bool
 	reader    *index.Reader
 	atHome    func(path string) bool                   // the home folder or above it
 	protected func(path string, filesOnly bool) string // nil if nothing is
@@ -149,7 +158,7 @@ func Open(ctx context.Context, req Request) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Report{path: req.Path, home: req.Home, protected: req.Protected, reader: reader, Summary: reader.Summary(), lastUsed: req.LastUsed,
+	r := &Report{path: req.Path, home: req.Home, inventory: req.Inventory, protected: req.Protected, reader: reader, Summary: reader.Summary(), lastUsed: req.LastUsed,
 		atHome: classify.HomeOrAbove(req.Home),
 		large:  map[*Row][]index.File{}, files: maxFiles, wait: maxWait}
 	if err = r.Summary.CheckInternal(); err == nil {
@@ -198,10 +207,16 @@ func (r *Report) load(ctx context.Context, search *FileSearch) error {
 			return err
 		}
 	}
+	if r.inventory {
+		r.regroup() // before links are counted, which goes by section too
+	}
 	if err := r.loadFolders(ctx, owners, search); err != nil {
 		return err
 	}
-	for s := range LargeFiles { // which are sorted already
+	for s := range sections {
+		if s == LargeFiles {
+			continue // sorted already
+		}
 		slices.SortFunc(r.rows[s], func(a, b *Row) int {
 			return cmp.Or(cmp.Compare(b.Allocated, a.Allocated), cmp.Compare(a.Dir, b.Dir))
 		})
@@ -299,17 +314,25 @@ func (r *Report) loadBuilds(ctx context.Context, owners map[int64]*Row) error {
 	}); err != nil {
 		return err
 	}
-	rows := map[int64]*Row{}
+	type key struct {
+		project int64
+		section Section // only set in an inventory
+	}
+	rows := map[key]*Row{}
 	if err := each(ctx, func(offset, limit int) ([]index.Tag, error) {
 		return r.reader.Tags(ctx, index.BuildOutput, offset, limit)
 	}, func(t index.Tag) bool {
 		p, owned := projects[t.Project]
-		row := rows[p.Dir]
+		k := key{project: p.Dir}
+		if r.inventory {
+			k.section = inventorySection(t.Kind, t.Rule)
+		}
+		row := rows[k]
 		if row == nil || !owned {
 			row = &Row{Section: Unclear, Category: t.Kind, Dir: t.Dir, Path: t.Path, Unknown: NoOwner}
 			if owned {
 				row.Dir, row.Path, row.Unknown = p.Dir, p.Path, p.Unknown
-				rows[p.Dir] = row
+				rows[k] = row
 				if p.Unknown == "" {
 					r.date(row, p.LastActivity)
 					row.Section = Active
@@ -667,7 +690,8 @@ func (r *Report) countLinksOnce(nodes []node) {
 		r.links[i].dir = tagged(r.links[i].dir)
 	}
 	slices.SortFunc(r.links, func(a, b link) int {
-		return cmp.Or(cmp.Compare(a.dev, b.dev), cmp.Compare(a.ino, b.ino), cmp.Compare(a.row.Dir, b.row.Dir), cmp.Compare(a.dir, b.dir))
+		return cmp.Or(cmp.Compare(a.dev, b.dev), cmp.Compare(a.ino, b.ino), cmp.Compare(a.row.Dir, b.row.Dir),
+			cmp.Compare(a.row.Section, b.row.Section), cmp.Compare(a.dir, b.dir))
 	})
 	kept := r.links[:0]
 	var last link
