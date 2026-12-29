@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
@@ -410,4 +411,104 @@ func (r *Reader) Labels(ctx context.Context, dirs []int64) (map[int64]Label, err
 		return nil, fmt.Errorf("read classification: %w", err)
 	}
 	return labels, nil
+}
+
+// Reclaim estimates the space that removing a selection of folders would free. Clones, snapshots
+// and changes since the scan can make the real figure lower, and the index can't show them.
+type Reclaim struct {
+	Files       int64   // names, so every hard link counts
+	Apparent    int64   // the sizes, with an inode counted once
+	Allocated   int64   // the same for the space in use
+	Reclaimable int64   // Allocated without the inodes that keep a link outside the selection
+	Causes      []Cause // why Reclaimable is unsure, as far as the index can tell
+}
+
+// Cause is one reason for an unsure Reclaim, in the words that Unsure uses.
+type Cause string
+
+const (
+	CauseNoLinkCounts Cause = "the scan doesn't say how many hard links each file has"
+	CauseIncomplete   Cause = "some contents are missing from the scan" // they can add space, or a link that keeps it
+	CauseNotRecorded  Cause = "the index doesn't say which contents are missing"
+	CauseThin         Cause = "some files take up less space than their size, as sparse, compressed and cloud files do"
+)
+
+// Unsure says why the estimate is unsure, or returns "" if nothing is known to make it so.
+func (e Reclaim) Unsure() string {
+	if len(e.Causes) == 0 {
+		return ""
+	}
+	causes := make([]string, len(e.Causes))
+	for i, c := range e.Causes {
+		causes[i] = string(c)
+	}
+	return "Unsure: " + strings.Join(causes, "; ") + "."
+}
+
+// selection is SQL for the selected folders and the inodes in them, even those with a single link
+// there. The scan can store different values for links of one inode that it read at different times.
+const selection = `WITH RECURSIVE sel(id) AS (
+		SELECT value FROM json_each(?1)
+		UNION SELECT d.id FROM sel JOIN dirs d ON d.parent_id = sel.id),
+	own(id) AS (SELECT id FROM sel UNION SELECT value FROM json_each(?2)),
+	links AS (SELECT dev, ino, count(*) AS n, max(nlink) AS nlink, max(size) AS size, max(allocated) AS allocated
+		FROM files WHERE dir_id IN own GROUP BY dev, ino, IIF(ino IS NULL, rowid, 0))
+	`
+
+// Reclaim estimates what removing folders, with everything below them, and the files directly in
+// filesOnly would free. Both are folder IDs and may overlap.
+func (r *Reader) Reclaim(ctx context.Context, folders, filesOnly []int64) (Reclaim, error) {
+	below, err := json.Marshal(folders)
+	if err != nil {
+		return Reclaim{}, err
+	}
+	direct, err := json.Marshal(filesOnly)
+	if err != nil {
+		return Reclaim{}, err
+	}
+	each := func(row func(*sql.Rows) error, query string) error {
+		if err := r.each(ctx, row, selection+query, string(below), string(direct)); err != nil {
+			return fmt.Errorf("estimate reclaimable space: %w", err)
+		}
+		return nil
+	}
+	var e Reclaim
+	var uncounted, thin int64
+	// An import has an inode number for hard links only, so a file without one is a single file.
+	// Symlinks and tiny files can take up no blocks at all, which says nothing.
+	if err := each(func(rows *sql.Rows) error {
+		return rows.Scan(&e.Files, &e.Apparent, &e.Allocated, &e.Reclaimable, &uncounted, &thin)
+	}, `SELECT sum(n), sum(size), sum(allocated), sum(IIF(ino IS NULL OR n >= nlink, allocated, 0)),
+			sum(ino IS NOT NULL AND nlink IS NULL), sum(size > 4096 AND allocated < size)
+		FROM links HAVING count(*) > 0`); err != nil {
+		return Reclaim{}, err
+	}
+	// Without link counts, an inode is free if the selection has every link that the index knows.
+	// This reads all files, so it only runs if there is such an inode.
+	if uncounted > 0 {
+		e.Causes = append(e.Causes, CauseNoLinkCounts)
+		if err := each(func(rows *sql.Rows) error {
+			var free int64
+			err := rows.Scan(&free)
+			e.Reclaimable += free
+			return err
+		}, `SELECT IFNULL(sum(l.allocated), 0) FROM links l
+			JOIN (SELECT dev, ino, count(*) AS n FROM files WHERE ino IS NOT NULL AND nlink IS NULL GROUP BY dev, ino) known
+			ON known.ino = l.ino AND known.dev IS l.dev AND known.n = l.n
+			WHERE l.nlink IS NULL`); err != nil {
+			return Reclaim{}, err
+		}
+	}
+	if r.summary.Missing == nil {
+		e.Causes = append(e.Causes, CauseNotRecorded)
+	} else if err := each(func(*sql.Rows) error {
+		e.Causes = append(e.Causes, CauseIncomplete)
+		return nil
+	}, "SELECT 1 FROM skipped WHERE dir_id IN own LIMIT 1"); err != nil {
+		return Reclaim{}, err
+	}
+	if thin > 0 {
+		e.Causes = append(e.Causes, CauseThin)
+	}
+	return e, nil
 }

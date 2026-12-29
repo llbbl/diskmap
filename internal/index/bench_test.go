@@ -33,3 +33,44 @@ func BenchmarkWrite(b *testing.B) {
 	}
 	b.ReportMetric(rows*float64(b.N)/b.Elapsed().Seconds(), "rows/s")
 }
+
+// BenchmarkReclaim estimates the root of an index with 1M rows, where every third file is one of
+// two hard links.
+func BenchmarkReclaim(b *testing.B) {
+	const rows = 1_000_000
+	w, err := Create(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	var id int64
+	for i := range int64(rows) {
+		f := File{Dir: id, Name: "some-file-name-" + strconv.FormatInt(i, 10) + ".txt", Size: i, Allocated: 4096, Dev: 1, Ino: uint64(rows + i), Nlink: 1}
+		switch i % 7 {
+		case 0:
+			id++
+			err = w.AddDir(Dir{ID: id, Parent: (id + 6) / 8, Name: "folder-" + strconv.FormatInt(id, 10)})
+		case 1, 2:
+			f.Ino, f.Nlink = uint64(id), 2
+			err = w.AddFile(f)
+		default:
+			err = w.AddFile(f)
+		}
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	res, err := w.Finish(Scan{Source: "walk", Roots: []string{"/root"}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	r, err := Open(res.Path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	for b.Loop() {
+		if e, err := r.Reclaim(b.Context(), []int64{1}, nil); err != nil || e.Files != res.Files || e.Reclaimable != res.Allocated {
+			b.Fatalf("%+v, %v, want all of %+v", e, err, res)
+		}
+	}
+}
