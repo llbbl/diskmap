@@ -278,9 +278,14 @@ record is kept twice, as `moves.db` in `data_dir` and next to the config file, w
 support locks. Moves of `rust-targets` are not in it.
 
 `diskmap audit [--full] [move ID]` compares the copies with that record and changes nothing. It looks at names, kinds, sizes, times
-and link targets, and with `--full` it also reads every file, which can take as long as the copy did. The exit code is 1 if it
+and link targets, and with `--full` it also reads every copied file, which can take as long as the copy did. The exit code is 1 if it
 found a problem. A drive that isn't connected is listed as not checked, which alone still gives 0. Extended attributes, which include
 resource forks on macOS, aren't in the record, so matching contents say nothing about them.
+
+It also looks for the originals, but never reads them. It names those that are gone or changed and whose copy isn't as it was
+recorded either. Originals that are still there after a finished removal, or can't be looked at, are a problem too, and so are those
+that are gone before a removal while the drive with their copy isn't connected. If the copy is fine or its drive isn't connected,
+originals that changed since the copy are only listed.
 
 ### Remove the originals
 After that, the archive has the only copy, so look at the copies first. Without a flag, `diskmap apply <plan>` lists what is

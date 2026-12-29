@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func auditMoves(ctx context.Context, args []string, volume volumeLookup, out io.
 	}
 	for _, a := range res.Moves {
 		wrong = wrong || a.Wrong()
-		if !a.Away || a.Wrong() {
+		if !a.Away || a.Wrong() || len(a.Altered) > 0 {
 			p.audited(a, *full)
 		}
 	}
@@ -69,6 +70,9 @@ func (p *printer) away(a apply.Away) {
 	p.WriteString("  Reason: " + text.Clean(a.Err.Error()) + "\n")
 	if a.Moves > 0 {
 		p.line(2, "%s: %s with %s.", unchecked, text.Count(int64(a.Moves), "move"), text.Count(a.Files, "file"))
+	}
+	if a.Alone > 0 {
+		p.line(2, "Originals of %s are not at their source as they were copied, so the only copy may be the one on this drive.", text.Count(int64(a.Alone), "move"))
 	}
 	p.WriteString("\n")
 }
@@ -98,6 +102,27 @@ func (p *printer) audited(a apply.Audited, full bool) {
 	case m.State == moves.Failed:
 		p.line(indent, "The copy was given up, so none of it is expected there.")
 	}
+	are := func(n int64, noun string) string {
+		if n == 1 {
+			return text.Count(n, noun) + " is"
+		}
+		return text.Count(n, noun) + " are"
+	}
+	switch seen := a.Kept + len(a.Altered) + len(a.Unseen); {
+	case m.State == moves.Done:
+		if a.Kept > 0 {
+			whole("Recorded as removed, but " + are(int64(a.Kept), "original") + " still at " + m.Source)
+		}
+	case len(a.Gone) > 0:
+		line := fmt.Sprintf("Originals gone: %d of %d.", len(a.Gone), seen+len(a.Gone))
+		if seen == 0 {
+			line = "None of the originals is at its source now. They can be gone, behind a link, or on a drive that isn't connected."
+		}
+		if a.Away {
+			line += " Their copies were not checked, so keep that drive."
+		}
+		p.line(indent, "%s", line)
+	}
 
 	switch {
 	case a.NoList != nil:
@@ -108,11 +133,7 @@ func (p *printer) audited(a apply.Audited, full bool) {
 			p.line(indent, "Contents match for %s.", text.Count(a.Intact, "file"))
 		}
 	default:
-		are := "are"
-		if a.Intact == 1 {
-			are = "is"
-		}
-		p.line(indent, "%s %s there with the recorded size and time. Contents were not read; use --full.", text.Count(a.Intact, "file"), are)
+		p.line(indent, "%s there with the recorded size and time. Contents were not read; use --full.", are(a.Intact, "file"))
 	}
 	if a.Unproven {
 		p.line(indent, "The drive has no UUID, and nothing on it shows that it is the recorded one. So diskmap can't tell whether this is the same "+
@@ -127,6 +148,14 @@ func (p *printer) audited(a apply.Audited, full bool) {
 		}
 	}
 	at := func(path string) string { return filepath.Join(m.Destination, path) }
+	from := func(path string) string { return filepath.Join(m.Source, path) }
+	lost := a.Lost()
+	list(len(lost), func(i int) string {
+		return "This move has neither the original nor a copy as recorded: " + from(lost[i])
+	})
+	if len(lost) > 0 && !full {
+		p.line(indent, "With --full, contents are compared. Without it, a copy that only has another time is listed here too.")
+	}
 	list(len(a.Missing), func(i int) string { return "Missing: " + at(a.Missing[i]) })
 	list(len(a.Changed), func(i int) string {
 		if a.Rewritten[a.Changed[i]] {
@@ -138,6 +167,10 @@ func (p *printer) audited(a apply.Audited, full bool) {
 	list(len(a.Elsewhere), func(i int) string { return "Link points elsewhere: " + at(a.Elsewhere[i]) })
 	list(len(a.Unreadable), func(i int) string {
 		return "Can't be read: " + at(a.Unreadable[i].Path) + ": " + a.Unreadable[i].Err.Error()
+	})
+	list(len(a.Altered), func(i int) string { return "Original changed or replaced since it was copied: " + from(a.Altered[i]) })
+	list(len(a.Unseen), func(i int) string {
+		return "Original can't be looked at: " + from(a.Unseen[i].Path) + ": " + a.Unseen[i].Err.Error()
 	})
 	p.WriteString("\n")
 }

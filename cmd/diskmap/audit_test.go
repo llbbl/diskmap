@@ -52,6 +52,7 @@ func (a *archive) change(states ...moves.State) {
 const (
 	auditVerified = "              diskmap hasn't removed the originals yet.\n"
 	auditQuick    = " there with the recorded size and time. Contents were\n              not read; use --full.\n"
+	auditLost     = "              This move has neither the original nor a copy as recorded: BASE/home/old/a\n              With --full, contents are compared. Without it, a copy that only\n              has another time is listed here too.\n"
 )
 
 func TestAudit(t *testing.T) {
@@ -66,7 +67,6 @@ func TestAudit(t *testing.T) {
 		"intact": {nil, func(*archive, string) {}, "verified", auditVerified + "              3 files are" + auditQuick, false},
 		"intact in full": {full, func(*archive, string) {}, "verified",
 			auditVerified + "              Contents match for 3 files.\n", false},
-		"done":     {nil, func(a *archive, _ string) { a.change(moves.Removing, moves.Done) }, "done", "              3 files are" + auditQuick, false},
 		"removing": {full, func(a *archive, _ string) { a.change(moves.Removing) }, "removing", "              Removal of the originals was interrupted, unless it is still\n              running. Some may be gone; keep both places. Run diskmap apply on\n              its plan; it prints the command that goes on with the removal.\n              Contents match for 3 files.\n", true},
 		"failed":   {nil, func(a *archive, _ string) { a.change(moves.Failed) }, "failed", "              The copy was given up, so none of it is expected there.\n", false},
 		"leftover": {nil, func(a *archive, copy string) {
@@ -102,6 +102,131 @@ func TestAudit(t *testing.T) {
 				t.Errorf("err = %v", err)
 			}
 		})
+	}
+}
+
+func TestAudit_Originals(t *testing.T) {
+	const (
+		done     = "              2 files are" + auditQuick
+		three    = "              3 files are" + auditQuick
+		removing = "              Removal of the originals was interrupted, unless it is still\n              running. Some may be gone; keep both places. Run diskmap apply on\n              its plan; it prints the command that goes on with the removal.\n"
+	)
+	for name, tc := range map[string]struct {
+		change func(a *archive, source, copy string)
+		state  string
+		want   string
+		wrong  bool
+	}{
+		"verified and changed": {func(a *archive, source, _ string) { a.must(os.Truncate(source+"/a", 1)) }, "verified",
+			auditVerified + three + "              Original changed or replaced since it was copied: BASE/home/old/a\n", false},
+		"verified and one added": {func(a *archive, _, _ string) { a.write("home/old/mine", "x") }, "verified", auditVerified + three, false},
+		"verified and part gone": {func(a *archive, source, _ string) { a.must(os.Remove(source + "/a")) }, "verified",
+			auditVerified + "              Originals gone: 1 of 2.\n" + three, false},
+		"verified and all gone": {func(a *archive, source, _ string) { a.must(os.RemoveAll(source)) }, "verified",
+			auditVerified + "              None of the originals is at its source now. They can be gone,\n              behind a link, or on a drive that isn't connected.\n" + three, false},
+		"done": {func(a *archive, source, _ string) { a.change(moves.Removing, moves.Done); a.must(os.RemoveAll(source)) }, "done", three, false},
+		"done and one still there": {func(a *archive, source, _ string) {
+			a.change(moves.Removing, moves.Done)
+			a.must(os.Remove(source + "/a"))
+		}, "done", "              Recorded as removed, but 1 original is still at BASE/home/old\n" + three, true},
+		"done and the copy misses one": {func(a *archive, source, copy string) {
+			a.change(moves.Removing, moves.Done)
+			a.must(os.RemoveAll(source), os.Remove(copy+"/a"))
+		}, "done", done + auditLost + "              Missing: BASE/drive/old/a\n", true},
+		"done, the copy misses one, and another file has its name": {func(a *archive, source, copy string) {
+			a.change(moves.Removing, moves.Done)
+			a.must(os.RemoveAll(source), os.Remove(copy+"/a"))
+			a.write("home/old/a", "unrelated")
+		}, "done", done + auditLost + "              Missing: BASE/drive/old/a\n              Original changed or replaced since it was copied: BASE/home/old/a\n", true},
+		"removing and part gone": {func(a *archive, source, _ string) {
+			a.change(moves.Removing)
+			a.must(os.Remove(source + "/a"))
+		}, "removing", removing + "              Originals gone: 1 of 2.\n" + three, true},
+		"removing and the copy misses one": {func(a *archive, source, copy string) {
+			a.change(moves.Removing)
+			a.must(os.Remove(source+"/a"), os.Remove(copy+"/a"))
+		}, "removing", removing + "              Originals gone: 1 of 2.\n" + done +
+			auditLost + "              Missing: BASE/drive/old/a\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := archived(t, "old")
+			tc.change(a, a.base+"/home/old", a.base+"/drive/old")
+			out, err := a.audit()
+			want := "     3.0 KiB  ~/old\n              to BASE/drive/old\n              move ID, " + tc.state + "\n" + tc.want + "\nThis audit changed nothing.\n"
+			if out != want {
+				t.Errorf("printed\n%s\nwant\n%s", out, want)
+			}
+			if (err != nil) != tc.wrong || err != nil && err.Error() != "the audit found problems" {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestAudit_OriginalsUnseen(t *testing.T) {
+	a := archived(t, "old")
+	dir := a.base + "/home/old/sub"
+	a.must(os.Chmod(dir, 0))
+	var out strings.Builder // audit can't list that folder
+	err := auditMoves(t.Context(), nil, a.volume, &out)
+	a.must(os.Chmod(dir, 0o755))
+	if want := "              Original can't be looked at: " + dir + "/b: open \"sub\": permission denied\n"; err == nil || !strings.Contains(out.String(), want) {
+		t.Errorf("err = %v, printed\n%s\nwant\n%s", err, out.String(), want)
+	}
+}
+
+func TestAudit_OriginalsGoneAndDriveAway(t *testing.T) {
+	a := archived(t, "old")
+	a.volume = missing
+	a.must(os.RemoveAll(a.base + "/home/old"))
+	away := "The drive for BASE/drive isn't connected, or another one is there.\n  Reason: file does not exist\n  Not checked: 1 move with 3 files.\n" +
+		"  Originals of 1 move are not at their source as they were copied, so the only\n  copy may be the one on this drive.\n\n"
+	out, err := a.audit()
+	want := away + "     3.0 KiB  ~/old\n              to BASE/drive/old\n              move ID, verified\n" + auditVerified +
+		"              None of the originals is at its source now. They can be gone,\n              behind a link, or on a drive that isn't connected. Their copies\n              were not checked, so keep that drive.\n" +
+		"\nThis audit changed nothing.\n"
+	if err == nil || out != want {
+		t.Errorf("err = %v, printed\n%s\nwant\n%s", err, out, want)
+	}
+	a.change(moves.Removing, moves.Done)
+	if out, err := a.audit(); err != nil || out != away+"This audit changed nothing.\n" {
+		t.Errorf("done: err = %v, printed\n%s", err, out)
+	}
+}
+
+func TestAudit_OriginalsAlteredAndDriveAway(t *testing.T) {
+	want := func(state, more string) string {
+		return "The drive for BASE/drive isn't connected, or another one is there.\n  Reason: file does not exist\n  Not checked: 1 move with 3 files.\n" +
+			"  Originals of 1 move are not at their source as they were copied, so the only\n  copy may be the one on this drive.\n\n" +
+			"     3.0 KiB  ~/old\n              to BASE/drive/old\n              move ID, " + state + "\n" + more +
+			"              Original changed or replaced since it was copied: BASE/home/old/a\n" +
+			"              Original changed or replaced since it was copied: BASE/home/old/sub/b\n\nThis audit changed nothing.\n"
+	}
+	a := archived(t, "old")
+	a.volume = missing
+	source := a.base + "/home/old"
+	a.must(os.Truncate(source+"/a", 0), os.Truncate(source+"/sub/b", 0))
+	if out, err := a.audit(); err != nil || out != want("verified", auditVerified) {
+		t.Errorf("verified: err = %v, printed\n%s", err, out)
+	}
+	a.change(moves.Removing, moves.Done)
+	a.must(os.RemoveAll(source))
+	a.write("home/old/a", "new")
+	a.write("home/old/sub/b", "new")
+	if out, err := a.audit(); err != nil || out != want("done", "") {
+		t.Errorf("done: err = %v, printed\n%s", err, out)
+	}
+}
+
+func TestAudit_LostInFull(t *testing.T) {
+	a := archived(t, "old")
+	a.must(os.RemoveAll(a.base+"/home/old"), os.Remove(a.base+"/drive/old/a"), os.Chtimes(a.base+"/drive/old/sub/b", time.Unix(1, 0), time.Unix(1, 0)))
+	const lost = "neither the original nor a copy as recorded: BASE/home/old/"
+	if out, err := a.audit(); err == nil || strings.Count(out, lost) != 2 || strings.Count(out, "is listed here too") != 1 {
+		t.Errorf("quick: err = %v, printed\n%s", err, out)
+	}
+	if out, err := a.audit("--full"); err == nil || strings.Count(out, lost) != 1 || !strings.Contains(out, lost+"a\n") || strings.Contains(out, "--full") {
+		t.Errorf("full: err = %v, printed\n%s", err, out)
 	}
 }
 
