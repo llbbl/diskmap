@@ -2,6 +2,7 @@ package walk
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -857,5 +858,106 @@ func TestReclaim_MatchesTheFilesystem(t *testing.T) {
 	}
 	if want.Files != 6 || !reflect.DeepEqual(got, want) {
 		t.Errorf("Reclaim = %+v, want %+v with 6 files", got, want)
+	}
+}
+
+// query returns the rows of a query with one text column.
+func query(t *testing.T, path, q string) (got []string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	must(t, err)
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query(q)
+	must(t, err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var s string
+		must(t, rows.Scan(&s))
+		got = append(got, s)
+	}
+	must(t, rows.Err())
+	return got
+}
+
+func TestScan_RecordsTheKindOfAFile(t *testing.T) {
+	root := tree(t, "dir/", "file")
+	must(t, os.Chmod(root+"/file", 0o640))
+	must(t, os.Symlink("dir", root+"/link"))
+	must(t, unix.Mkfifo(root+"/pipe", 0o600))
+	res := scan(t, Request{Roots: []string{root}})
+	want := []string{fmt.Sprint("file ", unix.S_IFREG), fmt.Sprint("link ", unix.S_IFLNK), fmt.Sprint("pipe ", unix.S_IFIFO)}
+	if got := query(t, res.Path, "SELECT name || ' ' || mode FROM files ORDER BY name"); !slices.Equal(got, want) {
+		t.Errorf("files = %q, want %q", got, want)
+	}
+	if got := query(t, res.Path, "SELECT name FROM dirs WHERE parent_id = 1"); !slices.Equal(got, []string{"dir"}) {
+		t.Errorf("folders = %q", got)
+	}
+}
+
+func TestScan_DestinationIsRecordedButNotCurrent(t *testing.T) {
+	data := t.TempDir()
+	scan(t, Request{Roots: []string{tree(t, "f")}, DataDir: data})
+	before, err := os.Readlink(data + "/current.db")
+	must(t, err)
+	time.Sleep(2 * time.Millisecond) // index names have millisecond timestamps
+	const staging = ".diskmap-staging"
+	for name, tc := range map[string]struct{ files, want []string }{
+		"without a staging folder": {[]string{"a/f"}, []string{"a/", "a/f"}},
+		"with one":                 {[]string{"a/f", staging + "/ID/data/x"}, []string{staging + "/ excluded", "a/", "a/f"}},
+	} {
+		root, checked := tree(t, tc.files...), 0
+		res := scan(t, Request{Roots: []string{root}, Exclude: []string{root + "/" + staging}, OneFilesystem: true, DataDir: data,
+			Destination: &Destination{Name: "nas", VolumeUUID: "U-1", Recheck: func() error { checked++; return nil }}})
+		if got := paths(t, res, root); !slices.Equal(got, tc.want) || checked != 1 {
+			t.Errorf("%s: index has %q, want %q, checked %d times", name, got, tc.want, checked)
+		}
+		if s := open(t, res.Path).Summary(); s.Destination != "nas" || s.VolumeUUID != "U-1" {
+			t.Errorf("%s: summary = %+v", name, s)
+		}
+		if after, err := os.Readlink(data + "/current.db"); err != nil || after != before {
+			t.Errorf("%s: current.db leads to %q, %v, not to %q", name, after, err, before)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestScan_DestinationThatGoesAwayIsAnError(t *testing.T) {
+	swapped := errors.New("another volume")
+	for name, tc := range map[string]struct {
+		unmount bool
+		recheck error
+		want    error
+	}{
+		"during the walk":           {true, nil, fs.ErrNotExist},
+		"another volume by the end": {false, swapped, swapped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, data, checked := filepath.Join(tree(t, "drive/a/f"), "drive"), t.TempDir(), false
+			_, err := scanHooked(t, t.Context(), Request{Roots: []string{root}, DataDir: data, Destination: &Destination{Name: "nas",
+				Recheck: func() error { checked = true; return tc.recheck }}}, hooked{dir: func(d index.Dir) error {
+				if tc.unmount && d.Name == "a" {
+					return os.Rename(root, root+"-away")
+				}
+				return nil
+			}}, nil)
+			if !errors.Is(err, tc.want) || checked == tc.unmount {
+				t.Errorf("err = %v, want %v, checked %v", err, tc.want, checked)
+			}
+			if left := contents(t, data); len(left) != 0 {
+				t.Errorf("left behind: %v", slices.Collect(maps.Keys(left)))
+			}
+		})
+	}
+}
+
+func TestWorkers_FewerOnAShare(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(16))
+	for want, d := range map[int]*Destination{maxWorkers: nil, shareWorkers: {Name: "nas"}} {
+		if n := (&plan{Request: Request{Destination: d}}).workers(); n != want {
+			t.Errorf("%d workers, want %d", n, want)
+		}
+	}
+	if n := (&plan{Request: Request{Destination: &Destination{Name: "external", Local: true}}}).workers(); n != maxWorkers {
+		t.Errorf("%d workers on a local drive", n)
 	}
 }

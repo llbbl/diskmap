@@ -169,6 +169,7 @@ type jsonScan struct {
 	FinishedAt     *time.Time `json:"finished_at"`
 	FileCount      *int64     `json:"file_count"`
 	AllocatedBytes *int64     `json:"allocated_bytes"`
+	Destination    *string    `json:"destination"`
 }
 
 func historyJSON(scans []history.Scan, used, budget int64, incomplete error) envelope {
@@ -179,6 +180,9 @@ func historyJSON(scans []history.Scan, used, budget int64, incomplete error) env
 		if s.Err == nil {
 			row.FinishedAt = jsonTime(s.Summary.FinishedAt)
 			row.FileCount, row.AllocatedBytes = &s.Summary.Files, &s.Summary.Allocated
+			if s.Summary.Destination != "" {
+				row.Destination = &s.Summary.Destination
+			}
 			for _, root := range s.Summary.Roots {
 				row.Roots = append(row.Roots, newJSONPath(root))
 			}

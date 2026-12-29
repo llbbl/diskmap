@@ -42,8 +42,11 @@ func ownerOf(target, folder string) (owner, error) {
 	return owner{target, fmt.Sprintf("%x-%x", ino, born)}, nil
 }
 
+// StagingIn is the folder in rust_targets that holds the unfinished moves.
+func StagingIn(rustTargets string) string { return filepath.Join(rustTargets, stagingName) }
+
 func (r *runner) stagingEntry(dest string) string {
-	return filepath.Join(r.dest.RustTargets, stagingName, filepath.Base(dest))
+	return filepath.Join(StagingIn(r.dest.RustTargets), filepath.Base(dest))
 }
 
 // createStaging makes an empty entry and flushes its owner file, so that no copy can

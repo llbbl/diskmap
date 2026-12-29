@@ -463,13 +463,21 @@ func (p *planner) destination(name string) *Destination {
 	if d := p.known[name]; d != nil {
 		return d
 	}
-	conf := p.Config.Destinations[name]
-	d := &Destination{Name: name, Root: conf.Root, expected: conf.VolumeUUID}
+	d := Connect(name, p.Config.Destinations[name], p.lookup)
 	p.known[name] = d
-	v, err := p.lookup(d.Root)
+	return d
+}
+
+// Connect looks up the volume of a destination. Problem says why it can't be used, if so.
+func Connect(name string, conf config.Destination, lookup func(root string) (mount.Volume, error)) *Destination {
+	d := &Destination{Name: name, Root: conf.Root, expected: conf.VolumeUUID}
+	v, err := lookup(d.Root)
 	d.update(v, err)
 	return d
 }
+
+// Volume is what the last lookup without a Problem found.
+func (d *Destination) Volume() mount.Volume { return d.volume }
 
 // update takes what a lookup found. A problem stays, because the targets were not all checked.
 func (d *Destination) update(v mount.Volume, err error) {

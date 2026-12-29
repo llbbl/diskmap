@@ -85,6 +85,19 @@ type Summary struct {
 	// if the index doesn't record them, as in those made before version 2, or not all of them, as
 	// in those of version 2 if a file could have been excluded.
 	Missing map[Reason]int64 `json:"missing"`
+	// Destination is the name in the config if this is a scan of a destination, and VolumeUUID the
+	// UUID that it reported, if any.
+	Destination string `json:"destination,omitempty"`
+	VolumeUUID  string `json:"volume_uuid,omitempty"`
+}
+
+// CheckInternal returns an error for a scan of a destination, which has nothing to classify or to
+// move away.
+func (s Summary) CheckInternal() error {
+	if s.Destination == "" {
+		return nil
+	}
+	return fmt.Errorf("this index is a scan of the destination %q and holds no internal files, so classify, report, files and plan can't use it", s.Destination)
 }
 
 // Reader reads one finished index. It is safe for concurrent use.
@@ -220,6 +233,11 @@ func (r *Reader) load() error {
 	}
 	if version >= 4 {
 		if err := r.db.QueryRow("SELECT scan_id FROM scans").Scan(&s.ID); err != nil {
+			return err
+		}
+	}
+	if version >= 5 {
+		if err := r.db.QueryRow("SELECT IFNULL(destination, ''), IFNULL(volume_uuid, '') FROM scans").Scan(&s.Destination, &s.VolumeUUID); err != nil {
 			return err
 		}
 	}

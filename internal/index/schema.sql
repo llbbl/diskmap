@@ -9,7 +9,9 @@ CREATE TABLE scans (
 	exclude TEXT, -- JSON array of paths the scan left out; NULL when the source doesn't say
 	one_filesystem INTEGER, -- 1 if the scan stayed on the filesystem of each root; NULL like exclude
 	allocated INTEGER NOT NULL, -- can be less than the sum over the roots, if they share hard links
-	scan_id TEXT NOT NULL -- random, and the same after the index is classified again
+	scan_id TEXT NOT NULL, -- random, and the same after the index is classified again
+	destination TEXT, -- the name in the config of the scanned destination; NULL for any other scan
+	volume_uuid TEXT -- of that destination, empty if it reports none; NULL like destination
 );
 CREATE TABLE dirs (
 	id INTEGER PRIMARY KEY,
@@ -25,7 +27,8 @@ CREATE TABLE files (
 	mtime INTEGER,
 	dev INTEGER, -- a gdu import has this for hard links below another mount only
 	ino INTEGER, -- a gdu export has this for hard links only
-	nlink INTEGER -- a gdu export never has this
+	nlink INTEGER, -- a gdu export never has this
+	mode INTEGER -- only the file type bits (S_IFMT); a gdu export never has this
 );
 -- Whole subtree. An inode's size counts once per folder; files counts every link.
 CREATE TABLE dir_totals (

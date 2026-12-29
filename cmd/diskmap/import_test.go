@@ -98,6 +98,8 @@ func TestImport_WritesRowsAndTotals(t *testing.T) {
 			[]string{"h3", "a\nb\t\"q\"\\\x01&\ufffd", "link", "raw \ufffd"}},
 		{"hard links", "SELECT concat_ws('|', name, ino, nlink) FROM files WHERE ino IS NOT NULL ORDER BY rowid",
 			[]string{"h1|7", "h2|7", "h3|7"}},
+		{"unknown details", "SELECT count(*) FROM files, scans WHERE mode IS NULL AND destination IS NULL AND volume_uuid IS NULL",
+			[]string{"8"}},
 	} {
 		if got := query(tc.query); !slices.Equal(got, tc.want) {
 			t.Errorf("%s = %q, want %q", tc.name, got, tc.want)

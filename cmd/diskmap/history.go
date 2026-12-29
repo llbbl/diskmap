@@ -94,7 +94,7 @@ func historyProblems(scans []history.Scan, incomplete error) []string {
 	return problems
 }
 
-// groups prints one table, or one for each set of roots if they differ.
+// groups prints one table, or one for each destination and set of roots if they differ.
 func (p *printer) groups(scans []history.Scan) {
 	groups := map[string][]history.Scan{}
 	var titles []string
@@ -122,13 +122,17 @@ func (p *printer) groups(scans []history.Scan) {
 	}
 }
 
-// scanned names the roots of a scan, in the same order for every scan of them.
+// scanned names the roots of a scan, in the same order for every scan of them, and its destination.
 func (p *printer) scanned(s history.Scan) string {
 	roots := slices.Sorted(slices.Values(s.Summary.Roots))
 	for i, root := range roots {
 		roots[i] = text.Clean(text.Short(p.home, root))
 	}
-	return "Scanned " + strings.Join(roots, ", ")
+	title := "Scanned " + strings.Join(roots, ", ")
+	if s.Summary.Destination != "" {
+		title += " as destination " + text.Clean(s.Summary.Destination)
+	}
+	return title
 }
 
 // scans prints a table of scans that have the same roots, apart from those that can't be read.
@@ -140,6 +144,9 @@ func (p *printer) scans(scans []history.Scan) {
 		var tags []string
 		if s.Current {
 			tags = append(tags, "current")
+		}
+		if s.Summary.Destination != "" {
+			tags = append(tags, "destination "+text.Clean(s.Summary.Destination))
 		}
 		if s.Pinned {
 			tags = append(tags, "pinned")

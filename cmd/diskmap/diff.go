@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/diff"
@@ -55,8 +56,8 @@ func printDiff(ctx context.Context, args []string, out io.Writer) error {
 	return err
 }
 
-// indexPair returns the two indexes in args, or else the two whose scans ended last. Links are
-// resolved here, so a scan that ends meanwhile doesn't change what is compared.
+// indexPair returns the two indexes in args, or else the two whose scans ended last, apart from scans
+// of destinations. Links are resolved here, so a scan that ends meanwhile doesn't change what is compared.
 func indexPair(args []string) (before, after string, err error) {
 	switch len(args) {
 	case 0:
@@ -76,8 +77,14 @@ func indexPair(args []string) (before, after string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	all := len(scans)
+	scans = slices.DeleteFunc(scans, func(s history.Scan) bool { return s.Summary.Destination != "" })
 	if len(scans) < 2 {
-		return "", "", fmt.Errorf("a comparison needs two indexes, and data_dir has %d. Make one with \"%s\"", len(scans), usageScan)
+		apart := ""
+		if n := all - len(scans); n > 0 {
+			apart = ", apart from " + text.Count(int64(n), "scan") + " of destinations, which can be compared by name"
+		}
+		return "", "", fmt.Errorf("a comparison needs two indexes, and data_dir has %d%s. Make one with \"%s\"", len(scans), apart, usageScan)
 	}
 	return scans[1].Path, scans[0].Path, nil
 }

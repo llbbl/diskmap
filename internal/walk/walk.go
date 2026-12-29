@@ -23,7 +23,8 @@ const (
 	maxUnreadable = 5    // folders listed in the result
 	// On a 20-core Mac, 20 workers took a fifth longer than 8 and twice the CPU time, because the
 	// kernel serializes much of the work.
-	maxWorkers = 8
+	maxWorkers   = 8
+	shareWorkers = 4 // so that a scan doesn't crowd out everything else on a network share
 )
 
 // queued is how many folders can wait for a free worker. Tests make it smaller.
@@ -35,9 +36,9 @@ var (
 	readNames = (*os.File).Readdirnames
 )
 
-// Scan builds an index of the requested folders and makes it current. See index.Build for
-// how it treats ctx and progress. A system call that hangs, such as on a lost network share
-// or while macOS asks for permission, delays a cancellation until it returns.
+// Scan builds an index of the requested folders and makes it current, unless it is one of a
+// destination. See index.Build for how it treats ctx and progress. A system call that hangs, such
+// as on a lost network share or while macOS asks for permission, delays a cancellation until it returns.
 func Scan(ctx context.Context, req Request, progress func(index.Progress)) (index.Built, error) {
 	p, err := check(req)
 	if err != nil {
@@ -90,6 +91,9 @@ type walker struct {
 func (p *plan) run(ctx context.Context, w writer, c *index.Counts) (index.Scan, []string, error) {
 	scan := index.Scan{Source: "walk", Roots: p.Roots, StartedAt: time.Now().Unix(),
 		Scope: &index.Scope{Exclude: p.Exclude, OneFilesystem: p.OneFilesystem}}
+	if d := p.Destination; d != nil {
+		scan.Destination, scan.VolumeUUID = d.Name, d.VolumeUUID
+	}
 	inner, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
 	k := &walker{plan: p, ctx: inner, fail: fail, w: w, c: c, queue: make(chan folder, queued)}
@@ -99,7 +103,7 @@ func (p *plan) run(ctx context.Context, w writer, c *index.Counts) (index.Scan, 
 	}
 
 	var workers sync.WaitGroup
-	for range min(maxWorkers, max(2, runtime.GOMAXPROCS(0))) {
+	for range p.workers() {
 		workers.Go(func() {
 			for d := range k.queue {
 				k.walk(d)
@@ -129,12 +133,25 @@ func (p *plan) run(ctx context.Context, w writer, c *index.Counts) (index.Scan, 
 			fail(err)
 		}
 	}
+	if d := p.Destination; d != nil && inner.Err() == nil {
+		if err := d.Recheck(); err != nil {
+			fail(err)
+		}
+	}
 	scan.FinishedAt = time.Now().Unix()
 	if ctx.Err() != nil {
 		return scan, nil, ctx.Err()
 	}
 	slices.Sort(k.unreadable)
 	return scan, k.unreadable, context.Cause(inner)
+}
+
+func (p *plan) workers() int {
+	most := maxWorkers
+	if p.Destination != nil && !p.Destination.Local {
+		most = shareWorkers
+	}
+	return min(most, max(2, runtime.GOMAXPROCS(0)))
 }
 
 // stat fails if the folder is no longer the one that was checked.
@@ -250,7 +267,7 @@ func (k *walker) read(d folder) (subs []folder) {
 			}
 			size := st.Blocks * 512
 			k.send(k.w.AddFile(index.File{Dir: d.num, Name: name, Size: st.Size, Allocated: size,
-				Mtime: seconds(st.Mtim), Dev: uint64(st.Dev), Ino: st.Ino, Nlink: uint64(st.Nlink)}))
+				Mtime: seconds(st.Mtim), Dev: uint64(st.Dev), Ino: st.Ino, Nlink: uint64(st.Nlink), Mode: uint32(st.Mode) & unix.S_IFMT}))
 			files++
 			allocated += size
 		}

@@ -80,6 +80,20 @@ and times are read. No file is opened, so nothing in cloud storage gets download
   stopping it, waits for your answer. Full Disk Access avoids that; `diskmap doctor` checks it.
 - An index from this version can't be opened by an earlier diskmap. Older indexes still open here.
 
+To see what is already on an external drive or a network share, scan a destination from the config:
+
+```sh
+diskmap scan --destination nas
+```
+
+- This writes nothing on the destination outside `data_dir`, in case you keep that there. It is refused unless the drive or
+  share is connected and, if `volume_uuid` is set, is the right one. If that changes during the scan, no index is made.
+- The index is a list of names, sizes and times, only as new as the scan. It doesn't say that a copy is intact.
+- It covers the whole `root`, without other drives mounted below it, `data_dir`, unfinished copies in `.diskmap-staging` and
+  what `scan.exclude` lists.
+- `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `plan` and `classify` refuse it. `diskmap history`
+  shows it as `destination nas`, the viewer can browse it, and `diskmap diff` compares it if you name it.
+
 ### Import a gdu scan
 Build the index from a [gdu](https://github.com/dundee/gdu) export:
 
@@ -444,6 +458,7 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
 - These work: `scan`, `classify`, `report`, `files`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
   ext4, xfs or btrfs drive.
 - `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
+- `scan --destination` is refused, because diskmap can't check which drive or share is mounted.
 - diskmap can't check which drive is mounted, so make sure that it is the right one before you use `rust-targets --apply`.
 - It builds and passes CI on Ubuntu (amd64, ext4), but hasn't been used on real hardware. xfs, btrfs, network shares and arm64
   are untried.

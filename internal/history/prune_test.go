@@ -425,3 +425,71 @@ func TestPreview_UnknownCurrentScan(t *testing.T) {
 		t.Errorf("within the budget: %v", err)
 	}
 }
+
+func TestPreview_KeepsTheNewestScansOfADestinationToo(t *testing.T) {
+	dir := t.TempDir()
+	const archive = "/mnt/archive"
+	listed := func(end int64) string {
+		t.Helper()
+		time.Sleep(2 * time.Millisecond) // file names have millisecond timestamps
+		w, err := index.Create(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.AddDir(index.Dir{ID: 1, Name: archive}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := w.Finish(index.Scan{Source: "walk", Roots: []string{archive}, FinishedAt: end, Destination: "nas", VolumeUUID: "U-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Path
+	}
+	current := scanned(t, dir, 5, "/home/me") // the oldest of its folders, and current until the next one
+	oldest := listed(1)
+	scanned(t, dir, 20, "/home/me")
+	listed(100)
+	scanned(t, dir, 30, "/home/me")
+	listed(200) // the newest of all scans
+	p, err := Preview(dir, 1)
+	if err != nil || !slices.Equal(deletes(p), []string{oldest, current}) {
+		t.Fatalf("%q, %v, want %q and %q", deletes(p), err, oldest, current)
+	}
+	if _, n, err := Prune(t.Context(), dir, 1, p.Code); err != nil || n != 2 {
+		t.Fatalf("deleted %d, %v", n, err)
+	}
+	scans, err := All(dir)
+	i := slices.IndexFunc(scans, func(s Scan) bool { return s.Path == oldest })
+	if err != nil || i < 0 || !scans[i].Pruned || scans[i].Summary.Destination != "nas" || scans[i].Summary.VolumeUUID != "U-1" {
+		t.Errorf("%+v, %v", scans, err)
+	}
+}
+
+func TestPreview_KeepsDestinationsAtTheSamePathApart(t *testing.T) {
+	dir := t.TempDir()
+	add := func(name string, end int64) string {
+		t.Helper()
+		time.Sleep(2 * time.Millisecond) // file names have millisecond timestamps
+		w, err := index.Create(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.AddDir(index.Dir{ID: 1, Name: "/mnt/backup"}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := w.Finish(index.Scan{Source: "walk", Roots: []string{"/mnt/backup"}, FinishedAt: end, Destination: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Path
+	}
+	add("", 5)
+	add("odd", 10)
+	oldest := add("even", 20)
+	add("even", 30)
+	add("even", 40)
+	scanned(t, dir, 50, "/home/me")
+	if p, err := Preview(dir, 1); err != nil || !slices.Equal(deletes(p), []string{oldest}) {
+		t.Errorf("%q, %v, want %q", deletes(p), err, oldest)
+	}
+}

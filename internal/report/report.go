@@ -152,7 +152,10 @@ func Open(ctx context.Context, req Request) (*Report, error) {
 	r := &Report{path: req.Path, home: req.Home, protected: req.Protected, reader: reader, Summary: reader.Summary(), lastUsed: req.LastUsed,
 		atHome: classify.HomeOrAbove(req.Home),
 		large:  map[*Row][]index.File{}, files: maxFiles, wait: maxWait}
-	if r.Classification, err = reader.Classification(); err == nil {
+	if err = r.Summary.CheckInternal(); err == nil {
+		r.Classification, err = reader.Classification()
+	}
+	if err == nil {
 		r.RulesChanged = r.Rules != req.Rules
 		for _, root := range r.Summary.Roots {
 			r.BelowHome = r.BelowHome || classify.BelowHome(req.Home, root)

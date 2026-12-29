@@ -79,6 +79,9 @@ func Run(ctx context.Context, req Request, progress func(Progress)) (Result, err
 	}
 
 	summary := r.Summary()
+	if err := summary.CheckInternal(); err != nil {
+		return Result{}, err
+	}
 	res := Result{Path: req.Path, Classification: index.Classification{EvaluatedAt: req.Now, AsOf: req.Now, Rules: req.Rules}}
 	if end := summary.FinishedAt; !end.IsZero() && end.Before(req.Now) {
 		res.AsOf = end
