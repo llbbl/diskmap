@@ -113,14 +113,22 @@ func TestPlan_PrintsConnectedDestinations(t *testing.T) {
 		Entries: []plan.Entry{{Source: "/homes/me/a", DestinationName: "nas", Destination: "/drive/a", Kind: plan.Files, Files: 2,
 			Logical: 1 << 30, Allocated: 2 << 30, Needs: 3 << 30, IdleDays: 400, Reason: "Because.", Warnings: []string{"careful"}}}})
 	for _, want := range []string{
-		"\nTo nas at /drive: 1 folder, needs 3.0 GiB\n  It has 50 GiB free now.\n     2.0 GiB  400 days old  ~/a (only the files directly in it)\n",
+		"\nTo nas at /drive: 1 folder, needs 3.0 GiB\n  It has 50 GiB free now.\n  Removing the originals later would free about 2.0 GiB on the source.\n     2.0 GiB  400 days old  ~/a (only the files directly in it)\n",
 		"\n              2 files, 2.0 GiB allocated. Because.\n              Warning: careful.\n",
 		"\n  Warning: not enough room. It has 2.0 GiB free, and 1.0 GiB must stay free.",
-		"\nUndecided, because contents or usable file times are missing: 1 folder\n",
+		"\nUndecided, because contents or usable file times are missing: 1 folder\n\nTogether: needs 7.0 GiB at the destinations, would free about 2.0 GiB on the\nsource.\nClones, snapshots and later changes can make that less.\nNothing was moved just now.",
 	} {
 		if !strings.Contains(p.String(), want) {
 			t.Errorf("%q is missing in\n%s", want, p.String())
 		}
+	}
+}
+
+func TestPlan_PrintsNoTotalWithoutEntries(t *testing.T) {
+	p := printer{home: "/home/me"}
+	p.plan(&plan.Plan{})
+	if got := p.String(); !strings.Contains(got, "\n"+plan.Nothing+"\n\nNothing was moved just now.") || strings.Contains(got, "would free") {
+		t.Errorf("printed\n%s", got)
 	}
 }
 

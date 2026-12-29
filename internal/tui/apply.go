@@ -175,6 +175,7 @@ func planLines(p *moves.Plan, home string) (lines []apply.Line) {
 		add(0, "")
 		whole(0, p.Title(d))
 		add(2, d.Status())
+		add(2, p.Frees(d))
 		for _, e := range p.To(d) {
 			whole(2, e.Line(home))
 			whole(14, e.Target())
@@ -184,7 +185,9 @@ func planLines(p *moves.Plan, home string) (lines []apply.Line) {
 		}
 	}
 	add(0, "")
-	add(0, moves.Note)
+	for _, line := range append(p.Total(), moves.Note) {
+		add(0, line)
+	}
 	return lines
 }
 

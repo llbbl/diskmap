@@ -294,7 +294,7 @@ func (m *model) previewBlocks() (blocks []block) {
 		title := wrapped(0, kept.Title(&moves.Destination{Name: d.Name, Root: d.Root}))
 		for _, now := range kept.Destinations {
 			if now.Name == d.Name {
-				title = append(wrapped(0, kept.Title(now)), wrapped(2, now.Status())...)
+				title = append(wrapped(0, kept.Title(now)), wrapped(2, now.Status(), kept.Frees(now))...)
 			}
 		}
 		blocks = append(blocks, block{lines: title, title: true, gap: true})
@@ -325,7 +325,7 @@ func (m *model) previewBlocks() (blocks []block) {
 	if note := p.UnjudgedNote(); note != "" {
 		end = append(wrapped(0, note), "")
 	}
-	end = append(end, wrapped(0, moves.Note)...)
+	end = append(end, wrapped(0, append(kept.Total(), moves.Note)...)...)
 	switch {
 	case v.saving:
 		end = append(end, wrapped(0, "Saving the plan… Leaving this page stops it.")...)
