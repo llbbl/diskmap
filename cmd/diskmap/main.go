@@ -32,14 +32,14 @@ import (
 
 const (
 	usageApply       = "diskmap apply <plan> [--approve code | --remove code]"
-	usageAudit       = "diskmap audit [--full] [move ID]"
+	usageAudit       = "diskmap audit [--full] [--json] [move ID]"
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [--json] [old.db new.db]"
 	usageDoctor      = "diskmap doctor [--json]"
 	usageFiles       = "diskmap files [--days N] [--all] [--json] [index]"
 	usageHistory     = "diskmap history [--json]"
 	usageImport      = "diskmap import <gdu.json>"
-	usageMoves       = "diskmap moves"
+	usageMoves       = "diskmap moves [--json]"
 	usagePin         = "diskmap pin <scan>"
 	usagePlan        = "diskmap plan [--all] [--save] [index]"
 	usagePrune       = "diskmap prune [--remove code]"
@@ -58,7 +58,7 @@ func main() {
 			})
 		},
 		"audit": func(args []string) error {
-			return stoppable(func(ctx context.Context) error { return auditMoves(ctx, args, mount.Lookup, os.Stdout) })
+			return withJSONError(os.Stdout, "audit", args, stoppable(func(ctx context.Context) error { return auditMoves(ctx, args, mount.Lookup, os.Stdout) }))
 		},
 		"classify": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return classifyIndex(ctx, args, os.Stdout) })
@@ -76,8 +76,10 @@ func main() {
 		"import": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return importGDU(ctx, args, os.Stdout) })
 		},
-		"moves": func(args []string) error { return listMoves(args, os.Stdout) },
-		"pin":   func(args []string) error { return pinScan(args, true, os.Stdout) },
+		"moves": func(args []string) error {
+			return withJSONError(os.Stdout, "moves", args, listMoves(args, os.Stdout))
+		},
+		"pin": func(args []string) error { return pinScan(args, true, os.Stdout) },
 		"plan": func(args []string) error {
 			return stoppable(func(ctx context.Context) error {
 				return printPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)

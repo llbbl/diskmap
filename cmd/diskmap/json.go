@@ -38,6 +38,8 @@ const (
 	codeRules       = "rules-changed"
 	codeBelowHome   = "below-home"
 	codeUnprotected = "protection-unchecked"
+	codeRecord      = "record-problem"
+	codeDrive       = "drive-unavailable"
 )
 
 // envelope is everything that a command prints with --json. The types in this file are never
@@ -84,6 +86,11 @@ type usageError struct{ error }
 
 func (e usageError) Unwrap() error { return e.error }
 
+// shownError marks an error of a command that has already printed an envelope.
+type shownError struct{ error }
+
+func (e shownError) Unwrap() error { return e.error }
+
 func jsonFlag(flags *flag.FlagSet) *bool {
 	return flags.Bool("json", false, "print one JSON object instead of text")
 }
@@ -113,6 +120,15 @@ func withJSONError(out io.Writer, command string, args []string, err error) erro
 	if err == nil || errors.Is(err, flag.ErrHelp) || !wantsJSON(args) {
 		return err
 	}
+	if _, ok := errors.AsType[shownError](err); ok {
+		return err
+	}
+	// If this can't be written either, err is still the one to show.
+	_ = writeJSON(out, envelope{Command: command, Status: statusError, Error: errorJSON(err)})
+	return err
+}
+
+func errorJSON(err error) *jsonMessage {
 	code := codeFailed
 	if _, ok := errors.AsType[usageError](err); ok {
 		code = codeUsage
@@ -121,9 +137,7 @@ func withJSONError(out io.Writer, command string, args []string, err error) erro
 	} else if errors.Is(err, index.ErrUnclassified) {
 		code = codeUnclassified
 	}
-	// If this can't be written either, err is still the one to show.
-	_ = writeJSON(out, envelope{Command: command, Status: statusError, Error: &jsonMessage{code, err.Error()}})
-	return err
+	return &jsonMessage{code, err.Error()}
 }
 
 type jsonHistory struct {

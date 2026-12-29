@@ -1,6 +1,6 @@
 # JSON output
 
-`diskmap report`, `files`, `diff`, `history` and `doctor` take `--json`, for use in scripts. It goes before other arguments:
+`diskmap report`, `files`, `diff`, `history`, `moves`, `audit` and `doctor` take `--json`, for use in scripts. It goes before other arguments:
 
 ```sh
 diskmap history --json | jq '.data.used_bytes'
@@ -157,6 +157,89 @@ Each row has `path`, `allocated_bytes`, `protected_by` and `message` as in `repo
 Warnings: `reversed` (the first index is the newer one), `old-not-recorded` and `new-not-recorded` (the index doesn't say what its scan left out),
 `excludes-changed`, `filesystems-changed` (only one scan stayed on one filesystem), `other-drive` (a drive could be mounted in a scanned folder)
 and `hard-links` (rows don't add up to the overall change).
+
+## moves
+`moves` is a list of the copies made from plans, the newest first. Moves of `rust-targets` are not in it. Each has:
+
+- `id`, for `diskmap audit`, and `started_at`: when the copy began
+- `original` and `copy`: a `{"path"}` each, of the folder that was copied and of its copy
+- `files_only`: only the files directly in the folder were copied, not the folders in it
+- `size_bytes`: the length of its files and links, not what they take up on the disk
+- `state`: how far the move got, as it was recorded then
+
+| State | Meaning |
+|---|---|
+| `copying` | The copy began. It is still running or was interrupted |
+| `verified` | The copy was checked when it was made, and no removal of the originals was begun |
+| `failed` | The copy was given up |
+| `removing` | A removal of the originals began. It is still running or was interrupted, so some can be gone |
+| `done` | The removal of the originals finished |
+
+No state says that the copy is still there or intact. This command doesn't look at the files, so use `audit` before you rely on a copy.
+
+The warning `record-problem` means that the two files with the record of moves are not both readable and the same. Then the list can lack
+moves or be behind. This also happens while a move is running.
+
+## audit
+| Field | Value |
+|---|---|
+| `compared_by` | `size-and-time`, or `contents` with `--full`. Without `--full` no contents were read, so a match doesn't mean that they are intact |
+| `unavailable_drives` | Destinations whose drive isn't connected or was replaced by another one, or the system can't tell which drive is there |
+| `moves` | The audited moves, the newest first. One on an unavailable drive is only listed if there is something to report about it |
+
+`status` is `problems` if a finding has the level `fail`, if a drive left during the audit, or if there is a `record-problem` as in `moves`.
+The exit code is then 1, as for an error, so use `status` to tell them apart.
+`status` is still `ok` if a drive was unavailable from the start, even if it has the only copy after a finished removal.
+
+To conclude that your copies are fine, check all of this:
+
+- `status` is `ok` and `unavailable_drives` is empty
+- each move that you expect is in `moves`, and its `match_count` is not null. Without any record of moves, for example with another
+  `data_dir`, the result is `ok` with empty lists
+- `compared_by` is `contents`, if you want to know that the contents are intact
+
+Extended attributes are never compared.
+
+Warnings: `record-problem` as in `moves`, and `drive-unavailable`, one for each of `unavailable_drives`.
+
+Each unavailable drive has:
+
+- `path`, and `message`: why it can't be used
+- `left_during_audit`: false if it was unavailable from the start
+- `move_count` and `file_count`: the finished copies that were not, or not fully, compared, and their files
+- `maybe_only_copy_count`: moves with originals that are gone or changed, so the only copy may be on this drive
+
+Each move has `id`, `state`, `original`, `copy`, `files_only` and `size_bytes` as in `moves`, and:
+
+- `drive_available`: if false, nothing is known about the copy, nor whether there are leftovers of it. If the drive left during the audit,
+  what was found there before was dropped
+- `match_count`: regular files that match the record by `compared_by`. Findings also count folders and links, so the numbers don't have to
+  add up. It is null if there is no result of a comparison, because the drive is unavailable, the state is `copying` or `failed`, or there is
+  a finding `record-unusable`
+- `findings`: empty if there is nothing to report. Without an available drive, that says nothing about the copy
+
+Each finding has `kind`, `level` (`fail` for a problem, otherwise `warn`), `message`, `total_count`, `truncated` and `rows`: the first 10 paths, each with
+`path`, `message` (a reason, or empty) and `change`. `total_count` is 0 if the finding is about the move as a whole. If `rows` has fewer paths, `truncated` is true.
+
+| Kind | Meaning |
+|---|---|
+| `copy-interrupted` | The copy is still running or was interrupted. A row is the folder with its leftovers. Missing files can still be in there, so keep it |
+| `removal-interrupted` | The removal of the originals is still running or was interrupted. Keep both places |
+| `original-still-there` | Originals that were recorded as removed. It has no rows |
+| `original-not-found` | Originals that are not at their place, of the `original_count` that the move had. It has no rows. They can be gone, behind a link or on a drive that isn't connected. The level is `fail` if the state is `verified` and the drive with the copy is unavailable |
+| `record-unusable` | The record of this move can't be read or was changed, so nothing was compared |
+| `drive-not-identified` | Files are missing, but the drive has no UUID and can be another one, so they may not be lost |
+| `neither-intact` | Neither the original nor the copy is as recorded. Without `--full`, a copy that only has another time is listed too, so that doesn't mean it is lost |
+| `missing` | Not at the destination |
+| `changed` | Changed at the destination. `change` is `contents` (same size, other contents, only with `--full`) or `size-time-or-kind` (one of these is different, or its folder was replaced. The contents can be different too) |
+| `time-changed` | The contents or link target match, and only the time is different |
+| `other-link-target` | A link at the destination that points elsewhere |
+| `unreadable` | Can't be read at the destination |
+| `original-changed` | The original was changed or replaced since it was copied |
+| `original-unreadable` | The original can't be looked at, so it may or may not be there |
+
+`original_count` is null in the other kinds, and `change` is null in their rows. A path can be in more than one finding.
+A `.DS_Store` file that is missing, or has another size, time or contents, is not reported, because Finder changes these as it likes.
 
 ## What stays the same
 - While `schema` is the same, fields, codes and other fixed values are only added. Ignore those that you don't know.
