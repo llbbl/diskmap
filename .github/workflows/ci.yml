@@ -128,3 +128,16 @@ jobs:
       - *go
       - *isolate
       - *race
+
+  linux-e2e:
+    name: Linux — end to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *go
+      - *isolate
+      - name: Build the program
+        run: go build -o "$RUNNER_TEMP/diskmap" ./cmd/diskmap
+      - name: Run it on made-up files
+        run: ./scripts/e2e-linux.sh "$RUNNER_TEMP/diskmap"

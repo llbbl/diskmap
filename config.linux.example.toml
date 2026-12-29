@@ -1,0 +1,38 @@
+# For Linux. Copy to ~/.config/diskmap/config.toml (or set DISKMAP_CONFIG) and edit.
+
+# Index database and scan exports.
+data_dir = "~/diskmap-data"
+
+[scan]
+roots = ["~"]
+one_filesystem = true   # the default; false also scans drives and shares mounted below a root
+# Leave ~/.cache in, because the report lists the tool caches in it.
+exclude = []            # such as ["~/.local/share/Trash"]
+
+# These are scanned and reported, but diskmap never moves them, anything in them or a folder that
+# holds them, and never moves anything into them. A project is its folder.
+[protect]
+paths = []              # such as ["~/Documents/taxes", "~/Projects/app"]
+
+[rules]
+stale_days = 90         # build output is stale when its project is untouched this long
+nas_after_days = 365    # user data unused this long is offered for archive storage
+min_unused_size = "1 GiB"   # smaller folders of unused user data are left out; needs a unit
+
+# What the scans kept in data_dir may take up. More only gives a warning. To delete old ones: diskmap prune
+[history]
+budget = "10 GiB"       # needs a unit; 0 means no limit
+
+# Fast external drive for things still in use.
+[destinations.external]
+# diskmap can't check on Linux which drive this is, so there is no volume_uuid here. Make sure it is the right one.
+root = "/mnt/external"
+# The drive must be mounted at root and have ext4, xfs or btrfs.
+rust_targets = "/mnt/external/rust-target"
+
+# Archive storage, such as a NAS share. diskmap apply doesn't work on Linux, so nothing is copied there.
+[destinations.nas]
+root = "/mnt/archive"
+[destinations.nas.mirror]
+"~/Downloads" = "/mnt/archive/Downloads"
+"~/Documents" = "/mnt/archive/Documents"

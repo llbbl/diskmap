@@ -1,7 +1,7 @@
 # diskmap
 
-Index a Mac's disk into SQLite, find what is taking space, and move what you don't use
-to slower storage, with a log of every move.
+Index the disk of a Mac or a Linux computer into SQLite, find what is taking space, and move what
+you don't use to slower storage, with a log of every move. [Linux](#linux) can't do all of it.
 
 Status: planning. See the GitHub issues for the roadmap.
 
@@ -438,8 +438,16 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
   folder of your own, like a custom `GOMODCACHE` or a usual folder that is a link to another drive, so protecting that
   doesn't take the command away from the tool's other folders.
 
+## Linux
+- These work: `scan`, `classify`, `report`, `files`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
+  ext4, xfs or btrfs drive.
+- `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
+- diskmap can't check which drive is mounted, so make sure that it is the right one before you use `rust-targets --apply`.
+- It builds and passes CI on Ubuntu (amd64, ext4), but hasn't been used on real hardware. xfs, btrfs, network shares and arm64
+  are untried.
+
 ## Config
-Copy `config.example.toml` to `~/.config/diskmap/config.toml` and edit it.
+Copy `config.example.toml`, or on Linux `config.linux.example.toml`, to `~/.config/diskmap/config.toml` and edit it.
 Real paths belong there, not in this repo.
 
 ## Development
