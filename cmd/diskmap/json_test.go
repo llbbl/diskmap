@@ -198,14 +198,14 @@ func TestJSON_Doctor(t *testing.T) {
 			rows + `,{"level":"fail","subject":"data_dir","message":"is not set","fix":"Set data_dir."}`},
 	} {
 		var out strings.Builder
-		result, code := doctorJSON(tc.findings)
+		result, code := doctorJSON(tc.findings, nil)
 		if err := writeJSON(&out, result); err != nil {
 			t.Fatal(err)
 		}
 		if code != tc.code {
 			t.Errorf("%s: exit code %d, want %d", tc.status, code, tc.code)
 		}
-		want := `{"schema":1,"command":"doctor","status":"` + tc.status + `","data":{"findings":[` + tc.rows + `]},"warnings":[],"error":null}` + "\n"
+		want := `{"schema":1,"command":"doctor","status":"` + tc.status + `","data":{"findings":[` + tc.rows + `],"links":null},"warnings":[],"error":null}` + "\n"
 		if out.String() != want {
 			t.Errorf("printed\n%swant\n%s", &out, want)
 		}
@@ -223,7 +223,7 @@ func TestJSON_DoctorFindsAProblem(t *testing.T) {
 		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)
 	}
 	want = `{"schema":1,"command":"doctor","status":"problems","data":{"findings":[{"level":"fail","subject":"config","message":` +
-		quoted(t, "there is no config file at "+path) + `,"fix":"` + fix + `"}]},"warnings":[],"error":null}` + "\n"
+		quoted(t, "there is no config file at "+path) + `,"fix":"` + fix + `"}],"links":null},"warnings":[],"error":null}` + "\n"
 	out, stderr, code := diskmap(t, "doctor", "--json")
 	if out != want || stderr != "" || code != 1 {
 		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)

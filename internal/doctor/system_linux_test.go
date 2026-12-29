@@ -16,7 +16,7 @@ func TestRun_RealProbes(t *testing.T) {
 	write(t, conf, fmt.Sprintf("[destinations.mounted]\nroot = '/dev'\n[destinations.plain]\nroot = %q\n", folder))
 	t.Setenv("DISKMAP_CONFIG", conf)
 	var out bytes.Buffer
-	if code := run(&out, system()); code != 1 {
+	if code := Report(&out, findings(system())); code != 1 {
 		t.Errorf("exit code %d, want 1", code)
 	}
 	for _, want := range []string{
