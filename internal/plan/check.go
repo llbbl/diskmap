@@ -135,7 +135,7 @@ func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 	if path, err := filepath.Abs(old.Index); err != nil || path != old.Index {
 		return nil, Refused{"The path of its index was changed to " + old.Index + ". " + makeNew}
 	}
-	req.Index, req.File = old.Index, nil
+	req.Index, req.File, req.checking = old.Index, nil, true
 	made, err := Make(ctx, req)
 	switch {
 	case ctx.Err() != nil:

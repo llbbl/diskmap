@@ -26,6 +26,7 @@ const (
 
 type jsonPlan struct {
 	jsonPlanned
+	AlreadyThere   jsonSeen       `json:"already_there"`
 	NotPlanned     jsonNotPlanned `json:"not_planned"`
 	UndecidedCount int            `json:"undecided_count"`
 	SavedPlan      *jsonPath      `json:"saved_plan"`
@@ -63,6 +64,37 @@ type jsonEntry struct {
 	Warnings       []jsonMessage `json:"warnings"`
 }
 
+type jsonSeen struct {
+	TotalCount int           `json:"total_count"`
+	ComparedBy string        `json:"compared_by"`
+	Message    string        `json:"message"`
+	Rows       []jsonSeenRow `json:"rows"`
+}
+
+type jsonSeenRow struct {
+	Original       jsonPath      `json:"original"`
+	FilesOnly      bool          `json:"files_only"`
+	Target         jsonPath      `json:"target"`
+	Destination    string        `json:"destination"`
+	LengthBytes    int64         `json:"length_bytes"`
+	AllocatedBytes int64         `json:"allocated_bytes"`
+	FileCount      int64         `json:"file_count"`
+	AgeDays        int64         `json:"age_days"`
+	Warnings       []jsonMessage `json:"warnings"`
+}
+
+// jsonCompared has the counts of plan.Comparison.
+type jsonCompared struct {
+	ComparedBy     string `json:"compared_by"`
+	FileCount      int64  `json:"file_count"`
+	ThereCount     int64  `json:"there_count"`
+	DifferingCount int64  `json:"differing_count"`
+	NewCount       int64  `json:"new_count"`
+	LinkCount      int64  `json:"differing_link_count"`
+	OtherCount     int64  `json:"missing_link_or_folder_count"`
+	ExtraCount     int64  `json:"only_there_count"`
+}
+
 type jsonNotPlanned struct {
 	TotalCount int             `json:"total_count"`
 	Truncated  bool            `json:"truncated"`
@@ -77,22 +109,30 @@ type jsonCandidate struct {
 	Reason         string         `json:"reason"`
 	LastUseUnknown *index.Unknown `json:"last_use_unknown"`
 	Message        string         `json:"message"`
+	AtTarget       *jsonCompared  `json:"at_target"`
 }
 
 // planJSON has the same rows as printer.plan. saved is empty if the plan was not saved.
 func planJSON(made *plan.Plan, all bool, saved string) envelope {
 	planned, warnings := plannedJSON(made)
-	data := jsonPlan{jsonPlanned: planned, NotPlanned: jsonNotPlanned{TotalCount: len(made.Undecided), Rows: []jsonCandidate{}}, UndecidedCount: made.Unjudged}
+	data := jsonPlan{jsonPlanned: planned, AlreadyThere: jsonSeen{len(made.Seen), bySizeAndTime, made.SeenNote(), []jsonSeenRow{}}, NotPlanned: jsonNotPlanned{TotalCount: len(made.Undecided), Rows: []jsonCandidate{}}, UndecidedCount: made.Unjudged}
 	if saved != "" {
 		path := newJSONPath(saved)
 		data.SavedPlan = &path
+	}
+	for _, e := range made.Seen {
+		data.AlreadyThere.Rows = append(data.AlreadyThere.Rows, jsonSeenRow{newJSONPath(e.Source), e.Kind == plan.Files, newJSONPath(e.Destination), e.DestinationName, e.Logical, e.Allocated, e.Files, e.IdleDays, warningsJSON(e)})
 	}
 	for i, c := range made.Undecided {
 		if i == topRows && !all {
 			data.NotPlanned.Truncated = true
 			break
 		}
-		data.NotPlanned.Rows = append(data.NotPlanned.Rows, jsonCandidate{newJSONPath(c.Path), c.FilesOnly, c.Allocated, c.IdleDays, whyCode(c), orNull(c.Unknown), c.Reason()})
+		row := jsonCandidate{newJSONPath(c.Path), c.FilesOnly, c.Allocated, c.IdleDays, whyCode(c), orNull(c.Unknown), c.Reason(), nil}
+		if f := c.Found; f != nil {
+			row.AtTarget = &jsonCompared{bySizeAndTime, f.Files(), f.There, f.Differing, f.New, f.Links, f.Others, f.Extra}
+		}
+		data.NotPlanned.Rows = append(data.NotPlanned.Rows, row)
 	}
 	return envelope{Command: "plan", Status: statusOK, Data: data, Warnings: warnings}
 }
@@ -127,11 +167,15 @@ func plannedJSON(made *plan.Plan) (data jsonPlanned, warnings []jsonMessage) {
 }
 
 func entryJSON(e plan.Entry) jsonEntry {
-	row := jsonEntry{newJSONPath(e.Source), e.Kind == plan.Files, newJSONPath(e.Destination), e.Logical, e.Allocated, e.Files, jsonTime(e.Newest), e.IdleDays, e.Reason, []jsonMessage{}}
+	return jsonEntry{newJSONPath(e.Source), e.Kind == plan.Files, newJSONPath(e.Destination), e.Logical, e.Allocated, e.Files, jsonTime(e.Newest), e.IdleDays, e.Reason, warningsJSON(e)}
+}
+
+func warningsJSON(e plan.Entry) []jsonMessage {
+	list := []jsonMessage{}
 	for _, w := range e.Warnings {
-		row.Warnings = append(row.Warnings, jsonMessage{warnCode(w), w})
+		list = append(list, jsonMessage{warnCode(w), w})
 	}
-	return row
+	return list
 }
 
 func warnCode(warning string) string {

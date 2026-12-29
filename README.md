@@ -264,7 +264,12 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
 - Only unused user data from the report whose last use is known is planned. Each folder is checked again on the disk, without
   opening a file. One that changed, now belongs to a project, holds something in `scan.exclude` or something
   [protected](#protect-files-and-projects), is partly in the cloud,
-  or has something at its target already is listed for you to decide, with the reason.
+  or has something at its target already is listed for you to decide, with the reason. The
+  exception is a folder that is at its target in full.
+- If something is at the target, it is compared by names, sizes and times, never by contents. A folder that is there in full is
+  listed as "Already at the destination, not verified" and left out of the plan. Otherwise you see how many files are there,
+  differ or are new. That takes one lookup for each file, which can be slow on a network share. It proves no copy, so
+  keep the originals. If diskmap made the copy itself, `diskmap moves` says whether it was verified.
 - A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
   Destinations of the same total size are counted together, because they could share their space.
 - If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.

@@ -44,7 +44,8 @@ type Request struct {
 	// Freed is what the caller removes before it copies, by the total size of the volume. It counts as free.
 	Freed map[uint64]int64
 
-	only *Entry // the only one to look for, or nil for all
+	only     *Entry // the only one to look for, or nil for all
+	checking bool   // a saved plan, which can't have an entry whose target is taken, so nothing is compared
 }
 
 // Plan is what could be moved. The fields without a JSON name are only for the preview.
@@ -58,6 +59,9 @@ type Plan struct {
 	Destinations []*Destination `json:"destinations"` // only those of entries
 	Entries      []Entry        `json:"entries"`
 
+	// Seen has what is already at its target, by names, kinds, sizes and times. The contents were not compared, so
+	// this is a reason not to copy it, and never one to remove an original.
+	Seen         []Entry     `json:"-"`
 	Undecided    []Candidate `json:"-"`
 	Unjudged     int         `json:"-"` // large folders with missing contents or times, which the report can't name
 	About        string      `json:"-"` // what the ages refer to
@@ -124,6 +128,8 @@ type Candidate struct {
 	report.Row
 	Why     string
 	Indexed string // the path in the index, which can be another one for the same folder than Path
+
+	Found *Comparison // with what is at its target, or nil if nothing was compared
 }
 
 var errLarge = errors.New("a file over 100 MB was added, removed or replaced since its last use was looked up")
@@ -237,7 +243,11 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 			if err := p.add(ctx, &row); ctx.Err() != nil {
 				return nil, ctx.Err()
 			} else if err != nil {
-				p.Undecided = append(p.Undecided, Candidate{Row: row, Why: err.Error(), Indexed: indexed})
+				c := Candidate{Row: row, Why: err.Error(), Indexed: indexed}
+				if t, ok := errors.AsType[*takenError](err); ok {
+					c.Found = t.found
+				}
+				p.Undecided = append(p.Undecided, c)
 			}
 		}
 		if len(rows) < index.MaxPage {
@@ -248,7 +258,27 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 	if err := p.refresh(ctx); err != nil {
 		return nil, err
 	}
+	p.confirm()
 	return p.Plan, nil
+}
+
+// confirm keeps in Seen only what is on a volume that is still the right one.
+func (p *planner) confirm() {
+	looked := slices.Clone(p.Destinations) // by refresh
+	p.Seen = slices.DeleteFunc(p.Seen, func(e Entry) bool {
+		d := p.known[e.DestinationName]
+		if !slices.Contains(looked, d) {
+			looked = append(looked, d)
+			d.update(p.lookup(d.Root))
+		}
+		if d.Problem == "" {
+			return false
+		}
+		row := e.row()
+		row.Dir, row.Allocated = e.Dir, e.Allocated
+		p.Undecided = append(p.Undecided, Candidate{Row: row, Why: "its target can't be checked: " + d.Problem, Indexed: e.Indexed})
+		return true
+	})
 }
 
 // loadConfig finds out which folders the paths in the config lead to.
@@ -400,7 +430,19 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 		if d.volume.Device == from.id.dev {
 			return fmt.Errorf(WhySameVolume+"%s", d.Name)
 		}
-		if err := checkTarget(ctx, d, e); err != nil {
+		err := checkTarget(ctx, d, e)
+		if t, ok := errors.AsType[*takenError](err); ok && t.folder && !p.checking && p.checkWay(e) == nil {
+			c, failed := compare(ctx, d, e, found.in)
+			if failed != nil && !errors.Is(failed, errUnclear) {
+				return fmt.Errorf("its target can't be checked: %w", failed)
+			}
+			if c != nil && c.whole() {
+				p.Seen = append(p.Seen, e)
+				return nil
+			}
+			t.found = c
+		}
+		if err != nil {
 			return err
 		}
 		if err := p.checkWay(e); err != nil {

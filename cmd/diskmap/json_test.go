@@ -419,6 +419,8 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"plan", "| `several-mirrors` |", whyOf(plan.WhySeveralMirrors + "a, b"), "several-mirrors"},
 		{"plan", "| `same-volume` |", whyOf(plan.WhySameVolume + "nas"), "same-volume"},
 		{"plan", "| `target-taken` |", whyOf(plan.WhyTargetTaken + "/mnt/nas/a"), "target-taken"},
+		{"plan", "| `already_there` |", bySizeAndTime, "size-and-time"},
+		{"plan", "- `compared_by`: ", bySizeAndTime, "size-and-time"},
 		{"plan", "| `excluded` |", whyOf("it contains /home/me/a" + plan.WhyExcluded), "excluded"},
 		{"plan", "| `protected` |", whyOf("it contains /home/me/a" + plan.WhyProtected), "protected"},
 		{"plan", "| `other` |", whyOf("a new reason"), "other"},

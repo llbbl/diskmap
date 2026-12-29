@@ -24,8 +24,8 @@ import (
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
-// Tolerance is how far a time may be off, because some filesystems round it.
-const Tolerance = 2e9
+// Tolerance is the one that a plan compares with.
+const Tolerance = plan.Tolerance
 
 // maxSeconds is the last second that a record in nanoseconds can hold.
 const maxSeconds = math.MaxInt64/1_000_000_000 - 1
@@ -864,7 +864,4 @@ func lostAttributes(want, got map[string][sha256.Size]byte) (lost []string) {
 	return lost
 }
 
-func apart(a, b unix.Timespec) bool {
-	d := a.Nano() - b.Nano()
-	return d > Tolerance || d < -Tolerance
-}
+func apart(a, b unix.Timespec) bool { return plan.Apart(a, b) }
