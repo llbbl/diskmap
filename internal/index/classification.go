@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -305,6 +306,59 @@ func (r *Reader) EachIn(ctx context.Context, dir int64, fn func(Entry) error) er
 	}, fmt.Sprintf(`SELECT id, name, 0, NULL, 0, %s FROM dirs WHERE parent_id IS NULLIF(?, 0)
 		UNION ALL
 		SELECT 0, name, size, mtime, %s, '' FROM files WHERE dir_id = ?`, r.reason, r.mode), dir, dir)
+}
+
+// Sized is a regular file whose size at least one other regular file has too.
+type Sized struct {
+	Dir, Size int64
+	Name      string
+	Dev, Ino  uint64 // Ino is 0 if unknown
+}
+
+// EachSameSize calls fn for every regular file with a recorded time and at least that many bytes whose size occurs
+// more than once, the largest first. Hard links are separate files here, and come one after the other.
+// It covers what is below folders, or everything if there are none.
+func (r *Reader) EachSameSize(ctx context.Context, folders []int64, least int64, fn func(Sized) error) error {
+	from, args, err := below(folders, "size >= ? AND mtime IS NOT NULL", least)
+	if err != nil {
+		return err
+	}
+	return r.each(ctx, func(rows *sql.Rows) error {
+		var f Sized
+		var dev, ino int64 // SQLite has no unsigned integers
+		if err := rows.Scan(&f.Dir, &f.Name, &f.Size, &dev, &ino); err != nil {
+			return err
+		}
+		f.Dev, f.Ino = uint64(dev), uint64(ino)
+		return fn(f)
+	}, "SELECT dir_id, name, size, IFNULL(dev, 0), IFNULL(ino, 0) "+from+
+		" AND size IN (SELECT size "+from+" GROUP BY size HAVING count(*) > 1) ORDER BY size DESC, dev, ino, dir_id, name", append(args, args...)...)
+}
+
+// EmptyFiles counts the regular files without contents below folders, or all if there are none. An inode
+// counts once.
+func (r *Reader) EmptyFiles(ctx context.Context, folders []int64) (n int64, err error) {
+	from, args, err := below(folders, "size = 0")
+	if err != nil {
+		return 0, err
+	}
+	err = r.each(ctx, func(rows *sql.Rows) error { return rows.Scan(&n) },
+		"SELECT count(*) FROM (SELECT 1 "+from+" GROUP BY dev, ino, IIF(ino IS NULL, rowid, 0))", args...)
+	return n, err
+}
+
+// below is SQL for the regular files below folders that match a condition.
+func below(folders []int64, where string, args ...any) (string, []any, error) {
+	from := fmt.Sprintf("FROM files WHERE mode = %d AND %s", unix.S_IFREG, where)
+	if len(folders) == 0 {
+		return from, args, nil
+	}
+	ids, err := json.Marshal(folders)
+	if err != nil {
+		return "", nil, err
+	}
+	return from + ` AND dir_id IN (WITH RECURSIVE sel(id) AS (SELECT value FROM json_each(?)
+		UNION SELECT d.id FROM sel JOIN dirs d ON d.parent_id = sel.id) SELECT id FROM sel)`, append(args, string(ids)), nil
 }
 
 // EachUnusual calls fn for every file without a time, with several hard links, larger than

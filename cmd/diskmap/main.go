@@ -40,6 +40,7 @@ const (
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [--json] [old.db new.db]"
 	usageDoctor      = "diskmap doctor [--links [--all]] [--json]"
+	usageDuplicates  = "diskmap duplicates [--min-size SIZE] [--json] [folder...]"
 	usageFiles       = "diskmap files [--days N] [--all] [--json] [index]"
 	usageHistory     = "diskmap history [--json]"
 	usageImport      = "diskmap import <gdu.json>"
@@ -73,6 +74,9 @@ func main() {
 			return withJSONError(os.Stdout, "diff", args, stoppable(func(ctx context.Context) error { return printDiff(ctx, args, os.Stdout) }))
 		},
 		"doctor": func(args []string) error { return withJSONError(os.Stdout, "doctor", args, checkSetup(args)) },
+		"duplicates": func(args []string) error {
+			return withJSONError(os.Stdout, "duplicates", args, stoppable(func(ctx context.Context) error { return printDuplicates(ctx, args, os.Stdout) }))
+		},
 		"files": func(args []string) error {
 			return withJSONError(os.Stdout, "files", args, stoppable(func(ctx context.Context) error { return printFiles(ctx, args, report.Spotlight(), os.Stdout) }))
 		},
@@ -118,6 +122,7 @@ func main() {
 			usageClassify,
 			usageDiff,
 			usageDoctor,
+			usageDuplicates,
 			usageFiles,
 			usageHistory,
 			usageImport,

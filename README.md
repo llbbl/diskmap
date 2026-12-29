@@ -255,6 +255,20 @@ Large old files: 1 file, 10 GiB
   compared, so a mirror that is written in another case or leads through a link isn't recognized. `diskmap plan` moves
   folders, not single files.
 
+### Files with the same size
+Files with the same contents have the same size. This counts the files that could be duplicates. It only reads the current index and opens no file:
+
+```sh
+diskmap duplicates                       # files of 1 MiB or more
+diskmap duplicates --min-size "100 MB"   # only larger ones
+diskmap duplicates ~/Documents ~/Music   # only below these folders, compared with each other
+```
+
+- The same size alone doesn't make a file a duplicate, so don't delete anything because of it.
+- A file with several hard links counts once. Empty files have a count of their own. Symlinks and files without a recorded time are left out,
+  and so is what the scan could not read.
+- Scans of destinations aren't used. It needs a scan made by this version or a later one, as `present` does.
+
 ### Plan
 Preview which unused user data could go to archive storage. This never moves, changes or removes your files:
 
@@ -370,7 +384,7 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
   also after a scan or import. Nothing is deleted on its own.
-- For scripts, `report`, `files`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
+- For scripts, `report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
   `apply` and `prune` do so only for the check and the preview.
 
 Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
@@ -482,7 +496,7 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
   doesn't take the command away from the tool's other folders.
 
 ## Linux
-- These work: `scan`, `classify`, `report`, `files`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
+- These work: `scan`, `classify`, `report`, `files`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
   ext4, xfs or btrfs drive.
 - `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
 - `scan --destination` is refused, because diskmap can't check which drive or share is mounted. So `present` has nothing to compare with.
