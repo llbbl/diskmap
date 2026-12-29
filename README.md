@@ -93,7 +93,7 @@ diskmap scan --destination nas
 - The index is a list of names, sizes and times, only as new as the scan. It doesn't say that a copy is intact.
 - It covers the whole `root`, without other drives mounted below it, `data_dir`, unfinished copies in `.diskmap-staging` and
   what `scan.exclude` lists.
-- `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `plan` and `classify` refuse it. `diskmap history`
+- `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `dev`, `plan` and `classify` refuse it. `diskmap history`
   shows it as `destination nas`, the viewer can browse it, and `diskmap diff` compares it if you name it.
 
 Then see which files of your mirrored folders are listed there. Without `--check`, this only reads the two indexes, so the drive or share can be away:
@@ -214,6 +214,19 @@ User data that may be unused: 1 folder, 12 GiB
   now, not from the scan, and aren't stored.
 - Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the
   report says so and shows the command that applies the new ones.
+
+### Developer tooling
+See what developer tools keep on the disk and which project it belongs to. This only reads the index, and says what is there, not
+what could go:
+
+```sh
+diskmap dev          # the current index, the 10 largest rows of each category
+diskmap dev --all    # every row
+```
+
+- It lists project dependencies, build output, stores that several projects share, and caches. The total counts each file once, also
+  if it has hard links in a store and in projects. Clones can't be seen, so with pnpm, uv or bun the total can be too high.
+- Installed toolchains aren't listed yet. Stores and caches are only looked for in their default places.
 
 ### Large old files
 The report judges the files directly in a folder as a group, so one new file next to an old video hides the video. This lists
@@ -384,7 +397,7 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
   also after a scan or import. Nothing is deleted on its own.
-- For scripts, `report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
+- For scripts, `report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
   `apply` and `prune` do so only for the check and the preview.
 
 Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
@@ -496,7 +509,7 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
   doesn't take the command away from the tool's other folders.
 
 ## Linux
-- These work: `scan`, `classify`, `report`, `files`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
+- These work: `scan`, `classify`, `report`, `files`, `dev`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
   ext4, xfs or btrfs drive.
 - `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
 - `scan --destination` is refused, because diskmap can't check which drive or share is mounted. So `present` has nothing to compare with.

@@ -1,6 +1,6 @@
 # JSON output
 
-`diskmap report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` take `--json`, for use in scripts. It goes before other arguments:
+`diskmap report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` take `--json`, for use in scripts. It goes before other arguments:
 
 ```sh
 diskmap history --json | jq '.data.used_bytes'
@@ -134,8 +134,8 @@ Each row has `path`, `allocated_bytes`, `protected_by` (`{"path"}` from the conf
 - `used_recently` and `changed_recently`: left out for a recent use, or because a large file changed since the scan
 - `undecided_count`: folders not judged, because contents or file times are missing
 
-Warnings of `report` and `files`: `scan-end-unknown`, `rules-changed` (the config has other rules than the index), `below-home` (the scan started
-below the home folder, so user data could belong to a project above it) and `protection-unchecked` (a path that the config protects can't be
+Warnings of `report`, `files` and `dev`: `scan-end-unknown`, `rules-changed` (the config has other rules than the index), `below-home` (the scan started
+below the home folder, so user data could belong to a project above it. In `dev`, stores and caches outside the scanned folder also show as none) and `protection-unchecked` (a path that the config protects can't be
 checked, so rows are marked by its name only).
 
 ## files
@@ -154,6 +154,38 @@ checked, so rows are marked by its name only).
 
 Each row has `path`, `allocated_bytes`, `protected_by` and `message` as in `report`, and `modified_at`, `age_days`, `last_used_at`, `last_use_unknown` and
 `mirror_destinations`. That lists the destinations with a mirror for the folder, also for a protected file. Only a single one is a route.
+
+## dev
+What developer tools keep on the disk. It says what is there and who owns it, not what could go.
+
+| Field | Value |
+|---|---|
+| `index`, `finished_at`, `ages_until` | As in `report` |
+| `rules` | `stale_days`, as stored in the index |
+| `total` | `allocated_bytes` of all sections, `shared_with_stores_bytes` and `unsure` |
+| `dependencies` | Section: `node_modules` and `venv` folders, one row for each project |
+| `build_output` | Section: the other build output, one row for each project |
+| `stores` | Section: folders of tools whose files several projects use |
+| `caches` | Section: all other caches. Every other folder in `~/Library/Caches` and `~/.cache` is here, also of programs that aren't developer tools |
+| `toolchains` | Always null for now. Installed toolchains come in a later version |
+| `maybe_unused` | Always null for now. What may be unused comes in a later version |
+
+The sections are like those of `report`, without `estimate`. A file with several hard links counts once in the total of a section and once in `total`, but it is in the size of
+each row that has it. So the sections can add up to more than `total`. `shared_with_stores_bytes` is the part of `dependencies` that is hard links to files in `stores`.
+
+`unsure` lists why `total` is unsure: `incomplete` or `not-recorded` as in `report`, and `clones-unknown` whenever there are `dependencies`: `pnpm`, `uv` or `bun` can have cloned
+files into projects. The index doesn't show clones, so they count in every place.
+
+Each row has `path`, `allocated_bytes`, `protected_by`, `message`, `files_only` and `incomplete` as in `report`, and:
+
+- `holds`: the names of the rules that found it. In `dependencies` and `build_output` they are as in `report`, and in the other sections it is the name of the tool, `other` for a
+  folder of another program, or `files` for files next to such folders
+- `tool`: null in `dependencies` and `build_output`, and if it isn't known. In `stores` it is `bun`, `cargo`, `go-mod`, `gradle`, `nuget`, `pnpm` or `uv`, and in `caches` `go-build`, `npm` or `poetry-envs`
+- `owner`: `{"path"}` of the project. `path` is then the same, and only the folders in `holds` are counted. It is null if `owner_unknown` is `no-owner`, and then `path` is the folder itself.
+  Both are null in `stores` and `caches`, which have no owner
+- `last_activity_at` and `idle_days` of the owner. `activity_unknown` says why they are null, as in `report`. All three are null without an owner
+- `newest_file_at`: in `stores` and `caches`, or null if it isn't known. A store full of old files can still be in use
+- `inspect`: a command that prints which folder the tool is set to use, or null. That can be another one than `path`, because only the default places are looked for
 
 ## diff
 | Field | Value |
