@@ -174,12 +174,12 @@ type planner struct {
 // Make checks the rows of unused user data on the disk and returns what could be moved. It
 // changes nothing, reads no file contents and follows no links in the folders it checks.
 func Make(ctx context.Context, req Request) (*Plan, error) {
-	return wait(ctx, func() (*Plan, error) { return prepare(ctx, req) })
+	return Wait(ctx, func() (*Plan, error) { return prepare(ctx, req) })
 }
 
-// wait returns soon after ctx is cancelled. A call to a lost network share can't be interrupted, so
+// Wait returns soon after ctx is cancelled. A call to a lost network share can't be interrupted, so
 // work can be left behind and must only read.
-func wait[T any](ctx context.Context, work func() (T, error)) (value T, err error) {
+func Wait[T any](ctx context.Context, work func() (T, error)) (value T, err error) {
 	type result struct {
 		value T
 		err   error
@@ -476,6 +476,16 @@ func Connect(name string, conf config.Destination, lookup func(root string) (mou
 	return d
 }
 
+// Recheck returns why the volume that Connect found can't be used any more, or "". The total size isn't
+// compared, because that of a share can change during a long scan.
+func (d *Destination) Recheck(lookup func(root string) (mount.Volume, error)) string {
+	now := Connect(d.Name, config.Destination{Root: d.Root, VolumeUUID: d.expected}, lookup)
+	if now.Problem == "" && (now.VolumeUUID != d.VolumeUUID || now.volume.Device != d.volume.Device) {
+		return ProblemSwapped
+	}
+	return now.Problem
+}
+
 // Volume is what the last lookup without a Problem found.
 func (d *Destination) Volume() mount.Volume { return d.volume }
 
@@ -511,7 +521,7 @@ func (p *Plan) refresh(ctx context.Context) error {
 		volume mount.Volume
 		err    error
 	}
-	all, err := wait(ctx, func() ([]found, error) {
+	all, err := Wait(ctx, func() ([]found, error) {
 		var all []found
 		for _, d := range p.Destinations {
 			v, err := p.lookup(d.Root)

@@ -39,7 +39,7 @@ func (r Refused) Error() string { return strings.Join(r, "\n") }
 
 // Read reads a saved plan, but checks only its form.
 func Read(ctx context.Context, path string) (*File, error) {
-	f, err := wait(ctx, func() (*File, error) { return read(path) })
+	f, err := Wait(ctx, func() (*File, error) { return read(path) })
 	if err != nil && ctx.Err() == nil {
 		return nil, fmt.Errorf("%s can't be used as a plan: %w", path, err)
 	}

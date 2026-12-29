@@ -47,7 +47,7 @@ const (
 	usageMoves       = "diskmap moves [--json]"
 	usagePin         = "diskmap pin <scan>"
 	usagePlan        = "diskmap plan [--all] [--save] [--json] [index]"
-	usagePresent     = "diskmap present [--all] [--json] [destination]"
+	usagePresent     = "diskmap present [--check] [--all] [--json] [destination]"
 	usagePrune       = "diskmap prune [--json | --remove code]"
 	usageReport      = "diskmap report [--all] [--json] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
@@ -93,7 +93,7 @@ func main() {
 			}))
 		},
 		"present": func(args []string) error {
-			return withJSONError(os.Stdout, "present", args, stoppable(func(ctx context.Context) error { return printPresent(ctx, args, os.Stdout) }))
+			return withJSONError(os.Stdout, "present", args, stoppable(func(ctx context.Context) error { return printPresent(ctx, args, mount.Lookup, os.Stdout, os.Stderr) }))
 		},
 		"prune": func(args []string) error {
 			return withJSONError(os.Stdout, "prune", args, stoppable(func(ctx context.Context) error { return pruneHistory(ctx, args, os.Stdout) }))
@@ -306,13 +306,8 @@ func scanDestination(ctx context.Context, cfg *config.Config, name string, volum
 		return unusable(d.Problem)
 	}
 	recheck := func() error {
-		now := plan.Connect(name, conf, volume)
-		// The total size isn't compared, because that of a share can change during a long scan.
-		if now.Problem == "" && (now.VolumeUUID != d.VolumeUUID || now.Volume().Device != d.Volume().Device) {
-			now.Problem = plan.ProblemSwapped
-		}
-		if now.Problem != "" {
-			return unusable(now.Problem)
+		if problem := d.Recheck(volume); problem != "" {
+			return unusable(problem)
 		}
 		return nil
 	}
