@@ -308,8 +308,9 @@ Without `--save`, nothing is written. With it, the plan file is the same as with
 | `index`, `finished_at`, `ages_until` | As in `report` |
 | `needed_bytes`, `reclaimable_bytes` | The sums over all destinations |
 | `destinations` | The destinations that folders would go to |
+| `already_there` | Old folders that are already at their target, not verified. They are not in the plan: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all |
 | `not_planned` | Old folders that a person has to decide on: `total_count`, `truncated` and `rows`, the first 10, or all with `--all` |
-| `undecided_count` | As in `report`: folders not judged. They are in neither list |
+| `undecided_count` | As in `report`: folders not judged. They are in none of these lists |
 | `saved_plan` | `{"path"}` of the plan file with `--save`, otherwise null |
 
 Each destination has `name`, `path`, `message` and:
@@ -329,6 +330,10 @@ Each entry has `original` and `copy` (where it would go), `files_only`, `message
 - `warnings`: a list of `{"code", "message"}`. The codes are `hard-linked-files` (files are hard links to each other, which not every drive can store) and `links-left-out`
   (links and special files directly in the folder would not be copied)
 
+Each row of `already_there` has `original` and `target` (where it is), `destination` (the name in the config), `files_only`, `length_bytes`, `allocated_bytes`, `file_count`, `age_days` and `warnings` as in an entry.
+Each file in it is there with the same size and a time at most 2 seconds off. Each folder is there too, and each link with the same target. If `files_only` is true, that is only so for the files directly in the folder,
+and `links-left-out` says if links or special files there were not compared. All this is no proof of a copy, so never remove an original because of it.
+
 Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_days` from the index, `message`, `last_use_unknown` as in `report`, and `reason`:
 
 | Reason | Meaning |
@@ -342,11 +347,22 @@ Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_d
 | `protected` | The same for something that the config protects, or its target is there |
 | `other` | Anything else, such as a change since the scan. Only `message` says what |
 
+`at_target` in such a row is null, or what is at the target if its reason is `target-taken`. It is also null for that reason if a comparison would not be clear, such as with a link in place of a folder. It has:
+
+- `compared_by`: `size-and-time`, because the contents were not compared
+- `file_count`: the files in the original folder, which is the sum of the next three
+- `there_count`: those that are there with the same size and time
+- `differing_count`: those with another size or time there, or with something else in their place
+- `new_count`: those that are not there
+- `differing_link_count`: links that point elsewhere there, or have something else in their place
+- `missing_link_or_folder_count`: links and folders that are not there
+- `only_there_count`: items at the target that the original folder doesn't have. Always 0 if `files_only` is true
+
 Warnings: `scan-end-unknown` and `rules-changed` as in `report`, and one for each `problem`: `not-enough-room`, or `drive-unavailable` for all others.
 
 `status` is `ok` for every plan that could be made. Don't conclude from it that the plan can be saved. A plan without entries, with a `problem` or with `rules-changed` can't be,
 but there are other reasons too, such as an index without a scan ID. Only `--save` tells for sure.
-An empty plan doesn't mean that there is nothing old. See `not_planned` and `undecided_count`.
+An empty plan doesn't mean that there is nothing old. See `already_there`, `not_planned` and `undecided_count`.
 If saving fails, `data` is null, also for the plan itself.
 
 ## apply

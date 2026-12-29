@@ -3,6 +3,8 @@ package plan
 import (
 	"fmt"
 
+	"github.com/dustin/go-humanize"
+
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/text"
 )
@@ -102,6 +104,23 @@ func Allocated(entries []Entry) (total int64) {
 	return total
 }
 
+// SeenTitle is the title above Seen, or "" if there is nothing.
+func (p *Plan) SeenTitle() string {
+	if len(p.Seen) == 0 {
+		return ""
+	}
+	return "Already at the destination, not verified: " + text.Count(int64(len(p.Seen)), "folder")
+}
+
+// SeenNote is what to say about Seen. It must not read as if an original could go.
+func (p *Plan) SeenNote() string {
+	what := "these folders are"
+	if len(p.Seen) == 1 {
+		what = "this folder is"
+	}
+	return "This check did not compare the contents, so " + what + " left out of the plan. Keep the originals. If diskmap made the copy itself, diskmap moves says whether it was verified."
+}
+
 // UndecidedTitle is the title above Undecided, or "" if there are none.
 func (p *Plan) UndecidedTitle() string {
 	if len(p.Undecided) == 0 {
@@ -131,9 +150,49 @@ func (e Entry) Line(home string) string { return line(e.row(), max(e.Logical, e.
 // Target says where an entry would go.
 func (e Entry) Target() string { return "to " + e.Destination }
 
+// SeenAt says where an entry in Plan.Seen is, and what to know about it.
+func (e Entry) SeenAt() []string {
+	return append([]string{"at " + e.Destination + " on " + e.DestinationName + ", " + text.Count(e.Files, "file")}, e.warned()...)
+}
+
+// String says how much of the source is there.
+func (c *Comparison) String() string {
+	are := func(n int64) string {
+		if n == 1 {
+			return " is "
+		}
+		return " are "
+	}
+	differ := " differ"
+	if c.Differing == 1 {
+		differ = " differs"
+	}
+	said := "By size and time, " + humanize.Comma(c.There) + " of " + text.Count(c.Files(), "file") + are(c.There) + "already there, " +
+		humanize.Comma(c.Differing) + differ + ", " + humanize.Comma(c.New) + are(c.New) + "new"
+	if c.Links > 0 {
+		said += ", " + text.Count(c.Links, "link") + " differ"
+		if c.Links == 1 {
+			said += "s"
+		}
+	}
+	switch {
+	case c.Others == 1:
+		said += ", 1 link or folder is not there"
+	case c.Others > 1:
+		said += ", " + humanize.Comma(c.Others) + " links or folders are not there"
+	}
+	if c.Extra > 0 {
+		said += ", " + text.Count(c.Extra, "other item") + are(c.Extra) + "only there"
+	}
+	return said
+}
+
 // Evidence says why an entry is in the plan, and what to know before it is moved.
 func (e Entry) Evidence() []string {
-	lines := []string{fmt.Sprintf("%s, %s allocated. %s", text.Count(e.Files, "file"), text.Size(e.Allocated), e.Reason)}
+	return append([]string{fmt.Sprintf("%s, %s allocated. %s", text.Count(e.Files, "file"), text.Size(e.Allocated), e.Reason)}, e.warned()...)
+}
+
+func (e Entry) warned() (lines []string) {
 	for _, w := range e.Warnings {
 		lines = append(lines, "Warning: "+w+".")
 	}

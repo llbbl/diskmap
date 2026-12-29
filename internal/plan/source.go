@@ -33,6 +33,15 @@ var (
 	lstat       = func(path string, st *unix.Stat_t) error {
 		return walk.Retry(func() error { return unix.Lstat(path, st) })
 	}
+	// listAt is like list, but doesn't follow a link.
+	listAt = func(path string) ([]string, error) {
+		dir, err := walk.OpenDir(path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = dir.Close() }()
+		return dir.Readdirnames(-1)
+	}
 )
 
 func kindOf(st *unix.Stat_t) uint32 { return uint32(st.Mode) & unix.S_IFMT }
@@ -269,6 +278,14 @@ type tree struct {
 	other                 int                     // left out, because only regular files are covered
 	names                 []string
 	contents              Contents
+	in                    map[string][]item // by folder below the source, or nil if nothing will be compared
+}
+
+type item struct {
+	name  string
+	kind  uint32
+	size  int64
+	mtime unix.Timespec
 }
 
 // Contents makes the hash that is in Entry.Contents.
@@ -325,6 +342,9 @@ type hardLink struct {
 func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
 	i := &inspection{planner: p, from: from, links: map[fileID]*hardLink{}, live: classify.NewLive(p.Home),
 		found: tree{large: map[report.Checked]bool{}}}
+	if !p.checking {
+		i.found.in = map[string][]item{}
+	}
 	keys := Keys(from.path)
 	for _, r := range slices.Concat(p.reserved, p.ways) {
 		if len(r.keys) > len(keys) && slices.Equal(r.keys[:len(keys)], keys) {
@@ -456,6 +476,9 @@ func (i *inspection) item(in folder, rel string, st *unix.Stat_t) error {
 		return fmt.Errorf("%s is on another filesystem", rel)
 	}
 	i.found.contents.Add(rel, kind, st.Size, st.Mtim)
+	if i.found.in != nil {
+		i.found.in[in.rel] = append(i.found.in[in.rel], item{filepath.Base(rel), kind, st.Size, st.Mtim})
+	}
 	switch kind {
 	case unix.S_IFDIR:
 		i.found.folders++

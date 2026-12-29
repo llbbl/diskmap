@@ -287,6 +287,8 @@ func written(t *testing.T, e envelope) string {
 	return out.String()
 }
 
+var nothingSeen = `"already_there":{"total_count":0,"compared_by":"size-and-time","message":"` + new(plan.Plan).SeenNote() + `","rows":[]}`
+
 func TestJSON_Plan(t *testing.T) {
 	rules := `{"code":"rules-changed","message":"` + report.RulesNote + ` diskmap classify '/mnt/archive/index-a.db'"}`
 	const (
@@ -301,9 +303,9 @@ func TestJSON_Plan(t *testing.T) {
 		`{"original":{"path":"/home/me/d"},"files_only":false,"copy":{"path":"/mnt/small/d"},"length_bytes":4294967296,"allocated_bytes":3221225472,"file_count":9,"newest_file_at":"2024-04-01T00:00:00Z","age_days":699,"message":"Because of d.","warnings":[]}]},` +
 		`{"name":"usb","path":"/mnt/usb","problem":"not-connected","message":"` + away + `","free_bytes":null,"needed_bytes":6442450944,"reclaimable_bytes":1610612736,"entries":[` +
 		`{"original":{"path":"/home/me/c"},"files_only":false,"copy":{"path":"/mnt/usb/c"},"length_bytes":6442450944,"allocated_bytes":1610612736,"file_count":6,"newest_file_at":"2024-02-01T00:00:00Z","age_days":759,"message":"Because of c.","warnings":[]}]}`
-	rows := []string{`{"path":"/home/me/u00","files_only":false,"allocated_bytes":20971520,"age_days":400,"reason":"last-use-unknown","last_use_unknown":"no-date","message":"Not in the plan: last use unknown: Spotlight has no date for some files."}`}
+	rows := []string{`{"path":"/home/me/u00","files_only":false,"allocated_bytes":20971520,"age_days":400,"reason":"last-use-unknown","last_use_unknown":"no-date","message":"Not in the plan: last use unknown: Spotlight has no date for some files.","at_target":null}`}
 	for i := 1; i < 12; i++ {
-		rows = append(rows, fmt.Sprintf(`{"path":"/home/me/u%02d","files_only":%t,"allocated_bytes":%d,"age_days":%d,"reason":"no-mirror","last_use_unknown":null,"message":"Not in the plan: no mirror in the config covers it."}`, i, i == 1, (20-i)<<20, 400+i))
+		rows = append(rows, fmt.Sprintf(`{"path":"/home/me/u%02d","files_only":%t,"allocated_bytes":%d,"age_days":%d,"reason":"no-mirror","last_use_unknown":null,"message":"Not in the plan: no mirror in the config covers it.","at_target":null}`, i, i == 1, (20-i)<<20, 400+i))
 	}
 	for all, shown := range map[bool]int{false: 10, true: 12} {
 		saved, path := "null", ""
@@ -311,7 +313,7 @@ func TestJSON_Plan(t *testing.T) {
 			saved, path = `{"path":"/mnt/archive/plans/plan-1.json"}`, "/mnt/archive/plans/plan-1.json"
 		}
 		equal(t, written(t, planJSON(everyPlan(), all, path)), `{"schema":1,"command":"plan","status":"ok","data":{"index":{"path":"/mnt/archive/index-a.db"},"finished_at":"2026-03-01T09:14:00Z","ages_until":"2026-03-01T09:14:00Z",`+
-			`"needed_bytes":18253611008,"reclaimable_bytes":8053063680,"destinations":[`+destinations+`],"not_planned":{"total_count":12,"truncated":`+fmt.Sprint(!all)+`,"rows":[`+strings.Join(rows[:shown], ",")+
+			`"needed_bytes":18253611008,"reclaimable_bytes":8053063680,"destinations":[`+destinations+`],`+nothingSeen+`,"not_planned":{"total_count":12,"truncated":`+fmt.Sprint(!all)+`,"rows":[`+strings.Join(rows[:shown], ",")+
 			`]},"undecided_count":5,"saved_plan":`+saved+`},"warnings":[`+rules+`,{"code":"not-enough-room","message":"small at /mnt/small: `+room+`"},{"code":"drive-unavailable","message":"usb at /mnt/usb: `+away+`"}],"error":null}`+"\n")
 	}
 }
@@ -319,7 +321,7 @@ func TestJSON_Plan(t *testing.T) {
 func TestJSON_PlanWithoutEntries(t *testing.T) {
 	made := &plan.Plan{Index: "/mnt/archive/index-a.db", AsOf: time.Date(2026, 3, 1, 9, 14, 0, 0, east), About: "The end of the scan is unknown or in the future."}
 	equal(t, written(t, planJSON(made, false, "")), `{"schema":1,"command":"plan","status":"ok","data":{"index":{"path":"/mnt/archive/index-a.db"},"finished_at":null,"ages_until":"2026-03-01T00:14:00Z",`+
-		`"needed_bytes":0,"reclaimable_bytes":0,"destinations":[],"not_planned":{"total_count":0,"truncated":false,"rows":[]},"undecided_count":0,"saved_plan":null},`+
+		`"needed_bytes":0,"reclaimable_bytes":0,"destinations":[],`+nothingSeen+`,"not_planned":{"total_count":0,"truncated":false,"rows":[]},"undecided_count":0,"saved_plan":null},`+
 		`"warnings":[{"code":"scan-end-unknown","message":"The end of the scan is unknown or in the future."}],"error":null}`+"\n")
 }
 
