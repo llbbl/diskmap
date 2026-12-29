@@ -66,9 +66,9 @@ func (c Checked) Removals(home string, volume func(root string) (mount.Volume, e
 		volume = mount.Lookup
 	}
 	volumes := map[string]mount.Volume{} // by root, because a drive that is gone can take long to answer
-	away := func(m moves.Move) bool {
+	away := func(m moves.Move) string {
 		if m.State == moves.Done {
-			return false
+			return ""
 		}
 		v, known := volumes[m.Root]
 		if !known {
@@ -77,7 +77,13 @@ func (c Checked) Removals(home string, volume func(root string) (mount.Volume, e
 			}
 			volumes[m.Root] = v
 		}
-		return !v.Mounted || v.UUID != m.VolumeUUID
+		switch {
+		case v.Mounted && v.UUIDUnknown:
+			return "This system can't tell which drive is at the recorded place of this copy now. So a removal leaves this entry as it is."
+		case !v.Mounted || v.UUID != m.VolumeUUID:
+			return "The drive with this copy isn't at its recorded place now. Without it, a removal leaves this entry as it is."
+		}
+		return ""
 	}
 	list := slices.Clone(c.Removable)
 	slices.Reverse(list) // the oldest first, as in the output of a run
@@ -255,7 +261,7 @@ func Warnings(notes []string) (lines []Line) {
 }
 
 // ListCopied lists moves by what became of their originals. title is for those that no removal has touched.
-func ListCopied(home, title string, list []moves.Move, away func(moves.Move) bool) []Line {
+func ListCopied(home, title string, list []moves.Move, away func(moves.Move) string) []Line {
 	in := func(state moves.State) []moves.Move {
 		return slices.DeleteFunc(slices.Clone(list), func(m moves.Move) bool { return m.State != state })
 	}
@@ -264,16 +270,19 @@ func ListCopied(home, title string, list []moves.Move, away func(moves.Move) boo
 		ListMoves(home, "Originals removed before", in(moves.Done), away))
 }
 
-// ListMoves lists moves. away is nil, or says whether to note that the drive with the copy isn't there.
-func ListMoves(home, title string, list []moves.Move, away func(moves.Move) bool) []Line {
+// ListMoves lists moves. away is nil, or returns what to note if the drive with the copy can't be used, or "".
+func ListMoves(home, title string, list []moves.Move, away func(moves.Move) string) []Line {
 	if len(list) == 0 {
 		return nil
 	}
 	lines := []Line{{Text: title + ":"}}
 	for _, m := range list {
 		lines = append(lines, MoveLines(home, m)...)
-		if away != nil && away(m) {
-			lines = append(lines, Line{Indent: 14, Text: "The drive with this copy isn't at its recorded place now. Without it, a removal leaves this entry as it is."})
+		if away == nil {
+			continue
+		}
+		if note := away(m); note != "" {
+			lines = append(lines, Line{Indent: 14, Text: note})
 		}
 	}
 	return append(lines, Line{})

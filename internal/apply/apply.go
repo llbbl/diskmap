@@ -128,6 +128,9 @@ func (r *run) mounted(root string) (*volume, error) {
 	if !found.Mounted {
 		return nil, fmt.Errorf("no drive is mounted at %q", root)
 	}
+	if found.UUIDUnknown {
+		return nil, fmt.Errorf("this system can't tell which drive is mounted at %q, because it can't read the UUIDs of drives", root)
+	}
 	return &volume{dev, ino, found.UUID, found.Total}, nil
 }
 

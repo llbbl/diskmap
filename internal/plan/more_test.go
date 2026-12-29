@@ -102,6 +102,7 @@ func TestMake_Destination(t *testing.T) {
 		"leftover":      {func(w *world) { w.volume.Mounted = false }, "plain folder"},
 		"wrong volume":  {func(w *world) { w.uuid("U-2") }, "another volume"},
 		"no UUID":       {func(w *world) { w.uuid("U-1"); w.volume.UUID = "" }, "no UUID"},
+		"unknown UUID":  {func(w *world) { w.volume.UUID, w.volume.UUIDUnknown = "", true }, "which drive it is"},
 		"no size":       {func(w *world) { w.volume.Total = 0 }, "how much space"},
 		"no room":       {func(w *world) { w.volume.Free = gib + uint64(w.needs()) - 1 }, "short"},
 		"right volume":  {func(w *world) { w.uuid("u-1") }, ""},
