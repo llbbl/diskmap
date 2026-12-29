@@ -1,0 +1,149 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/dustin/go-humanize"
+
+	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/history"
+	"github.com/llbbl/diskmap/internal/text"
+)
+
+func listHistory(args []string, out io.Writer) error {
+	flags := newFlags("history", usageHistory)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: " + usageHistory)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	scans, err := history.List(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	used, incomplete := history.Usage(cfg.DataDir)
+	p := printer{home: home}
+	p.history(scans, used, int64(cfg.History.Budget), incomplete)
+	_, err = io.WriteString(out, p.String())
+	return err
+}
+
+// history lists the scans and what is wrong. used is a minimum if incomplete is set.
+func (p *printer) history(scans []history.Scan, used, budget int64, incomplete error) {
+	atLeast := ""
+	if incomplete != nil {
+		atLeast = "at least "
+	}
+	if len(scans) == 0 {
+		p.line(0, "No scans yet. Make one with \"%s\"", usageScan)
+	} else {
+		limit := ", no budget"
+		if budget > 0 {
+			limit = " of the " + text.Size(budget) + " budget"
+		}
+		p.line(0, "Scan history: %s, %s%s%s", text.Count(int64(len(scans)), "scan"), atLeast, text.Size(used), limit)
+		p.groups(scans)
+	}
+
+	// These aren't wrapped, so that their paths can be copied.
+	var notes []string
+	for _, s := range scans {
+		if s.Err != nil {
+			notes = append(notes, "Warning: "+text.Clean(s.Err.Error())+"\n")
+		}
+	}
+	if incomplete != nil {
+		notes = append(notes, "Warning: The total size is incomplete: "+text.Clean(incomplete.Error())+"\n")
+	}
+	if len(notes) > 0 {
+		p.WriteString("\n" + strings.Join(notes, ""))
+	}
+	if budget > 0 && used > budget {
+		p.line(0, "\nWarning: Scan history uses %s%s, %s%s over the %s budget. diskmap deletes nothing on its own.",
+			atLeast, text.Size(used), atLeast, text.Size(used-budget), text.Size(budget))
+	}
+}
+
+// groups prints one table, or one for each set of roots if they differ.
+func (p *printer) groups(scans []history.Scan) {
+	groups := map[string][]history.Scan{}
+	var titles []string
+	known := 0
+	for _, s := range scans {
+		title := "Scanned unknown folders"
+		if s.Err == nil {
+			title = p.scanned(s)
+		}
+		if groups[title] == nil {
+			titles = append(titles, title)
+			if s.Err == nil {
+				known++
+			}
+		}
+		groups[title] = append(groups[title], s)
+	}
+	if known < 2 {
+		p.scans(scans)
+		return
+	}
+	for _, title := range titles {
+		p.WriteString("\n" + title + "\n")
+		p.scans(groups[title])
+	}
+}
+
+// scanned names the roots of a scan, in the same order for every scan of them.
+func (p *printer) scanned(s history.Scan) string {
+	roots := slices.Sorted(slices.Values(s.Summary.Roots))
+	for i, root := range roots {
+		roots[i] = text.Clean(text.Short(p.home, root))
+	}
+	return "Scanned " + strings.Join(roots, ", ")
+}
+
+// scans prints a table of scans that have the same roots, apart from those that can't be read.
+func (p *printer) scans(scans []history.Scan) {
+	w := tabwriter.NewWriter(p, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "  Ended\tFiles\tUsed\tChange\tIndex\tName")
+	for i, s := range scans {
+		ended, files, size, change := "-", "-", "-", ""
+		var tags []string
+		if s.Current {
+			tags = append(tags, "current")
+		}
+		if s.Err != nil {
+			tags = append(tags, "can't be read")
+		} else {
+			files, size = humanize.Comma(s.Summary.Files), text.Size(s.Summary.Allocated)
+			if end := s.Summary.FinishedAt; !end.IsZero() {
+				ended = end.Format("2006-01-02 15:04")
+			}
+			older := scans[i+1:]
+			if j := slices.IndexFunc(older, func(o history.Scan) bool { return o.Err == nil }); j >= 0 {
+				change = text.Change(s.Summary.Allocated - older[j].Summary.Allocated)
+			}
+		}
+		name := text.Clean(filepath.Base(s.Path))
+		if len(tags) > 0 {
+			name += "  " + strings.Join(tags, ", ")
+		}
+		_, _ = fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", ended, files, size, change, text.Size(s.Size), name)
+	}
+	_ = w.Flush() // a strings.Builder takes everything
+}

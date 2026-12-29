@@ -19,6 +19,10 @@ stale_days = 90         # build output is stale when its project is untouched th
 nas_after_days = 365    # user data unused this long is offered for archive storage
 min_unused_size = "1 GiB"   # smaller folders of unused user data are left out; needs a unit
 
+# What the scans kept in data_dir may take up. More only gives a warning in diskmap history.
+[history]
+budget = "10 GiB"       # needs a unit; 0 means no limit
+
 # Fast external drive for things still in use.
 [destinations.external]
 root = "/Volumes/External"

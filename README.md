@@ -306,13 +306,32 @@ diskmap apply <plan> --remove <code>   # compare them with their copies, then de
   that from a drive that isn't mounted. Nothing is lost then, and the other entries aren't held up.
 - Local Time Machine snapshots can hold the space for about a day.
 
+### History
+List the scans that are kept, the newest first. This only reads:
+
+```sh
+diskmap history
+```
+
+```
+Scan history: 2 scans, 800 MiB of the 10 GiB budget
+  Ended             Files      Used     Change    Index    Name
+  2026-03-01 09:14  2,041,880  410 GiB  +3.0 GiB  402 MiB  index-20260301-090000.000.db  current
+  2026-02-01 09:10  2,020,113  407 GiB            398 MiB  index-20260201-090000.000.db
+```
+
+- `Used` is what the scanned folders take up and `Index` the size of diskmap's own file. `Change` is since the scan before it of
+  the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
+- The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning.
+  Nothing is deleted.
+
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:
 
 ```sh
 diskmap diff                    # the two scans that ended last, the 10 largest increases and decreases
 diskmap diff --all              # every row
-diskmap diff <old.db> <new.db>  # any two indexes
+diskmap diff <old.db> <new.db>  # any two indexes, by path or by name in data_dir
 ```
 
 ```
