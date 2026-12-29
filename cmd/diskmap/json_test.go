@@ -420,6 +420,8 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"plan", "| `same-volume` |", whyOf(plan.WhySameVolume + "nas"), "same-volume"},
 		{"plan", "| `target-taken` |", whyOf(plan.WhyTargetTaken + "/mnt/nas/a"), "target-taken"},
 		{"plan", "| `already_there` |", bySizeAndTime, "size-and-time"},
+		{"plan", "Each entry has ", kindCopy, "copy"},
+		{"plan", "Each row of `already_there` has ", kindAdopt, "adopt"},
 		{"plan", "- `compared_by`: ", bySizeAndTime, "size-and-time"},
 		{"plan", "| `excluded` |", whyOf("it contains /home/me/a" + plan.WhyExcluded), "excluded"},
 		{"plan", "| `protected` |", whyOf("it contains /home/me/a" + plan.WhyProtected), "protected"},

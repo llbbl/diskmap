@@ -40,6 +40,8 @@ var (
 	transferFlush func(f *os.File, drive bool) error
 	//go:linkname transferNoCache github.com/llbbl/diskmap/internal/transfer.noCache
 	transferNoCache func(f *os.File) error
+	//go:linkname transferSameVolume github.com/llbbl/diskmap/internal/transfer.sameVolume
+	transferSameVolume func(a, b uint64) bool
 )
 
 const (
@@ -66,6 +68,7 @@ func TestMain(m *testing.M) {
 	}
 	transferInto = func(f *os.File) io.Writer { return &holes{f: f} }
 	transferFlush = func(*os.File, bool) error { return nil } // slow, and its own tests cover it
+	transferSameVolume = func(uint64, uint64) bool { return false }
 	m.Run()
 }
 

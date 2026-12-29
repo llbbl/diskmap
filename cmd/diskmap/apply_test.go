@@ -188,12 +188,16 @@ func TestApply_WrongCode(t *testing.T) {
 //go:linkname planLstat github.com/llbbl/diskmap/internal/plan.lstat
 var planLstat func(path string, st *unix.Stat_t) error
 
+//go:linkname sameVolume github.com/llbbl/diskmap/internal/transfer.sameVolume
+var sameVolume func(a, b uint64) bool
+
 // copyable is like savedPlan, with a drive that can be written to.
 func copyable(t *testing.T, folders ...string) (base, path string, volume volumeLookup) {
 	t.Helper()
 	base = planned(t, folders...)
-	real := planLstat
-	t.Cleanup(func() { planLstat = real })
+	real, realVolumes := planLstat, sameVolume
+	t.Cleanup(func() { planLstat, sameVolume = real, realVolumes })
+	sameVolume = func(uint64, uint64) bool { return false }
 	planLstat = func(at string, st *unix.Stat_t) error { // the drive seems to be another volume
 		err := real(at, st)
 		if config.Within(base+"/drive", at) {

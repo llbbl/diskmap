@@ -342,7 +342,7 @@ type hardLink struct {
 func (p *planner) inspect(ctx context.Context, from source) (tree, error) {
 	i := &inspection{planner: p, from: from, links: map[fileID]*hardLink{}, live: classify.NewLive(p.Home),
 		found: tree{large: map[report.Checked]bool{}}}
-	if !p.checking {
+	if !p.checking || len(p.adopts) > 0 {
 		i.found.in = map[string][]item{}
 	}
 	keys := Keys(from.path)

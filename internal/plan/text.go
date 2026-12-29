@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/dustin/go-humanize"
 
@@ -47,7 +48,20 @@ const (
 
 // The functions below return text that can hold names from the disk, so it isn't safe to print yet.
 
-// To returns the entries that go to d.
+// All returns the entries to copy and then those of Seen, in the order of a saved plan and of a run.
+func (p *Plan) All() []Entry { return slices.Concat(p.Entries, p.Seen) }
+
+// Targets returns the destinations without those that only have entries of Seen, because nothing would be copied there.
+func (p *Plan) Targets() (found []*Destination) {
+	for _, d := range p.Destinations {
+		if len(p.To(d)) > 0 || !slices.ContainsFunc(p.Seen, func(e Entry) bool { return e.DestinationName == d.Name }) {
+			found = append(found, d)
+		}
+	}
+	return found
+}
+
+// To returns the entries that would be copied to d.
 func (p *Plan) To(d *Destination) (entries []Entry) {
 	for _, e := range p.Entries {
 		if e.DestinationName == d.Name {
@@ -114,11 +128,11 @@ func (p *Plan) SeenTitle() string {
 
 // SeenNote is what to say about Seen. It must not read as if an original could go.
 func (p *Plan) SeenNote() string {
-	what := "these folders are"
+	what := "these folders"
 	if len(p.Seen) == 1 {
-		what = "this folder is"
+		what = "this folder"
 	}
-	return "This check did not compare the contents, so " + what + " left out of the plan. Keep the originals. If diskmap made the copy itself, diskmap moves says whether it was verified."
+	return "In a run of a saved plan, " + what + " will be read and recorded, not copied. This check did not compare the contents, so keep the originals. If diskmap made the copy itself, diskmap moves says whether it was verified."
 }
 
 // UndecidedTitle is the title above Undecided, or "" if there are none.
