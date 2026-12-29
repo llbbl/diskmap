@@ -22,7 +22,6 @@ import (
 
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
-	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/mount"
@@ -111,7 +110,7 @@ func main() {
 			return stoppable(func(ctx context.Context) error { return scanFolders(ctx, args, os.Stdout) })
 		},
 		"timemachine": func(args []string) error {
-			return withJSONError(os.Stdout, "timemachine", args, stoppable(func(ctx context.Context) error { return printBackups(ctx, args, doctor.TimeMachine(), os.Stdout) }))
+			return withJSONError(os.Stdout, "timemachine", args, stoppable(func(ctx context.Context) error { return printBackups(ctx, args, timeMachine(), os.Stdout) }))
 		},
 		"tui":   openViewer,
 		"unpin": func(args []string) error { return pinScan(args, false, os.Stdout) },

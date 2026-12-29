@@ -1,18 +1,22 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/index"
 )
 
@@ -72,6 +76,9 @@ func TestDoctor_LinksText(t *testing.T) {
 		out, stderr, code := diskmap(t, append([]string{"doctor"}, tc.args...)...)
 		findings, section, _ := strings.Cut(out, "\nSymlinks in")
 		holds(t, findings, "\nwarn     links: broken symlinks: 12 of the 15 in the current index. On a drive that is not connected: 1. Could not be checked: 0\n", " unknown\n")
+		if strings.Contains(findings, " Time Machine exclusions: ") != (runtime.GOOS != "linux") {
+			t.Errorf("printed\n%s", findings)
+		}
 		if stderr != "" || code != 1 { // the destination failed
 			t.Errorf("exit code %d, stderr %q", code, stderr)
 		}
@@ -146,7 +153,7 @@ func TestDoctor_BrokenLinksAreNoFailure(t *testing.T) {
 	}
 }
 
-func TestDoctor_OpensNoIndexWithoutLinks(t *testing.T) {
+func TestDoctor_NoLinksWithoutTheFlag(t *testing.T) {
 	data := t.TempDir()
 	budgeted(t, data, "")
 	path := indexed(t, data, scanEnd, nil)
@@ -180,6 +187,131 @@ func TestDoctor_AllNeedsLinks(t *testing.T) {
 	t.Setenv("DISKMAP_CONFIG", filepath.Join(t.TempDir(), "none.toml"))
 	if err := checkSetup([]string{"--all"}); err == nil || !strings.HasPrefix(err.Error(), "--all needs --links") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// excludedPaths is the environment variable for what the program's made-up Time Machine excludes, one path per line, or "fail".
+const excludedPaths = "DISKMAP_TEST_EXCLUDED"
+
+func madeUpTimeMachine() doctor.AskExcluded {
+	paths := os.Getenv(excludedPaths)
+	if paths == "fail" {
+		return func(context.Context, []string) ([]byte, error) { return nil, errors.New("tmutil: exit status 64") }
+	}
+	ask, _ := excluding(strings.Split(paths, "\n")...)
+	return ask
+}
+
+// finding returns the text and checks that the finding changes neither the exit code nor the status.
+func (a *archive) finding(ask doctor.AskExcluded) string {
+	a.t.Helper()
+	findings := []doctor.Finding{backupFinding(ask, time.Minute)}
+	var out strings.Builder
+	code := doctor.Report(&out, findings)
+	if result, jsonCode := doctorJSON(findings, nil); code != 0 || jsonCode != 0 || result.Status != statusOK {
+		a.t.Errorf("exit code %d, with JSON %d and status %s", code, jsonCode, result.Status)
+	}
+	return strings.ReplaceAll(out.String(), a.base, "")
+}
+
+func TestDoctor_TimeMachine(t *testing.T) {
+	a := backupHome(t)
+	none, _ := excluding()
+	equal(t, a.finding(none), "ok       Time Machine exclusions: places that diskmap expects to be kept: 1. Reported as excluded: 0. Not known: 0. diskmap can't tell whether Time Machine is turned on.\n"+
+		"\n1 ok, 0 warn, 0 fail, 0 unknown\n")
+
+	a, pinned, _ := everyKept(t)
+	const all = `For the full list, run "diskmap timemachine".` + "\n"
+	const away = "/home/external/taxes, because destination external: it is not connected"
+	equal(t, a.finding(none), "unknown  Time Machine exclusions: places that diskmap expects to be kept: 13. Reported as excluded: 0. Not known: 1 ("+away+")\n"+
+		"         "+all+"\n0 ok, 0 warn, 0 fail, 1 unknown\n")
+
+	ask, _ := excluding(a.base+"/home/taxes", a.base+"/home/Projects/app", a.base+"/archive/photos", pinned)
+	const message = "places that diskmap expects to be kept: 13. Reported as excluded: 4 (/home/taxes; /home/Projects/app; /archive/photos; 1 more). Not known: 1 (" + away + ")"
+	const review = "Each one and the folders above it are worth reviewing in the Time Machine settings. diskmap can't tell which rule excludes a path. "
+	equal(t, a.finding(ask), "warn     Time Machine exclusions: "+message+"\n         "+review+all+"\n0 ok, 1 warn, 0 fail, 0 unknown\n")
+	var out strings.Builder
+	result, _ := doctorJSON([]doctor.Finding{backupFinding(ask, time.Minute)}, nil)
+	a.must(writeJSON(&out, result))
+	equal(t, strings.ReplaceAll(out.String(), a.base, ""), `{"schema":1,"command":"doctor","status":"ok","data":{"findings":[{"level":"warn","subject":"Time Machine exclusions","message":"`+message+
+		`","fix":"`+review+`For the full list, run \"diskmap timemachine\"."}],"links":null},"warnings":[],"error":null}`+"\n")
+
+	broken := func(context.Context, []string) ([]byte, error) { return nil, errors.New("tmutil: exit status 64") }
+	holds(t, a.finding(broken), "unknown  Time Machine exclusions: places that diskmap expects to be kept: 13. Reported as excluded: 0. "+
+		"Not known: 13 (/conf/config.toml, because Time Machine could not be asked or its answer can't be read; "+
+		"/home/taxes, because Time Machine could not be asked or its answer can't be read; /home/Projects/app, because Time Machine could not be asked or its answer can't be read; 10 more)\n")
+}
+
+func TestDoctor_TimeMachineWithoutTheRecord(t *testing.T) {
+	a := backupHome(t)
+	a.write("data/moves.db", "garbage")
+	none, _ := excluding()
+	holds(t, a.finding(none), "unknown  Time Machine exclusions: ", ". Not known: 1 (/conf/moves.db, because nothing is there). Some places could be missing from this\n")
+}
+
+func TestDoctor_TimeMachineWithAnUnclassifiedIndex(t *testing.T) {
+	a := backupHome(t)
+	listing(t, a.base+"/data", a.base+"/home", index.Scan{FinishedAt: scanEnd}, nil)
+	none, _ := excluding()
+	holds(t, a.finding(none), "unknown  Time Machine exclusions: ",
+		". Not known: 0. Some places could be missing from this: Project folders are not covered: the index is not classified yet\n         For the full list, ")
+}
+
+func TestDoctor_TimeMachineOddName(t *testing.T) {
+	a := backupHome(t)
+	a.write("home/a\nb", "x")
+	a.write("conf/config.toml", fmt.Sprintf("data_dir = %q\n[protect]\npaths = [%q]\n", a.base+"/data", a.base+"/home/a\nb"))
+	ask, _ := excluding(a.base + "/home/a\nb")
+	holds(t, a.finding(ask), `Reported as excluded: 1 (/home/a\nb). Not known: 0`+"\n")
+}
+
+// The question doesn't end with its context here, like a lookup on a dead share. The bubble also waits for the
+// goroutine that backupFinding leaves behind, which must not read the config after this test.
+func TestDoctor_TimeMachineGivesNoAnswer(t *testing.T) {
+	everyKept(t)
+	synctest.Test(t, func(t *testing.T) {
+		answer := make(chan struct{})
+		defer close(answer)
+		start := time.Now()
+		f := backupFinding(func(context.Context, []string) ([]byte, error) { <-answer; return nil, nil }, time.Second)
+		if want := (doctor.Finding{Level: doctor.Unknown, Subject: "Time Machine exclusions", Message: "not known, because there was no answer within 1s", Fix: `To wait longer, run "diskmap timemachine".`}); f != want {
+			t.Errorf("got %+v, want %+v", f, want)
+		}
+		if took := time.Since(start); took != time.Second {
+			t.Errorf("it took %v", took)
+		}
+	})
+}
+
+func TestDoctor_TimeMachineInTheProgram(t *testing.T) {
+	a, _, _ := everyKept(t)
+	before := tree(t, a.base)
+	var fails int
+	for i, tc := range []struct{ excluded, level string }{{"", "unknown"}, {a.base + "/home/taxes", "warn"}, {"fail", "unknown"}} {
+		t.Setenv(excludedPaths, tc.excluded)
+		out, stderr, code := diskmap(t, "doctor")
+		n := strings.Count(out, "\nfail ")
+		if i == 0 {
+			fails = n
+		}
+		if stderr != "" || code != 1 || n != fails { // the destination failed
+			t.Errorf("exit code %d, stderr %q, printed\n%s", code, stderr, out)
+		}
+		asJSON, _, code := diskmap(t, "doctor", "--json")
+		if status := decoded(t, asJSON)["status"]; status != "problems" || code != 1 {
+			t.Errorf("status %v, exit code %d", status, code)
+		}
+		if runtime.GOOS == "linux" {
+			if strings.Contains(out+asJSON, "Time Machine") {
+				t.Errorf("printed\n%s%s", out, asJSON)
+			}
+			continue
+		}
+		holds(t, out, fmt.Sprintf("\n%-8s Time Machine exclusions: places", tc.level))
+		holds(t, asJSON, `{"level":"`+tc.level+`","subject":"Time Machine exclusions",`)
+	}
+	if !maps.Equal(before, tree(t, a.base)) {
+		t.Error("something changed")
 	}
 }
 

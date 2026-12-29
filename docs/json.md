@@ -64,6 +64,10 @@ nothing to do. `status` is `problems` if any level is `fail`, so look for `warn`
 The values of `level` are stable. `subject` and `message` are text for people and can change, with one exception: a finding with the
 subject `config` and the level `fail` always means that the config could not be loaded and nothing else was checked.
 
+On a Mac, the finding `Time Machine exclusions` counts the places that diskmap expects to be kept and Time Machine reports as excluded, with a few of them. It is `warn` if there are any, `unknown` if
+nothing is excluded but some are not known, some places could not be listed, such as project folders if the current index is not classified, or there was no answer within 5 seconds. Otherwise it is `ok`. So it changes neither `status` nor the exit code. It is not there on Linux, or if the config could not be loaded.
+For the paths and codes, use `diskmap timemachine --json`.
+
 `links` says where the symlinks listed in the current index lead now. It is null without `--links`, and if they could not be checked,
 such as without an index or with one that has no file types, from an import or an earlier diskmap. With `--links`, a finding then says why.
 

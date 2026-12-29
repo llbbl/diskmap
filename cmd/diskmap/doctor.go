@@ -5,13 +5,25 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/dustin/go-humanize"
 
+	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/text"
 )
+
+const (
+	backupTopic = "Time Machine exclusions"
+	backupLimit = 5 * time.Second // for the whole finding, because each drive and lookup on its own can take that long
+	maxExamples = 3
+)
+
+// timeMachine is a variable so that no test asks the real one.
+var timeMachine = doctor.TimeMachine
 
 func checkSetup(args []string) error {
 	flags := newFlags("doctor", usageDoctor)
@@ -43,6 +55,11 @@ func checkSetup(args []string) error {
 	} else {
 		findings = doctor.Check()
 	}
+	// Without a config, nothing else is checked.
+	unloaded := slices.ContainsFunc(findings, func(f doctor.Finding) bool { return f.Subject == "config" && f.Level == doctor.Fail })
+	if ask := timeMachine(); ask != nil && !unloaded {
+		findings = append(findings, backupFinding(ask, backupLimit))
+	}
 	var code int
 	if *asJSON {
 		var result envelope
@@ -66,6 +83,79 @@ func checkSetup(args []string) error {
 		os.Exit(code)
 	}
 	return nil
+}
+
+// backupFinding is never a failure, so it changes neither the status nor the exit code.
+func backupFinding(ask doctor.AskExcluded, limit time.Duration) doctor.Finding {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	done := make(chan doctor.Finding, 1)
+	// Reading from a dead share can't be cancelled, so this doesn't wait for the goroutine to end.
+	go func() { done <- keptFinding(ctx, ask) }()
+	select {
+	case f := <-done:
+		if ctx.Err() == nil {
+			return f
+		}
+	case <-ctx.Done():
+	}
+	return doctor.Finding{Level: doctor.Unknown, Subject: backupTopic, Message: "not known, because there was no answer within " + limit.String(),
+		Fix: `To wait longer, run "diskmap timemachine".`}
+}
+
+func keptFinding(ctx context.Context, ask doctor.AskExcluded) doctor.Finding {
+	f := doctor.Finding{Level: doctor.OK, Subject: backupTopic}
+	cfg, err := config.Load()
+	if err != nil {
+		f.Level, f.Message = doctor.Unknown, "not known: "+err.Error()
+		return f
+	}
+	k := knownPlaces(ctx, cfg)
+	rows := k.merge(doctor.BackupOf(ctx, cfg, k.paths(), ask))
+	excluded, unknown := expected(rows, doctor.BackupExcluded), expected(rows, doctor.BackupUnknown)
+	total := len(excluded) + len(unknown) + len(expected(rows, doctor.BackupIncluded))
+	f.Message = "places that diskmap expects to be kept: " + humanize.Comma(int64(total)) +
+		". Reported as excluded: " + examples(excluded) + ". Not known: " + examples(unknown)
+	if len(k.notes) > 0 {
+		f.Message += ". Some places could be missing from this"
+	}
+	const all = `For the full list, run "diskmap timemachine".`
+	switch {
+	case len(excluded) > 0:
+		f.Level, f.Fix = doctor.Warn, backupReview+" "+all
+	case len(unknown) > 0:
+		f.Level, f.Fix = doctor.Unknown, all
+	case len(k.notes) > 0:
+		f.Level, f.Fix = doctor.Unknown, all
+		f.Message += ": " + text.Clean(k.notes[0].Message)
+	default:
+		f.Message += ". " + backupSwitch
+	}
+	return f
+}
+
+// examples returns the number of rows with the first few of their paths.
+func examples(rows []backupRow) string {
+	var shown []string
+	for _, row := range rows[:min(len(rows), maxExamples)] {
+		why := row.Detail
+		if row.Reason == doctor.ReasonToolFailed { // the detail is a raw error, which the full list has
+			why = "Time Machine could not be asked or its answer can't be read"
+		}
+		example := text.Clean(row.Path)
+		if why != "" {
+			example += ", because " + text.Clean(why)
+		}
+		shown = append(shown, example)
+	}
+	count := humanize.Comma(int64(len(rows)))
+	if len(shown) == 0 {
+		return count
+	}
+	if more := len(rows) - len(shown); more > 0 {
+		shown = append(shown, humanize.Comma(int64(more))+" more")
+	}
+	return count + " (" + strings.Join(shown, "; ") + ")"
 }
 
 func (p *printer) links(l *doctor.Links) {
