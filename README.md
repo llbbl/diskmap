@@ -27,6 +27,7 @@ diskmap doctor
   answered still gives 0. Read the summary line too.
 - To make sure a drive is always the same one, copy the UUID that `doctor` prints into `volume_uuid` for
   that destination. Some network shares don't report one.
+- On macOS, it warns if a destination says that it can't rename without replacing, because `diskmap apply` can't copy there yet.
 - `diskmap doctor --links` also lists broken symlinks among those in the current index. It never changes them.
   Following a symlink can mount a share that is set up to mount on demand, wake a disk or make the system fetch the listing of a cloud folder.
 
