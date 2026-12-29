@@ -381,6 +381,9 @@ func TestCopying_LiveLine(t *testing.T) {
 		}
 		want := "Copying ~/a, 4.0 MiB\n  to /drive/a\n"
 		if live {
+			want = "\r\x1b[K" + want // whatever the entry before left
+		}
+		if live {
 			want += "\r\x1b[K  1.0 MiB of 4.0 MiB copied\r\x1b[K" // the second one comes too soon
 		}
 		if want += "  Copied and checked 4.0 MiB in 0s\n"; out.String() != want {

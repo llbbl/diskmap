@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -472,6 +473,7 @@ func TestRun_AdoptOnlyWhatWasApproved(t *testing.T) {
 	w.on("rechecked", func() {
 		for _, side := range []string{w.videos, w.drive + "/Videos"} {
 			later(t, side+"/clip", 60_000_000_000)
+			time.Sleep(20 * time.Millisecond) // Linux keeps change times only to a few milliseconds, and equal ones look like one file
 		}
 		w.originals = snapshot(t, w.home)
 	})

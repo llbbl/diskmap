@@ -84,7 +84,7 @@ func TestAdopt_NotesLoss(t *testing.T) {
 func TestAdopt_ReadOnlyFolders(t *testing.T) {
 	j, _ := there(t, plan.Folder)
 	for _, side := range []string{j.Source, j.Target} {
-		must(t, os.Chmod(side+"/dir", 0o500), os.Chmod(side, 0o500))
+		must(t, os.Chmod(side+"/dir", 0o500), os.Chmod(side, 0o500), tick())
 	}
 	_, err := j.adopts(t.Context(), t)
 	must(t, err)
@@ -168,7 +168,7 @@ func TestAdopt_Refuses(t *testing.T) {
 			return keeping(j.Target+"/dir", func() error { return os.Rename(j.Target+"/dir/b", j.Target+"/dir/B") })
 		}, `"dir/b" has a name there that differs`},
 		"another Unicode form": {func(j Job) error {
-			return errors.Join(keeping(j.Source, func() error { return errors.Join(write(j.Source+"/\u00e9", "x"), retime(j.Source+"/\u00e9", old)) }),
+			return errors.Join(keeping(j.Source, func() error { return errors.Join(write(j.Source+"/\u00e9", "x"), retime(j.Source+"/\u00e9", old)) }), tick(),
 				keeping(j.Target, func() error { return errors.Join(write(j.Target+"/e\u0301", "x"), retime(j.Target+"/e\u0301", old)) }))
 		}, `"é" has a name there that differs`},
 		"gone": {func(j Job) error { return os.RemoveAll(j.Target) }, "no such file"},
@@ -463,7 +463,7 @@ func TestStore(t *testing.T) {
 // What a copy lost at its top folder is recorded like for a copy that diskmap makes.
 func TestAdopt_TopFolder(t *testing.T) {
 	j, want := there(t, plan.Folder)
-	must(t, os.Chmod(j.Target, 0o700), unix.Lsetxattr(j.Source, attr, []byte("tag"), 0), unix.Lsetxattr(j.Target, attr, []byte("tag"), 0))
+	must(t, os.Chmod(j.Target, 0o700), unix.Lsetxattr(j.Source, attr, []byte("tag"), 0), tick(), unix.Lsetxattr(j.Target, attr, []byte("tag"), 0))
 	files, err := j.adopts(t.Context(), t)
 	must(t, err)
 	top, before := entry(t, files, "."), entry(t, want, ".")
@@ -477,4 +477,11 @@ func TestAdopt_TopFolder(t *testing.T) {
 	if _, err := j.adopts(t.Context(), t); err == nil || !strings.Contains(err.Error(), `"." has another extended attribute`) {
 		t.Errorf("err = %v", err)
 	}
+}
+
+// tick waits until a change gets another change time than the one before. Linux only keeps these to a few milliseconds,
+// and the same one on both sides looks like one file.
+func tick() error {
+	time.Sleep(20 * time.Millisecond)
+	return nil
 }
