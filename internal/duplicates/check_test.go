@@ -104,7 +104,7 @@ func (d *disk) check() *Checked {
 	return r.Checked
 }
 
-// groups has a string for each row, such as "5: a=b c" for two files, of which one has two names.
+// groups has a string for each row, such as "5: a=b+c d" for three files, of which a has a hard link b and a clone c.
 func (d *disk) groups(c *Checked) (found []string) {
 	for _, g := range c.Groups.Rows {
 		var files []string
@@ -137,7 +137,11 @@ func (d *disk) copied(f Copy) string {
 	for _, n := range f.Names {
 		names = append(names, strings.TrimPrefix(n.Path, d.home+"/"))
 	}
-	return strings.Join(names, "=")
+	files := []string{strings.Join(names, "=")}
+	for _, clone := range f.Clones {
+		files = append(files, d.copied(clone))
+	}
+	return strings.Join(files, "+")
 }
 
 func same(t *testing.T, what string, got, want []string) {
@@ -421,7 +425,92 @@ func TestCheck_SparseFile(t *testing.T) {
 	d.list("sparse")
 	d.put("full", strings.Repeat("\x00", 3<<20))
 	d.scan()
-	same(t, "groups", d.groups(d.check()), []string{"3145728: full sparse"})
+	c := d.check()
+	same(t, "groups", d.groups(c), []string{"3145728: full sparse"})
+	var full, sparse unix.Stat_t
+	must(t, unix.Lstat(d.home+"/full", &full), unix.Lstat(d.home+"/sparse", &sparse))
+	if sparse.Blocks >= full.Blocks {
+		t.Skip("no sparse files here")
+	}
+	if c.Space.UpTo != full.Blocks*512 || !slices.Contains(c.Space.Causes, index.CauseThin) || c.Groups.Rows[0].Copies[0].Allocated != full.Blocks*512 {
+		t.Errorf("%+v, %+v", c.Space, c.Groups)
+	}
+}
+
+func TestCheck_Space(t *testing.T) {
+	type file struct {
+		allocated  int64
+		dev, clone uint64
+	}
+	const size = 5000
+	for name, tc := range map[string]struct {
+		files       map[string]file
+		change      func(d *disk)
+		group       string
+		upTo, extra int64
+		causes      []index.Cause
+		more        int64
+	}{
+		"copies": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 1, 2}, "c": {12288, 1, 3}},
+			group: "a b c", upTo: 20480, extra: 2 * size},
+		"two clones and a copy": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 1, 2}, "c": {8192, 1, 1}},
+			group: "a+c b", upTo: 8192, extra: 2 * size},
+		"clones that differ": {files: map[string]file{"a": {12288, 1, 1}, "b": {8192, 1, 1}, "c": {8192, 1, 2}},
+			group: "a+b c", upTo: 12288, extra: 2 * size},
+		"only clones": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 1, 1}, "c": {8192, 1, 1}},
+			group: "a+b+c", extra: 2 * size},
+		"the same number on two devices": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 2, 1}},
+			group: "a b", upTo: 8192, extra: size},
+		"unknown": {files: map[string]file{"a": {8192, 1, 0}, "b": {8192, 1, 0}},
+			group: "a b", upTo: 8192, extra: size, causes: []index.Cause{CauseClones}},
+		"unknown for one": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 1, 1}, "c": {8192, 1, 0}},
+			group: "a+b c", upTo: 8192, extra: 2 * size, causes: []index.Cause{CauseClones}},
+		"thin": {files: map[string]file{"a": {4096, 1, 1}, "b": {8192, 1, 2}},
+			group: "a b", upTo: 8192, extra: size, causes: []index.Cause{index.CauseThin}},
+		"hard link of a clone": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 1, 1}, "c": {8192, 1, 2}},
+			change: func(d *disk) { d.link("b2", "b"); d.list("b2") },
+			group:  "a+b=b2 c", upTo: 8192, extra: 2 * size},
+		"one is gone": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 1, 2}, "c": {}},
+			change: func(d *disk) { must(d.t, os.Remove(d.home+"/c")) },
+			group:  "a b", upTo: 8192, extra: size, causes: []index.Cause{CausePartial}},
+		"not all read": {files: map[string]file{"a": {8192, 1, 0}, "b": {4096, 1, 0}},
+			change: func(d *disk) { d.put("small", "1"); d.put("small2", "1"); d.req.MaxRead = 2 * size },
+			group:  "a b", upTo: 8192, extra: size, causes: []index.Cause{CauseClones, CausePartial, index.CauseThin}},
+		"not all shown": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 1, 2}, "c": {8192, 1, 1}, "d": {8192, 1, 4}},
+			change: func(d *disk) { d.req.Limit = 2 },
+			group:  "a b", upTo: 16384, extra: 3 * size, more: 2},
+		"a clone not shown": {files: map[string]file{"a": {8192, 1, 1}, "b": {8192, 1, 1}, "c": {8192, 1, 1}},
+			change: func(d *disk) { d.req.Limit = 2 },
+			group:  "a+b", extra: 2 * size, more: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDisk(t)
+			for name := range tc.files {
+				d.put(name, strings.Repeat("x", size))
+			}
+			if tc.change != nil {
+				tc.change(d)
+			}
+			most, limit := d.req.MaxRead, d.req.Limit
+			d.scan()
+			d.req.MaxRead, d.req.Limit = most, limit
+			realID, realSpace := idOf, spaceOf
+			t.Cleanup(func() { idOf, spaceOf = realID, realSpace })
+			idOf = func(r *transfer.Reading) (dev, ino uint64) {
+				_, ino = realID(r)
+				return tc.files[d.opened[len(d.opened)-1][:1]].dev, ino
+			}
+			spaceOf = func(*transfer.Reading) (int64, uint64) {
+				f := tc.files[d.opened[len(d.opened)-1][:1]]
+				return f.allocated, f.clone
+			}
+			c := d.check()
+			same(t, "groups", d.groups(c), []string{"5000: " + tc.group})
+			if c.Space.UpTo != tc.upTo || !slices.Equal(c.Space.Causes, tc.causes) || c.Groups.Extra != tc.extra || c.Groups.Files != tc.extra/size+1 || c.Groups.Rows[0].More() != tc.more {
+				t.Errorf("%+v, %+v", c.Space, c.Groups)
+			}
+		})
+	}
 }
 
 func TestCheck_MaxRead(t *testing.T) {
@@ -526,5 +615,20 @@ func TestCheck_StopsAndClosesEverything(t *testing.T) {
 	}
 	if after := count(); after != before || during <= before {
 		t.Errorf("%d descriptors before, %d while reading, %d after", before, during, after)
+	}
+}
+
+func TestCheck_SpaceOfGroupsNotShown(t *testing.T) {
+	d := newDisk(t)
+	for name, content := range map[string]string{"a": "12345", "b": "12345", "c": "123", "d": "123"} {
+		d.put(name, content)
+	}
+	d.scan()
+	d.req.Limit = 1
+	real := spaceOf
+	t.Cleanup(func() { spaceOf = real })
+	spaceOf = func(*transfer.Reading) (int64, uint64) { return 4096, uint64(len(d.opened)) }
+	if c := d.check(); len(c.Groups.Rows) != 1 || c.Groups.Count != 2 || c.Space.UpTo != 8192 {
+		t.Errorf("%+v, %+v", c.Space, c.Groups)
 	}
 }

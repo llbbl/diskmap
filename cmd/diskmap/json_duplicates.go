@@ -25,7 +25,12 @@ type jsonDuplicates struct {
 	Unmatched      *jsonFileSection `json:"unmatched"`
 	Groups         *jsonGroups      `json:"groups"`
 	NotCompared    *jsonNotCompared `json:"not_compared"`
-	Space          any              `json:"space"` // always null for now
+	Space          *jsonSpace       `json:"space"`
+}
+
+type jsonSpace struct {
+	UpToBytes int64    `json:"up_to_bytes"`
+	Unsure    []string `json:"unsure"`
 }
 
 type jsonCandidates struct {
@@ -57,10 +62,17 @@ type jsonGroup struct {
 
 type jsonSameCopy struct {
 	jsonSameName
-	ModifiedAt *time.Time     `json:"modified_at"`
-	LinkCount  int64          `json:"link_count"`
-	Truncated  bool           `json:"truncated"`
-	Links      []jsonSameName `json:"links"`
+	ModifiedAt     *time.Time     `json:"modified_at"`
+	AllocatedBytes int64          `json:"allocated_bytes"`
+	LinkCount      int64          `json:"link_count"`
+	Truncated      bool           `json:"truncated"`
+	Links          []jsonSameName `json:"links"`
+	Clones         []jsonClone    `json:"clones"`
+}
+
+type jsonClone struct {
+	jsonSameName
+	Links []jsonSameName `json:"links"`
 }
 
 type jsonSameName struct {
@@ -125,21 +137,35 @@ func (data *jsonDuplicates) check(c *duplicates.Checked) {
 	data.NotCompared = &jsonNotCompared{failed(duplicates.Stale), failed(duplicates.InCloud), failed(duplicates.Unread)}
 	groups := &jsonGroups{c.Groups.Count, c.Groups.Files, c.Groups.Extra, c.Groups.Count > int64(len(c.Groups.Rows)), []jsonGroup{}}
 	for _, g := range c.Groups.Rows {
-		row := jsonGroup{g.Size, hex.EncodeToString(g.Sum[:]), g.Files, g.Files > int64(len(g.Copies)), []jsonSameCopy{}}
+		row := jsonGroup{g.Size, hex.EncodeToString(g.Sum[:]), g.Files, g.More() > 0, []jsonSameCopy{}}
 		for _, file := range g.Copies {
 			row.Copies = append(row.Copies, sameCopyJSON(file))
 		}
 		groups.Rows = append(groups.Rows, row)
 	}
 	data.Groups = groups
+	data.Space = &jsonSpace{c.Space.UpTo, []string{}}
+	for _, cause := range c.Space.Causes {
+		data.Space.Unsure = append(data.Space.Unsure, causeCode(cause))
+	}
 }
 
 func sameCopyJSON(file duplicates.Copy) jsonSameCopy {
+	result := jsonSameCopy{jsonSameName: sameNameJSON(file.Names[0]), ModifiedAt: jsonTime(file.Modified), AllocatedBytes: file.Allocated,
+		LinkCount: file.Count - 1, Truncated: file.Count > int64(len(file.Names)), Links: sameLinksJSON(file), Clones: []jsonClone{}}
+	for _, clone := range file.Clones {
+		result.Clones = append(result.Clones, jsonClone{sameNameJSON(clone.Names[0]), sameLinksJSON(clone)})
+		result.Truncated = result.Truncated || clone.Count > int64(len(clone.Names))
+	}
+	return result
+}
+
+func sameLinksJSON(file duplicates.Copy) []jsonSameName {
 	links := []jsonSameName{}
 	for _, n := range file.Names[1:] {
 		links = append(links, sameNameJSON(n))
 	}
-	return jsonSameCopy{sameNameJSON(file.Names[0]), jsonTime(file.Modified), file.Count - 1, file.Count > int64(len(file.Names)), links}
+	return links
 }
 
 func sameNameJSON(n duplicates.Name) jsonSameName {

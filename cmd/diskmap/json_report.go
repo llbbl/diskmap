@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/llbbl/diskmap/internal/classify"
+	"github.com/llbbl/diskmap/internal/duplicates"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/report"
 )
@@ -281,6 +282,10 @@ func causeCode(c index.Cause) string {
 		return "not-recorded"
 	case index.CauseThin:
 		return "thin-files"
+	case duplicates.CauseClones:
+		return "clones-unknown"
+	case duplicates.CausePartial:
+		return "partial"
 	}
 	return "other"
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"time"
@@ -48,7 +49,21 @@ type Checked struct {
 	Groups    Groups // files with the same content
 	Unmatched Unmatched
 	Failed    map[Outcome]*Section
+	Space     Space
 }
+
+// Space has the most that the extra copies take up: all groups without the smallest copy of each. Clones count as
+// one copy.
+type Space struct {
+	UpTo   int64
+	Causes []index.Cause // why UpTo is unsure
+}
+
+// These come on top of index.CauseThin.
+const (
+	CauseClones  index.Cause = "for some files it isn't known whether they are clones, so the figure can be too high"
+	CausePartial index.Cause = "not every file was compared, so the figure can be too low"
+)
 
 // Left has the smallest candidates, all with at most Largest bytes.
 type Left struct{ Files, Sizes, Bytes, Largest int64 }
@@ -64,15 +79,26 @@ type Group struct {
 	Size         int64
 	Sum          [sha256.Size]byte
 	Files, Names int64
-	Copies       []Copy // up to the limit
+	Copies       []Copy // up to the limit, which counts their clones too
+}
+
+// More returns how many files of the group the limit left out of Copies.
+func (g Group) More() int64 {
+	n := g.Files - int64(len(g.Copies))
+	for _, file := range g.Copies {
+		n -= int64(len(file.Clones))
+	}
+	return n
 }
 
 // Copy is one file with those of its scanned names that still lead to it, sorted.
 type Copy struct {
-	Size     int64
-	Modified time.Time
-	Count    int64
-	Names    []Name // up to the limit
+	Size      int64
+	Modified  time.Time
+	Allocated int64
+	Count     int64
+	Names     []Name // up to the limit
+	Clones    []Copy // other files that share its blocks
 }
 
 // Name is a path, with the one in the config that protects it, or "".
@@ -111,8 +137,9 @@ func Check(ctx context.Context, req CheckRequest) (*Result, error) {
 
 // Tests replace these to see what is opened, and to pretend that it is another file.
 var (
-	open = transfer.Listed.Open
-	idOf = (*transfer.Reading).ID
+	open    = transfer.Listed.Open
+	idOf    = (*transfer.Reading).ID
+	spaceOf = (*transfer.Reading).Space
 )
 
 var errSplit = errors.New("is no longer the same file as its other names in the scan")
@@ -122,6 +149,7 @@ type checker struct {
 	found        *Checked
 	files, bytes int64 // to read
 	buf          []byte
+	unsure       struct{ clones, thin bool }
 }
 
 // count gets the number of candidates of each size, the largest first.
@@ -154,7 +182,7 @@ func (c *checker) read(ctx context.Context, r *index.Reader, folders []int64) (e
 	}
 	defer func() { _ = paths.Close() }() // it was only read
 	c.buf = make([]byte, 1<<20)
-	return eachSize(ctx, r, folders, least, func(rows []index.Sized) error {
+	if err := eachSize(ctx, r, folders, least, func(rows []index.Sized) error {
 		if inodes(rows) < 2 {
 			return nil
 		}
@@ -163,7 +191,28 @@ func (c *checker) read(ctx context.Context, r *index.Reader, folders []int64) (e
 			return err
 		}
 		return c.compare(ctx, rows[0].Size, files)
-	})
+	}); err != nil {
+		return err
+	}
+	c.found.Space.Causes = c.causes()
+	return nil
+}
+
+func (c *checker) causes() (causes []index.Cause) {
+	if c.unsure.clones {
+		causes = append(causes, CauseClones)
+	}
+	partial := c.found.NotRead != nil
+	for _, s := range c.found.Failed {
+		partial = partial || s.Files > 0
+	}
+	if partial {
+		causes = append(causes, CausePartial)
+	}
+	if c.unsure.thin {
+		causes = append(causes, index.CauseThin)
+	}
+	return causes
 }
 
 // locate returns the names of each candidate with their paths.
@@ -190,9 +239,12 @@ type fileID struct{ dev, ino uint64 }
 
 // inode is a file that was opened, with the names that led to it.
 type inode struct {
-	names []Row
-	sum   [sha256.Size]byte
-	err   error // why it could not be read in full
+	names     []Row
+	sum       [sha256.Size]byte
+	err       error // why it could not be read in full
+	allocated int64
+	dev       uint64
+	clone     uint64 // the same for all its clones on dev, 0 if unknown
 }
 
 func byPath(a, b Row) int { return cmp.Compare(a.Path, b.Path) }
@@ -275,12 +327,13 @@ func (c *checker) look(ctx context.Context, name Row, file *inode, opened map[fi
 		return nil, fmt.Errorf("%q %w", filepath.Base(name.Path), errSplit)
 	}
 	if f == nil {
-		f = &inode{}
+		f = &inode{dev: dev}
 		opened[id] = f
 		f.sum, f.err = r.Sum(ctx, c.buf, func(n int) {
 			c.found.Read += int64(n)
 			c.Progress(n)
 		})
+		f.allocated, f.clone = spaceOf(r)
 	}
 	return f, nil
 }
@@ -315,6 +368,7 @@ func (c *checker) group(size int64, files []*inode) {
 	all.Count++
 	all.Files += int64(len(files))
 	all.Extra += int64(len(files)-1) * size
+	c.space(size, files)
 	if room(c.Limit, len(all.Rows), 1) == 0 {
 		return
 	}
@@ -322,14 +376,52 @@ func (c *checker) group(size int64, files []*inode) {
 	for _, f := range files {
 		g.Names += int64(len(f.names))
 	}
-	for _, f := range files[:room(c.Limit, 0, len(files))] {
-		g.Copies = append(g.Copies, c.copyOf(f))
+	for _, clones := range sharing(files[:room(c.Limit, 0, len(files))]) {
+		file := c.copyOf(clones[0])
+		for _, f := range clones[1:] {
+			file.Clones = append(file.Clones, c.copyOf(f))
+		}
+		g.Copies = append(g.Copies, file)
 	}
 	all.Rows = append(all.Rows, g)
 }
 
+// space adds a group to the figure.
+func (c *checker) space(size int64, files []*inode) {
+	var all int64
+	smallest := int64(math.MaxInt64)
+	for _, clones := range sharing(files) {
+		var takes int64
+		for _, f := range clones {
+			takes = max(takes, f.allocated)
+			c.unsure.clones = c.unsure.clones || f.clone == 0
+			c.unsure.thin = c.unsure.thin || size > 4096 && f.allocated < size // as index.Reclaim has it
+		}
+		all += takes
+		smallest = min(smallest, takes)
+	}
+	c.found.Space.UpTo += all - smallest
+}
+
+// sharing puts clones together, and keeps the order otherwise. A file whose clones are unknown stays alone.
+func sharing(files []*inode) (sets [][]*inode) {
+	type blocks struct{ dev, clone uint64 }
+	at := map[blocks]int{}
+	for _, f := range files {
+		id := blocks{f.dev, f.clone}
+		i, known := at[id]
+		if !known || f.clone == 0 {
+			i = len(sets)
+			at[id] = i
+			sets = append(sets, nil)
+		}
+		sets[i] = append(sets[i], f)
+	}
+	return sets
+}
+
 func (c *checker) copyOf(f *inode) Copy {
-	file := Copy{Size: f.names[0].Size, Modified: f.names[0].Modified, Count: int64(len(f.names))}
+	file := Copy{Size: f.names[0].Size, Modified: f.names[0].Modified, Allocated: f.allocated, Count: int64(len(f.names))}
 	for _, n := range f.names[:room(c.Limit, 0, len(f.names))] {
 		name := Name{Path: n.Path}
 		if c.Protected != nil {

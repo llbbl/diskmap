@@ -188,8 +188,7 @@ How many files have the same size as another one, from the current index alone. 
 | `folders` | The named folders, a list of `{"path"}`. Only files below them are compared, all with each other. It is empty for the whole index |
 | `candidates` | `file_count`, `size_count` (how many different sizes they have) and `size_bytes` (their length, not what they take up on the disk) |
 | `empty_file_count` | Files without contents. They are not in `candidates` |
-| `complete`, `not_read`, `read_bytes`, `unmatched`, `groups`, `not_compared` | null without `--check`, otherwise as below |
-| `space` | Always null for now |
+| `complete`, `not_read`, `read_bytes`, `unmatched`, `groups`, `not_compared`, `space` | null without `--check`, otherwise as below |
 
 - Only regular files count, and a file with several names (hard links) counts once. A file without a recorded time is not in `candidates`.
 - What the scan could not read or left out is not in these numbers.
@@ -205,6 +204,7 @@ The files in a group had the same content when they were read just now. That is 
 - `unmatched`: a section with the files that were read and have the same content as no other one
 - `groups`: `total_count`, `file_count` and `extra_bytes` (the length of all copies but one of each group, not what they take up on the disk) of all groups, `truncated` and `rows`
 - `not_compared`: an object with three sections
+- `space`: `up_to_bytes` is the most that the extra copies take up now: all groups, without the smallest copy of each group. Clones, snapshots and later changes can make that less. `unsure` lists why it is unsure: `clones-unknown` (for some files in the groups it isn't known whether they are clones, so these count in full and the figure can be too high; always so on Linux), `partial` (`complete` is false or `not_compared` has files, so it can be too low) or `thin-files` (files in the groups take up less than their size)
 
 A section has `total_count` and `size_bytes` of all its files, `truncated` and `rows`: the first 10, or all with `--all`. The same goes for the rows of `groups`, for `copies` and for the names of a copy.
 The largest files come first, and those of one size are in the order of their paths. Each row of `not_compared` is one name, with `path`, `size_bytes`, `modified_at`, `reason` and `message`. A row of `unmatched` has `size_bytes` and the fields of a copy.
@@ -215,11 +215,14 @@ The largest files come first, and those of one size are in the order of their pa
 | `in_cloud` | `in-cloud` | It is not downloaded, and reading it would do that |
 | `unreadable` | `unreadable` | It can't be read |
 
-Each group has `size_bytes` (of one copy), `sha256`, `copy_count`, `truncated` and `copies`. Each copy is a file of its own, with:
+Each group has `size_bytes` (of one copy), `sha256`, `copy_count`, `truncated` and `copies`. Each copy is a file of its own. One that shares all its blocks with another one (a clone on APFS) is in the `clones` of that one instead of having a row. It still counts in `file_count`, `copy_count` and `extra_bytes`, but not in `space`. A copy has:
 
 - `path`: the first of its names, and `modified_at`
 - `protected_by`: `{"path"}` from the config, or null. It is only for information
-- `link_count`: how many other names of the candidates lead to it now, and `links`: these, each with `path` and `protected_by`. `truncated` is true if some are missing
+- `allocated_bytes`: what it takes up on the disk now, where each clone has all of the shared blocks
+- `link_count`: how many other names of the candidates lead to it now, and `links`: these, each with `path` and `protected_by`
+- `clones`: the files that share its blocks, each with `path`, `protected_by` and `links` of its own
+- `truncated`: true if some names in `links`, here or in `clones`, are missing. Clones beyond the first files of a group only show in `truncated` of the group
 
 `not_compared` counts names, and a candidate that turned out to be a hard link to another one is only in the `links` of that one, so all numbers together can be more or less than `candidates`.
 

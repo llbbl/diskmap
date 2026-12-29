@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/duplicates"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/text"
 )
 
 const mib = 1 << 20
@@ -172,7 +175,7 @@ func TestDuplicates_SuggestsNoRemoval(t *testing.T) {
 		outputs = append(outputs, strings.ReplaceAll(out+status, base, ""))
 	}
 	for _, out := range outputs {
-		for _, word := range []string{"safe", "delete", "remove", "backed up", "backup", "keep this", "duplicate of", "up to"} {
+		for _, word := range []string{"safe", "delete", "remove", "backed up", "backup", "keep this", "duplicate of", "free", "reclaim", "save", "savable", "saving"} {
 			if strings.Contains(strings.ToLower(out), word) {
 				t.Errorf("%q is in\n%s", word, out)
 			}
@@ -219,6 +222,18 @@ func readable(t *testing.T) (base, data, path string) {
 	return base, data, listing(t, data, base+"/home", index.Scan{FinishedAt: scanEnd}, nil, files...)
 }
 
+// clonesUnknown reports whether this system can't tell which files are clones, as Linux can't.
+const clonesUnknown = runtime.GOOS == "linux"
+
+func allocated(t *testing.T, path string) int64 {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Blocks * 512
+}
+
 func checkedDuplicates(t *testing.T, args ...string) (out, status string) {
 	t.Helper()
 	var stdout, stderr strings.Builder
@@ -242,8 +257,17 @@ can go. A hard link is another name of the same file, so it was not read again.
   B
   Empty files, not counted above: 0
 `
+	unsure := ""
+	if clonesUnknown {
+		unsure = `Unsure: for some files it isn't known whether they are clones, so the figure can
+be too high.
+`
+	}
+	takes := text.Size(allocated(t, base+"/home/docs/a") + allocated(t, base+"/home/docs/b"))
 	equal(t, out, head+`
 Same content: 4 files in 2 groups. The extra copies are 12 B long.
+They take up to `+takes+`. Clones, snapshots and later changes can make that less.
+`+unsure+`Unsure: not every file was compared, so the figure can be too low.
   7 B each, 2 copies
       ~/docs/a
       ~/music/a copy
@@ -291,13 +315,18 @@ func TestDuplicatesCheck_JSON(t *testing.T) {
 	const modified, kept = `"modified_at":"2023-11-13T22:13:20Z"`, `"protected_by":`
 	protected := kept + `{` + at("archive") + `}`
 	copied := func(name, protected, links string) string {
-		return fmt.Sprintf(`{%s,%s,%s,"link_count":%d,"truncated":false,"links":[%s]}`, at(name), protected, modified, strings.Count(links, kept), links)
+		return fmt.Sprintf(`{%s,%s,%s,"allocated_bytes":%d,"link_count":%d,"truncated":false,"links":[%s],"clones":[]}`,
+			at(name), protected, modified, allocated(t, base+"/home/"+name), strings.Count(links, kept), links)
 	}
-	want := func(complete, read, unmatched, groups, changed string) string {
+	want := func(complete, read, unmatched, groups, changed, space string) string {
 		return `{"schema":1,"command":"duplicates","status":"ok","data":{"index":{"path":` + quoted(t, path) + `},"finished_at":"2023-11-14T22:13:20Z","compared_by":"contents",` +
 			`"message":"` + duplicates.CheckNote + `","min_size_bytes":1,"folders":[],"candidates":{"file_count":8,"size_count":2,"size_bytes":46},"empty_file_count":0,` +
 			`"complete":` + complete + `,"read_bytes":` + read + `,"unmatched":` + unmatched + `,"groups":` + groups + `,"not_compared":{"changed_since_scan":` + changed +
-			`,"in_cloud":` + none + `,"unreadable":` + none + `},"space":null},"warnings":[],"error":null}` + "\n"
+			`,"in_cloud":` + none + `,"unreadable":` + none + `},"space":{` + space + `"partial"]}},"warnings":[],"error":null}` + "\n"
+	}
+	upTo := fmt.Sprintf(`"up_to_bytes":%d,"unsure":[`, allocated(t, base+"/home/docs/a")+allocated(t, base+"/home/docs/b"))
+	if clonesUnknown {
+		upTo += `"clones-unknown",`
 	}
 	out, _ := checkedDuplicates(t, "--json")
 	equal(t, out, want(`true,"not_read":null`, "29",
@@ -307,11 +336,11 @@ func TestDuplicatesCheck_JSON(t *testing.T) {
 			copied("docs/a", kept+"null", "")+","+copied("music/a copy", kept+"null", "")+`]},`+
 			`{"size_bytes":5,"sha256":"5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5","copy_count":2,"truncated":false,"copies":[`+
 			copied("archive/b", protected, `{`+at("archive/link")+`,`+protected+`}`)+","+copied("docs/b", kept+"null", "")+`]}]}`,
-		`{"total_count":1,"size_bytes":7,"truncated":false,"rows":[{`+at("docs/gone")+`,"size_bytes":7,`+modified+`,"reason":"changed-since-scan","message":"\"gone\" is no longer there"}]}`))
+		`{"total_count":1,"size_bytes":7,"truncated":false,"rows":[{`+at("docs/gone")+`,"size_bytes":7,`+modified+`,"reason":"changed-since-scan","message":"\"gone\" is no longer there"}]}`, upTo))
 	decoded(t, out)
 	out, _ = checkedDuplicates(t, "--json", "--max-read", "20 B")
 	equal(t, out, want(`false,"not_read":{"file_count":8,"size_count":2,"size_bytes":46,"largest_bytes":7}`, "0", none,
-		`{"total_count":0,"file_count":0,"extra_bytes":0,"truncated":false,"rows":[]}`, none))
+		`{"total_count":0,"file_count":0,"extra_bytes":0,"truncated":false,"rows":[]}`, none, `"up_to_bytes":0,"unsure":[`))
 	if !maps.Equal(indexes, contents(t, data)) || !maps.Equal(files, tree(t, base)) {
 		t.Error("the check changed something")
 	}
@@ -343,18 +372,30 @@ func TestDuplicatesCheck_TextOfLongLists(t *testing.T) {
 	name := func(path string) duplicates.Name { return duplicates.Name{Path: path} }
 	p := printer{home: "/homes/me"}
 	p.checkedDuplicates(&duplicates.Checked{
-		Groups: duplicates.Groups{Count: 3, Files: 12, Extra: 9, Rows: []duplicates.Group{{Size: 1, Files: 4, Names: 9, Copies: []duplicates.Copy{
-			{Count: 6, Names: []duplicates.Name{name("/homes/me/a"), name("/srv/a\x1b")}}, {Count: 1, Names: []duplicates.Name{name("/srv/b")}}}}}},
+		Groups: duplicates.Groups{Count: 3, Files: 12, Extra: 9, Rows: []duplicates.Group{{Size: 1, Files: 5, Names: 12, Copies: []duplicates.Copy{
+			{Count: 6, Names: []duplicates.Name{name("/homes/me/a"), name("/srv/a\x1b")}, Clones: []duplicates.Copy{
+				{Count: 3, Names: []duplicates.Name{{Path: "/homes/me/d", Protected: "/homes/me/d"}, name("/srv/d")}}}}, {Count: 1, Names: []duplicates.Name{name("/srv/b")}}}}}},
 		Failed: map[duplicates.Outcome]*duplicates.Section{duplicates.Stale: {}, duplicates.Unread: {},
 			duplicates.InCloud: {Files: 2, Bytes: 10, Rows: []duplicates.Row{{Path: "/homes/me/c", Size: 5, Why: `"c" is in the cloud, and reading it would download it`}}}},
+		Space: duplicates.Space{UpTo: 5 << 30, Causes: []index.Cause{duplicates.CauseClones, duplicates.CausePartial, index.CauseThin}},
 	}, []string{"/mnt/lost can't be checked."})
 	equal(t, p.String(), `  /mnt/lost can't be checked.
 
 Same content: 12 files in 3 groups. The extra copies are 9 B long.
-  1 B each, 4 copies under 9 names
+They take up to 5.0 GiB. Clones, snapshots and later changes can make that less.
+Unsure: for some files it isn't known whether they are clones, so the figure can
+be too high.
+Unsure: not every file was compared, so the figure can be too low.
+Unsure: some files take up less space than their size, as sparse, compressed and
+cloud files do.
+  1 B each, 5 copies under 12 names
       ~/a
         hard link: /srv/a\x1b
         and 4 more hard links
+        same blocks (clone): ~/d
+          protected by ~/d
+          hard link: /srv/d
+          and 1 more hard link
       /srv/b
       and 2 more files
   and 2 more groups
@@ -369,6 +410,26 @@ Not compared
 
 Read without a match: none
 `)
+}
+
+// Clones need a filesystem that has them.
+func TestDuplicatesCheck_JSONOfClones(t *testing.T) {
+	file := duplicates.Copy{Allocated: 4096, Count: 1, Names: []duplicates.Name{{Path: "/homes/me/a"}}, Clones: []duplicates.Copy{
+		{Count: 1, Names: []duplicates.Name{{Path: "/homes/me/b", Protected: "/homes/me/b"}}},
+		{Count: 2, Names: []duplicates.Name{{Path: "/homes/me/c"}, {Path: "/homes/me/d"}}}}}
+	want := `{"path":"/homes/me/a","protected_by":null,"modified_at":null,"allocated_bytes":4096,"link_count":0,"truncated":false,"links":[],"clones":[` +
+		`{"path":"/homes/me/b","protected_by":{"path":"/homes/me/b"},"links":[]},{"path":"/homes/me/c","protected_by":null,"links":[{"path":"/homes/me/d","protected_by":null}]}]}`
+	for _, shown := range []bool{true, false} {
+		if !shown {
+			file.Clones[1].Count = 3
+			want = strings.Replace(want, `"truncated":false`, `"truncated":true`, 1)
+		}
+		got, err := json.Marshal(sameCopyJSON(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, string(got), want)
+	}
 }
 
 func TestDuplicatesCheck_Stops(t *testing.T) {
