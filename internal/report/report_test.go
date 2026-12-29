@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -504,5 +505,90 @@ func TestPage_NoOverlapAndNoWrites(t *testing.T) {
 	}
 	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 2 {
 		t.Errorf("files = %v, %v", files, err)
+	}
+}
+
+const caveat = "Clones, snapshots and later changes can make that less."
+
+// estimate returns what Text says above the rows of a section about freeing space.
+func estimate(t *testing.T, r *Report, s Section) (found []string) {
+	t.Helper()
+	page(t, r, s)
+	return estimated(t, r, s)
+}
+
+// estimated is estimate without reading the rows first.
+func estimated(t *testing.T, r *Report, s Section) (found []string) {
+	t.Helper()
+	if err := r.Estimate(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	_, above, _ := r.Text(s)
+	for _, line := range above {
+		if strings.HasPrefix(line, "Removing") || strings.HasPrefix(line, "Unsure") || line == caveat {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+func TestEstimate_StaleCountsOnlyBuildFolders(t *testing.T) {
+	link := func(path string) item { return item{path: path, size: gib, age: 100 * day, ino: 1} }
+	r := of(t,
+		file("/a/go.mod", 1, 100), file("/a/src/x", 50*gib, 100), link("/a/src/y"),
+		file("/a/node_modules/x", 3*gib, 1), link("/a/node_modules/y"), file("/a/b/node_modules/x", gib, 1),
+		file("/active/go.mod", 1, 1), file("/active/node_modules/x", gib, 1), file("/nobody/node_modules/x", gib, 1),
+		file(home+"/Library/Application Support/x", gib, 1))
+	same(t, "stale", estimate(t, r, Stale), "Removing all of it would free about 4.0 GiB. 1.0 GiB stays in use through hard links elsewhere.",
+		"Unsure: the scan doesn't say how many hard links each file has.", caveat)
+	for _, s := range []Section{Active, Unclear, Caches, Unused, Review, LargeFiles} {
+		same(t, fmt.Sprintf("section %d", s), estimate(t, r, s))
+	}
+}
+
+func TestEstimate_SaysWhyItIsUnsure(t *testing.T) {
+	r := of(t, file("/a/go.mod", 1, 100), file("/a/node_modules/x", gib, 1), item{path: "/a/node_modules/y", skip: index.Unreadable})
+	same(t, "stale", estimate(t, r, Stale), "Removing all of it would free about 1.0 GiB.", "Unsure: some contents are missing from the scan.", caveat)
+}
+
+func TestEstimate_FilesOnly(t *testing.T) {
+	docs := home + "/Documents"
+	r := of(t, file(docs+"/x", gib, 400), file(docs+"/a/go.mod", 5*gib, 400), file(docs+"/b/new", 1, 1))
+	same(t, "unused", estimate(t, r, Unused), "Removing all of it would free about 1.0 GiB.", caveat)
+}
+
+func TestEstimate_NotForLargeFiles(t *testing.T) {
+	r := filesOf(t, FileSearch{}, file(home+"/Downloads/x", gib, 400), file(home+"/Downloads/new", 1, 1))
+	if rows := page(t, r, LargeFiles); len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if found := estimated(t, r, LargeFiles); len(found) != 0 || r.frees[LargeFiles] != nil {
+		t.Errorf("large files = %q, %+v", found, r.frees[LargeFiles])
+	}
+}
+
+func TestEstimate_IncludesRowsAfterThePage(t *testing.T) {
+	r := of(t, file(home+"/a/x", 3*gib, 400), file(home+"/b/x", 2*gib, 400), file(home+"/new", 1, 1))
+	if rows, err := r.Page(t.Context(), Unused, 0, 1); err != nil || len(rows) != 1 {
+		t.Fatalf("Page = %+v, %v", rows, err)
+	}
+	same(t, "unused", estimated(t, r, Unused), "Removing all of it would free about 5.0 GiB.", caveat)
+}
+
+func TestEstimate_ReturnsErrors(t *testing.T) {
+	r := of(t, file("/a/go.mod", 1, 100), file("/a/node_modules/x", gib, 1))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Estimate(ctx, Stale); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Estimate(t.Context(), Stale); err == nil {
+		t.Error("no error from a closed index")
+	}
+	if _, above, _ := r.Text(Stale); len(above) != 0 {
+		t.Errorf("Text says %q without an estimate", above)
 	}
 }

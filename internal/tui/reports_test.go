@@ -211,11 +211,11 @@ func TestReports_ShowsEverySection(t *testing.T) {
 	a, _, path := setupReport(t, sample)
 	a.send(tea.WindowSizeMsg{Width: 200, Height: 60})
 	a.press("3")
-	a.shows("Scanned 2023-11-1", "Stale build output: 1 project, 30 GiB, idle for more than 90 days",
+	a.shows("Scanned 2023-11-1", "Stale build output: 1 project, 30 GiB, idle for more than 90 days\n", "Removing all of it would free about 30 GiB.\n", "Clones, snapshots and later changes can make that less.\n",
 		"30 GiB  412 days idle   ~/Projects/old-shop\n", "Active projects, not listed: 1 project, 7.0 GiB",
 		"Unknown activity, so not called stale: 1 project, 3.0 GiB. Reason: some contents are missing.",
 		"Build output with unknown activity or owner", "3.0 GiB  ~/Projects/partial",
-		"Tool caches: 1 folder, 4.0 GiB", "User data that may be unused: 1 folder, 9.0 GiB",
+		"Tool caches: 1 folder, 4.0 GiB", "Removing all of it would free about 4.0 GiB.\n", "User data that may be unused: 1 folder, 9.0 GiB", "Removing all of it would free about 9.0 GiB.\n",
 		"Last use unknown: 1 folder", "9.0 GiB  700 days old    ~/Documents/old-videos",
 		"Review by hand: 1 folder, 20 GiB", "≥ 20 GiB  ~/Library/Application Support", "not a promise")
 	a.hides("different now")
@@ -238,6 +238,42 @@ func TestReports_ShowsEverySection(t *testing.T) {
 	a.press("r")
 	a.send(tea.WindowSizeMsg{Width: 400, Height: 60})
 	a.shows("rules] in the config are different now", "diskmap classify '"+path+"'", "idle for more than 90 days")
+}
+
+func TestReports_EstimatesWhatIsStillListed(t *testing.T) {
+	a, _, _ := setupReport(t, func() string { return homeExport(gduFile("new", 0, 1), big(t, "old"), big(t, "recent")) })
+	a.lastUsed = func(_ context.Context, paths []string) (dates []time.Time, _ error) {
+		for _, path := range paths {
+			days := 700
+			if strings.Contains(path, "/recent/") {
+				days = 1
+			}
+			dates = append(dates, time.Unix(scanEnd, 0).AddDate(0, 0, -days))
+		}
+		return dates, nil
+	}
+	a.press("3")
+	a.shows("may be unused: 1 folder, 2.0 GiB\n", "Removing all of it would free about 2.0 GiB.\n")
+}
+
+func TestReports_FailedEstimate(t *testing.T) {
+	a, _, path := setupReport(t, func() string {
+		return homeExport(gduFolder("app", gduFile("go.mod", 0, 100), gduFolder("node_modules", gduFile("broken", 0.01, 1))))
+	})
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the estimate reads the allocation of such a small file.
+	_, err = db.Exec(`ALTER TABLE files RENAME TO stored; CREATE VIEW files AS SELECT rowid, dir_id, name, size,
+		IIF(name = 'broken', abs(-9223372036854775807 - dir_id / dir_id), allocated) AS allocated, mtime, dev, ino, nlink FROM stored`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	a.send(tea.WindowSizeMsg{Width: 200, Height: 60})
+	a.press("3")
+	a.shows("Stale build output: 1 project", "Can't read more rows. Enter tries again. ", "estimate reclaimable space", "Tool caches: none")
+	a.hides("would free about")
 }
 
 func TestReports_LoadsMoreRows(t *testing.T) {

@@ -84,6 +84,8 @@ type Row struct {
 	Protected string
 
 	Explanation string
+
+	builds []int64 // the tagged folders of build output, because Dir can be their project
 }
 
 // Total adds up rows. A file with hard links in several of them counts once.
@@ -114,7 +116,8 @@ type Report struct {
 	protected func(path string, filesOnly bool) string // nil if nothing is
 
 	rows  [sections][]*Row
-	links []link // sorted by inode, and one per inode and row
+	links []link                   // sorted by inode, and one per inode and row
+	frees [sections]*index.Reclaim // set by Estimate, nil if there is none
 
 	lastUsed LastUsed
 	used     [sections][]*Row      // left out by Page because Spotlight has a recent use
@@ -315,6 +318,7 @@ func (r *Report) loadBuilds(ctx context.Context, owners map[int64]*Row) error {
 			r.add(row)
 		}
 		row.Allocated += t.Allocated
+		row.builds = append(row.builds, t.Dir)
 		if row.Protected == "" && r.protected != nil {
 			row.Protected = r.protected(t.Path, false) // the row has only the build folders of its project
 		}
@@ -767,6 +771,36 @@ func (r *Report) Page(ctx context.Context, s Section, offset, limit int) ([]Row,
 		page = append(page, shown)
 	}
 	return page, ctx.Err()
+}
+
+// Estimate finds out what removing the rows of Stale, Caches or Unused would free, for Text to say.
+// Protected rows don't count, and other sections get no estimate. Page comes first, because it
+// leaves out rows of Unused.
+func (r *Report) Estimate(ctx context.Context, s Section) error {
+	if s != Stale && s != Caches && s != Unused || r.frees[s] != nil {
+		return nil
+	}
+	var folders, filesOnly []int64
+	for _, row := range r.rows[s] {
+		switch {
+		case row.Protected != "":
+		case row.FilesOnly:
+			filesOnly = append(filesOnly, row.Dir)
+		case s == Stale:
+			folders = append(folders, row.builds...)
+		default:
+			folders = append(folders, row.Dir)
+		}
+	}
+	if len(folders)+len(filesOnly) == 0 {
+		return nil
+	}
+	e, err := r.reader.Reclaim(ctx, folders, filesOnly)
+	if err != nil {
+		return err
+	}
+	r.frees[s] = &e
+	return nil
 }
 
 // Reason explains why evidence is unknown, to complete a sentence.

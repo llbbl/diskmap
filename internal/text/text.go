@@ -15,6 +15,9 @@ import (
 	"github.com/llbbl/diskmap/internal/index"
 )
 
+// Caveat belongs below every estimate of what a removal would free.
+const Caveat = "Clones, snapshots and later changes can make that less."
+
 // Clean makes s safe to show on one line. Everything that isn't printable is escaped, such
 // as control characters, invalid UTF-8 and characters that change the text direction.
 func Clean(s string) string {

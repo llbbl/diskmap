@@ -436,3 +436,24 @@ func TestDirect(t *testing.T) {
 		}
 	}
 }
+
+func TestEstimate_LeavesOutWhatPageRemoved(t *testing.T) {
+	_, path := live(t, "recent/a", "old/b", "recent/c", "old/d")
+	a := &answers{dates: map[string]time.Time{"a": now.Add(-day), "b": now.Add(-400 * day), "d": now.Add(-400 * day)}}
+	r := open(t, path, a.lastUsed)
+	// A folder is only left out once its page is read, also after an earlier estimate.
+	same(t, "before", estimated(t, r, Unused), "Removing all of it would free about 10 GiB.", caveat)
+	same(t, "after", estimate(t, r, Unused), "Removing all of it would free about 4.0 GiB.", caveat)
+}
+
+func TestEstimate_LeavesOutWhatChanged(t *testing.T) {
+	home, path := live(t, "changed/a", "old/b")
+	at := now.Add(-300 * day)
+	if err := os.Chtimes(filepath.Join(home, "changed/a"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	a := &answers{dates: map[string]time.Time{"b": now.Add(-400 * day)}}
+	r := open(t, path, a.lastUsed)
+	same(t, "before", estimated(t, r, Unused), "Removing all of it would free about 3.0 GiB.", caveat)
+	same(t, "after", estimate(t, r, Unused), "Removing all of it would free about 1.0 GiB.", caveat)
+}

@@ -199,6 +199,9 @@ func (v *reports) read(msg *reportMsg, offset, limit int) error {
 		msg.about = append(msg.about, report.RulesNote, "  "+classify.Command(v.path))
 	}
 	rows, err := r.Page(v.ctx, msg.id, offset, limit)
+	if err == nil {
+		err = r.Estimate(v.ctx, msg.id)
+	}
 	if err != nil {
 		rows = nil
 	}

@@ -276,3 +276,20 @@ func TestProtected_CommandWithHomeThroughALink(t *testing.T) {
 		t.Errorf("%+v", rows)
 	}
 }
+
+func TestEstimate_LeavesOutProtectedRows(t *testing.T) {
+	r := openProtected(t, map[string]string{"/a/node_modules": "/a", home + "/.npm": home + "/.npm", home + "/Documents/old": home + "/Documents/old"}, nil,
+		file("/a/go.mod", 1, 100), file("/a/node_modules/x", 3*gib, 1), file("/b/go.mod", 1, 100), file("/b/node_modules/x", gib, 1),
+		file(home+"/.npm/x", 2*gib, 1),
+		file(home+"/Documents/old/x", 6*gib, 400), file(home+"/Documents/older/x", 5*gib, 400), file(home+"/Documents/new", 1, 1))
+	same(t, "stale", estimate(t, r, Stale), "Removing what is eligible would free about 1.0 GiB.", caveat)
+	same(t, "caches", estimate(t, r, Caches)) // all protected
+	same(t, "unused", estimate(t, r, Unused), "Removing what is eligible would free about 5.0 GiB.", caveat)
+}
+
+func TestEstimate_LeavesOutAProtectedFolderBelowFilesOnly(t *testing.T) {
+	poetry := home + "/.cache/pypoetry"
+	r := openProtected(t, map[string]string{poetry + "/virtualenvs": poetry + "/virtualenvs"}, nil,
+		file(poetry+"/x", gib, 1), file(poetry+"/virtualenvs/x", 3*gib, 1))
+	same(t, "caches", estimate(t, r, Caches), "Removing what is eligible would free about 1.0 GiB.", caveat)
+}
