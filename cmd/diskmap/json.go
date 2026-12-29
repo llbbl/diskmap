@@ -47,6 +47,9 @@ const (
 	codeOverBudget  = "over-budget"
 	codeLeftovers   = "scan-leftovers"
 	codePlans       = "plans-unchecked"
+
+	codeExcluded      = "important-excluded"
+	codeStatusUnknown = "status-unknown"
 )
 
 // envelope is everything that a command prints with --json. The types in this file are never

@@ -454,7 +454,7 @@ On a Mac, see which paths Time Machine excludes. This only asks, and changes no 
 
 ```sh
 diskmap timemachine ~/Projects/app ~/Documents   # these paths
-diskmap timemachine                              # the places diskmap knows
+diskmap timemachine                              # the places diskmap expects to be kept
 ```
 
 - Each path is `included`, `excluded` or `unknown`, with the reason if it is unknown. `included` only means that Time Machine doesn't report
@@ -463,7 +463,11 @@ diskmap timemachine                              # the places diskmap knows
 - diskmap can't tell whether Time Machine is turned on, nor which rule excludes a path.
 - This is only about the paths themselves. Something inside an included folder can still be excluded.
 - If a path leads elsewhere through a symlink, such as a `target` moved by `rust-targets`, the place it leads to is asked about and shown.
-- Without paths it lists the config file, protected paths, mirrored folders and their targets, `rust_targets` folders, and the copies of finished moves.
+- Without paths it covers the config file, protected paths, mirrored folders and their archives, the record of moves, saved plans, pinned
+  scans and the current index, the copies of finished moves, and the 500 largest project folders in the current index. It lists those
+  that are excluded or not known, each with why diskmap expects it to be kept, and counts the included ones. The text has up to 20 of each, and `--json` has all.
+- Each excluded one and the folders above it are worth reviewing in the Time Machine settings.
+- `rust_targets` folders are listed apart, because their contents can be built again.
 - The exit code is 0 whatever the answers are.
 
 ### Viewer

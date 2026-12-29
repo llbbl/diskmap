@@ -486,6 +486,19 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"timemachine", "On Linux ", string(doctor.ReasonNotSupported), "not-supported"},
 		{"timemachine", "On Linux ", codeNotSupported, "not-supported"},
 		{"timemachine", "`status` of the envelope", codeRecord, "record-problem"},
+		{"timemachine", "| `config` |", keptConfig, "config"},
+		{"timemachine", "| `protected` |", keptProtected, "protected"},
+		{"timemachine", "| `mirror-source` |", keptSource, "mirror-source"},
+		{"timemachine", "| `archive` |", keptArchive, "archive"},
+		{"timemachine", "| `move-record` |", keptRecord, "move-record"},
+		{"timemachine", "| `plans` |", keptPlans, "plans"},
+		{"timemachine", "| `pinned-scan` |", keptPin, "pinned-scan"},
+		{"timemachine", "| `current-index` |", keptIndex, "current-index"},
+		{"timemachine", "| `moved-copy` |", keptCopy, "moved-copy"},
+		{"timemachine", "| `project` |", keptProject, "project"},
+		{"timemachine", "More warnings in `known`: ", codeExcluded, "important-excluded"},
+		{"timemachine", "More warnings in `known`: ", codeStatusUnknown, "status-unknown"},
+		{"timemachine", "More warnings in `known`: ", codeNote, "note"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)
