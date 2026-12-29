@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -19,15 +20,7 @@ func printDuplicates(ctx context.Context, args []string, out io.Writer) error {
 	flags := newFlags("duplicates", usageDuplicates)
 	asJSON := jsonFlag(flags)
 	least := config.Size(1 << 20)
-	flags.Func("min-size", "leave out files smaller than this `size`, such as \"500 MB\" (default 1 MiB)", func(s string) error {
-		if err := least.UnmarshalText([]byte(s)); err != nil {
-			return err
-		}
-		if least < 1 {
-			return errors.New("must be at least 1 byte")
-		}
-		return nil
-	})
+	minSizeFlag(flags, &least, "leave out files smaller than this `size`, such as \"500 MB\" (default 1 MiB)")
 	if err := flags.Parse(args); err != nil {
 		return usageError{err}
 	}
@@ -73,6 +66,18 @@ func printDuplicates(ctx context.Context, args []string, out io.Writer) error {
 	p.duplicates(req, result)
 	_, err = io.WriteString(out, p.String())
 	return err
+}
+
+func minSizeFlag(flags *flag.FlagSet, least *config.Size, usage string) {
+	flags.Func("min-size", usage, func(s string) error {
+		if err := least.UnmarshalText([]byte(s)); err != nil {
+			return err
+		}
+		if *least < 1 {
+			return errors.New("must be at least 1 byte")
+		}
+		return nil
+	})
 }
 
 func (p *printer) duplicates(req duplicates.Request, r *duplicates.Result) {

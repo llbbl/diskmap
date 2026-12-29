@@ -482,12 +482,12 @@ such as a system folder. It doesn't mean that a backup exists, ran or can be res
 
 | Field | Value |
 |---|---|
-| `mode` | `paths` for the paths you named, or `known` without any: the places that diskmap expects to be kept, and the `rust_targets` folders |
+| `mode` | `paths` for the paths you named, `known` without any: the places that diskmap expects to be kept, and the `rust_targets` folders, or `suggest` with `--suggest` |
 | `message` | What the result is worth, for people |
 | `counts` | How many of `paths` are `included`, `excluded` and `unknown` |
-| `paths` | One for each path, in the order you named them. In `known`, places that lead to the same path are one |
-| `projects` | In `known`, how many project folders the current index has: `total_count`, and `truncated` if `paths` has only the 500 largest. Null in `paths`, or without a classified current index |
-| `suggestions` | Always null, until a later version has some |
+| `paths` | One for each path, in the order you named them. In `known`, places that lead to the same path are one. In `suggest`, the folders that the scan and the config don't rule out. Some that are `unknown` were never asked about, such as one that is gone |
+| `projects` | In `known`, how many project folders the current index has: `total_count`, and `truncated` if `paths` has only the 500 largest. Null in the other modes, or without a classified current index |
+| `suggestions` | In `suggest`, the folders that you could review for exclusion, described below. Null in the other modes |
 
 Each path has:
 
@@ -495,8 +495,8 @@ Each path has:
 - `resolved`: `{"path"}` of where it leads, which is the place that is asked about. It differs from `path` if a symlink is on the way, and can differ in letter case only. It is null if it isn't known
 - `status`: `included`, `excluded` or `unknown`
 - `reason`: null, or why the status is `unknown`. `detail` says it in words, and is empty otherwise
-- `expected`: in `known`, whether diskmap expects the path to be kept. It is false for a `rust_targets` folder, because its contents can be built again. Null in `paths`
-- `why`: in `known`, a list with all codes that apply, from the second table below. It can be empty if `expected` is false. Null in `paths`
+- `expected`: in `known`, whether diskmap expects the path to be kept. It is false for a `rust_targets` folder, because its contents can be built again. Null in the other modes
+- `why`: in `known`, a list with all codes that apply, from the second table below. It can be empty if `expected` is false. Null in the other modes
 
 | Reason | Meaning |
 |---|---|
@@ -527,6 +527,37 @@ The copy of a finished move is looked for at its recorded path, so another drive
 Then copies of finished moves can be missing from `known`.
 More warnings in `known`: `important-excluded` if an expected path is `excluded`, `status-unknown` if one is `unknown`, and `note` if scans or project folders are not covered, such as because the current index is not classified. Without a current index there is no warning, and `projects` is null.
 diskmap can't tell which rule excludes a path. Each excluded one and the folders above it are worth reviewing in the Time Machine settings.
+
+`suggestions` has:
+
+| Field | Value |
+|---|---|
+| `index`, `finished_at` | The current index, and when its scan ended. `index` is null if there is none |
+| `min_size_bytes` | Smaller folders are left out and not counted anywhere. 1 GiB, or the value of `--min-size` |
+| `total_count`, `allocated_bytes` | All suggested folders, and their size at the scan. It is not what a backup would shrink by |
+| `rows` | The 10 largest, or all with `--all`. `truncated` says whether some are missing |
+| `already_excluded` | `total_count` and `allocated_bytes` of the folders that Time Machine reports as excluded |
+| `not_checked` | `total_count` and `rows` of the folders without an answer, each with `path` and `reason`, from the first table above |
+| `withheld` | `total_count` and `rows` of the folders that are not suggested, each with `path` and `reason`, from the table below |
+
+Each suggestion has:
+
+- `path`: the folder
+- `rule`: `target` with a `CACHEDIR.TAG` in it, `venv` with a `pyvenv.cfg` in it, or `node_modules` with a `package.json` beside it. The scan recognized it, and the file was there just now
+- `project`: `{"path"}` of the project that it belongs to
+- `allocated_bytes`: what it took up at the scan
+
+| Withheld | Why the folder is not suggested |
+|---|---|
+| `protected` | It is, is in or holds one of `paths` under `[protect]` in the config |
+| `kept` | It is, is in or holds a place that diskmap expects to be kept, or `data_dir`. Or it is or holds a project folder, a scanned folder, the `root` of a destination, the home folder or a whole volume. If the record of moves, the scans or a protected or kept place could not be checked, all folders have this code, and a warning says why |
+| `no-project` | No project is known to own it |
+| `incomplete` | Some of its contents are missing from the scan, or the index can't tell |
+| `holds-repository` | A Git repository was inside at the scan |
+| `changed` | On the disk now, the path leads elsewhere through a symlink, is not a folder, lacks the file named under `rule`, has a `.git` directly inside or can't be looked at |
+
+Other build folders, such as `dist`, `build`, `.next` and `__pycache__`, are never suggested or counted, and neither are tool caches and `rust_targets` folders. The scan can be old, and diskmap changes no Time Machine setting.
+Warnings in `suggest`: `record-problem` as above, `protection-unchecked` if a protected path can't be checked, and `note` if build output or something else is not covered, such as without a classified current index.
 
 On Linux the command is refused with the code `not-supported`.
 

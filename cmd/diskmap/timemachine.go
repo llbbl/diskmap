@@ -99,18 +99,32 @@ type backupRow struct {
 type known struct {
 	places   []place
 	projects *jsonProjects // nil without a classified current index
-	noIndex  bool          // which is normal before the first scan, so only the text says so
+	index    string        // the current one, empty without one
+	all      []index.Project
+	noIndex  bool // which is normal before the first scan, so only the text says so
 	notes    []jsonMessage
+	// incomplete means that the records could not be read, so there can be more places.
+	incomplete bool
 }
 
 func printBackups(ctx context.Context, args []string, ask doctor.AskExcluded, out io.Writer) error {
 	flags := newFlags("timemachine", usageTimeMachine)
 	asJSON := jsonFlag(flags)
+	asSuggestions := flags.Bool("suggest", false, "list build output that you could review for exclusion")
+	var least config.Size
+	minSizeFlag(flags, &least, "with --suggest, leave out folders smaller than this `size`, such as \"500 MB\" (default 1 GiB)")
+	all := flags.Bool("all", false, "with --suggest, show every folder, not only the largest")
 	if err := flags.Parse(args); err != nil {
 		return usageError{err}
 	}
 	if ask == nil {
 		return notSupportedError(doctor.NoTimeMachine)
+	}
+	if !*asSuggestions && (*all || least != 0) {
+		return usageError{errors.New("--min-size and --all need --suggest. usage: " + usageTimeMachine)}
+	}
+	if *asSuggestions && flags.NArg() > 0 {
+		return usageError{errors.New("--suggest goes by the current index, so name no paths with it. usage: " + usageTimeMachine)}
 	}
 	var paths []string
 	for i, arg := range flags.Args() {
@@ -134,24 +148,25 @@ func printBackups(ctx context.Context, args []string, ask doctor.AskExcluded, ou
 	if err != nil {
 		return err
 	}
-	var k *known
-	if len(paths) == 0 {
-		k = knownPlaces(ctx, cfg)
-		paths = k.paths()
-	}
-	found := doctor.BackupOf(ctx, cfg, paths, ask)
-	if ctx.Err() != nil {
-		return fmt.Errorf("the check stopped: %w", ctx.Err())
-	}
 	var result envelope
-	p := printer{home: home}
-	if k == nil {
-		result = backupsJSON(found)
-		p.backups(found)
-	} else {
-		rows := k.merge(found)
+	p := printer{home: home, all: *all}
+	switch {
+	case *asSuggestions:
+		s := suggest(ctx, cfg, home, int64(cmp.Or(least, suggestLeast)), ask)
+		result = suggestJSON(s, *all)
+		p.suggestions(s)
+	case len(paths) == 0:
+		k := knownPlaces(ctx, cfg)
+		rows := k.merge(doctor.BackupOf(ctx, cfg, k.paths(), ask))
 		result = knownJSON(k, rows)
 		p.known(k, rows)
+	default:
+		found := doctor.BackupOf(ctx, cfg, paths, ask)
+		result = backupsJSON(found)
+		p.backups(found)
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("the check stopped: %w", ctx.Err())
 	}
 	if *asJSON {
 		return writeJSON(out, result)
@@ -219,6 +234,7 @@ func knownPlaces(ctx context.Context, cfg *config.Config) *known {
 	k.notes = recordWarnings(list.Notes)
 	if err != nil {
 		k.notes = append(k.notes, recordWarnings([]string{err.Error()})...)
+		k.incomplete = true
 	}
 	for _, m := range list.Moves {
 		if m.State == moves.Done {
@@ -233,6 +249,7 @@ func (k *known) addScans(ctx context.Context, dataDir string) {
 	scans, err := history.List(dataDir)
 	if err != nil {
 		k.note("Scans and project folders are not covered: %v", err)
+		k.incomplete = true
 		return
 	}
 	var current string
@@ -249,11 +266,13 @@ func (k *known) addScans(ctx context.Context, dataDir string) {
 		k.noIndex = true
 		return
 	}
+	k.index = current
 	projects, err := projectsIn(ctx, current)
 	if err != nil {
 		k.note("Project folders are not covered: %v", err)
 		return
 	}
+	k.all = projects
 	k.projects = &jsonProjects{int64(len(projects)), len(projects) > maxProjects}
 	for _, p := range projects[:min(len(projects), maxProjects)] {
 		k.add(keptProject, p.Path)
@@ -373,14 +392,18 @@ func (p *printer) backups(found []doctor.Backup) {
 	p.line(0, "%s", backupSwitch)
 }
 
-func (p *printer) known(k *known, rows []backupRow) {
-	for _, n := range k.notes {
+func (p *printer) notes(notes []jsonMessage) {
+	for _, n := range notes {
 		prefix := "Warning: "
 		if n.Code == codeNote {
 			prefix = "Note: "
 		}
 		p.WriteString(prefix + text.Clean(n.Message) + "\n") // not wrapped, so that its paths can be copied
 	}
+}
+
+func (p *printer) known(k *known, rows []backupRow) {
+	p.notes(k.notes)
 	if k.noIndex {
 		p.line(0, "Note: Project folders are not covered: there is no current index")
 	}

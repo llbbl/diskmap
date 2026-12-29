@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/text"
@@ -13,7 +14,7 @@ type jsonBackups struct {
 	Counts      jsonBackupCounts `json:"counts"`
 	Paths       []jsonBackup     `json:"paths"`
 	Projects    *jsonProjects    `json:"projects"`
-	Suggestions any              `json:"suggestions"` // always null for now
+	Suggestions *jsonSuggestions `json:"suggestions"` // null without --suggest
 }
 
 type jsonBackupCounts struct {
@@ -74,5 +75,64 @@ func knownJSON(k *known, rows []backupRow) envelope {
 		result.Warnings = append(result.Warnings, jsonMessage{codeStatusUnknown, fmt.Sprintf(
 			"It is not known whether Time Machine excludes %s that diskmap expects to be kept.", text.Count(n, "path"))})
 	}
+	return result
+}
+
+type jsonSuggestions struct {
+	Index           *jsonPath        `json:"index"` // null without a current one
+	FinishedAt      *time.Time       `json:"finished_at"`
+	MinSizeBytes    int64            `json:"min_size_bytes"`
+	TotalCount      int              `json:"total_count"`
+	AllocatedBytes  int64            `json:"allocated_bytes"`
+	Truncated       bool             `json:"truncated"`
+	Rows            []jsonSuggestion `json:"rows"`
+	AlreadyExcluded jsonTotal        `json:"already_excluded"`
+	NotChecked      jsonLeftOut      `json:"not_checked"`
+	Withheld        jsonLeftOut      `json:"withheld"`
+}
+
+type jsonSuggestion struct {
+	jsonPath
+	Rule           string   `json:"rule"`
+	Project        jsonPath `json:"project"`
+	AllocatedBytes int64    `json:"allocated_bytes"`
+}
+
+type jsonLeftOut struct {
+	TotalCount int              `json:"total_count"`
+	Rows       []jsonNotCovered `json:"rows"`
+}
+
+type jsonNotCovered struct {
+	jsonPath
+	Reason string `json:"reason"`
+}
+
+func suggestJSON(s *suggestions, all bool) envelope {
+	leftOut := func(folders []candidate) jsonLeftOut {
+		rows := []jsonNotCovered{}
+		for _, c := range folders {
+			rows = append(rows, jsonNotCovered{newJSONPath(c.path), c.reason})
+		}
+		return jsonLeftOut{len(rows), rows}
+	}
+	result := backupsJSON(s.asked)
+	data := result.Data.(jsonBackups)
+	data.Mode, data.Message = modeSuggest, suggestNote+" "+suggestSizes+" "+suggestChoice+" "+backupSwitch
+	found := &jsonSuggestions{FinishedAt: jsonTime(s.finishedAt), MinSizeBytes: s.least, TotalCount: len(s.rows), AllocatedBytes: allocated(s.rows),
+		Rows: []jsonSuggestion{}, AlreadyExcluded: jsonTotal{len(s.excluded), allocated(s.excluded)}, NotChecked: leftOut(s.unchecked), Withheld: leftOut(s.notNow)}
+	if s.index != "" {
+		at := newJSONPath(s.index)
+		found.Index = &at
+	}
+	for _, c := range s.rows {
+		if !all && len(found.Rows) == topRows {
+			found.Truncated = true
+			break
+		}
+		found.Rows = append(found.Rows, jsonSuggestion{newJSONPath(c.path), c.rule, newJSONPath(c.project.Path), c.allocated})
+	}
+	data.Suggestions = found
+	result.Data, result.Warnings = data, s.notes
 	return result
 }

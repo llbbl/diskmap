@@ -295,6 +295,8 @@ func TestTimeMachine_KnownPlacesChangeNothing(t *testing.T) {
 	a.backups(ask)
 	a.backups(ask, "--json")
 	a.finding(ask)
+	a.backups(ask, "--suggest", "--min-size", "1 B")
+	a.backups(ask, "--suggest", "--all", "--json")
 	if !maps.Equal(before, tree(t, a.base)) || !maps.Equal(files, bytes()) {
 		t.Error("something changed")
 	}
@@ -528,6 +530,18 @@ func TestTimeMachine_PromisesNothing(t *testing.T) {
 	for _, ask := range []doctor.AskExcluded{ask, none, broken} {
 		shown += a.finding(ask)
 	}
+	b := suggestHome(t, "[protect]\npaths = [\"BASE/home/Projects/web\"]\n")
+	b.built(map[string]int64{appFile: 1, appTarget: 2 * gib, webFile: 1, webDeps: 3 * gib, "stray/node_modules/x": gib})
+	suggested := b.backups(none, "--suggest", "--all") + b.backups(none, "--suggest", "--json") + b.backups(broken, "--suggest", "--all")
+	for _, reason := range slices.Concat(heldWords, uncheckedWords) {
+		suggested += reason.words + "\n"
+	}
+	for _, word := range []string{"should", "will save", "saves"} {
+		if strings.Contains(strings.ToLower(suggested), word) {
+			t.Errorf("%q is in\n%s", word, suggested)
+		}
+	}
+	shown += suggested
 	var files string
 	for _, part := range []struct{ path, start, end string }{
 		{"../../README.md", "\n### Time Machine\n", "\n##"}, {"../../README.md", "\n- On a Mac it also counts ", "\n- "},

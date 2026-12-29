@@ -53,7 +53,7 @@ const (
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
 	usageScanTo      = "diskmap scan --destination <name>"
-	usageTimeMachine = "diskmap timemachine [--json] [path...]"
+	usageTimeMachine = "diskmap timemachine [--suggest [--min-size SIZE] [--all]] [--json] [path...]"
 	usageTUI         = "diskmap tui"
 	usageUnpin       = "diskmap unpin <scan>"
 )
