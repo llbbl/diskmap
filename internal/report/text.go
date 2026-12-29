@@ -105,6 +105,9 @@ func (r *Report) Text(s Section) (title string, above, below []string) {
 	case OtherCaches:
 		title = "Caches"
 		above = append(above, "Every other folder in ~/Library/Caches and ~/.cache is here, also of programs that aren't developer tools.")
+	case Toolchains:
+		title = "Installed toolchains"
+		above = append(above, "The newest file is often from the installation or the release. It doesn't say when a version was last used.")
 	}
 	return title, above, below
 }
@@ -185,7 +188,7 @@ func (row Row) Age() string {
 	case Unused, LargeFiles:
 		return text.Count(row.IdleDays, "day") + " old"
 	case Dependencies, Output:
-		if row.Unknown == "" {
+		if row.Category == index.BuildOutput && row.Unknown == "" {
 			return "project idle " + text.Count(row.IdleDays, "day")
 		}
 	}

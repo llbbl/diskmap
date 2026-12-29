@@ -19,7 +19,7 @@ type jsonDev struct {
 	BuildOutput  jsonSection  `json:"build_output"`
 	Stores       jsonSection  `json:"stores"`
 	Caches       jsonSection  `json:"caches"`
-	Toolchains   any          `json:"toolchains"`   // always null for now
+	Toolchains   jsonSection  `json:"toolchains"`
 	MaybeUnused  any          `json:"maybe_unused"` // always null for now
 }
 
@@ -42,9 +42,16 @@ type jsonDevRow struct {
 	Inspect         *string        `json:"inspect"`
 }
 
+type jsonToolchain struct {
+	jsonDevRow
+	Version  string `json:"version"`
+	Versions int    `json:"version_count"`
+}
+
 func (j *sections) dev(scanned jsonScanned) jsonDev {
 	data := jsonDev{jsonScanned: scanned, Dependencies: j.section(report.Dependencies, devJSON), BuildOutput: j.section(report.Output, devJSON),
-		Stores: j.section(report.Stores, devJSON), Caches: j.section(report.OtherCaches, devJSON)}
+		Stores: j.section(report.Stores, devJSON), Caches: j.section(report.OtherCaches, devJSON),
+		Toolchains: j.section(report.Toolchains, toolchainJSON)}
 	data.Rules.StaleDays = j.r.Rules.StaleDays
 	i := j.r.Inventory()
 	data.Total = jsonDevTotal{i.Allocated, i.Shared, []string{}}
@@ -57,7 +64,11 @@ func (j *sections) dev(scanned jsonScanned) jsonDev {
 	return data
 }
 
-func devJSON(row report.Row) any {
+func toolchainJSON(row report.Row) any { return jsonToolchain{devRow(row), row.Version, row.Versions} }
+
+func devJSON(row report.Row) any { return devRow(row) }
+
+func devRow(row report.Row) jsonDevRow {
 	result := jsonDevRow{jsonFolder: folderJSON(row), Holds: row.Rules, Tool: orNull(row.Tool), Inspect: orNull(row.Inspect)}
 	switch {
 	case row.Category != index.BuildOutput:

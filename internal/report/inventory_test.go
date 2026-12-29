@@ -3,6 +3,7 @@ package report
 import (
 	"database/sql"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -95,18 +96,47 @@ func TestInventory_HeldWithoutProjects(t *testing.T) {
 	same(t, "held", []string{r.held(Dependencies)}, "2 folders of unknown owner")
 }
 
+func TestInventory_Toolchains(t *testing.T) {
+	rustup, node := home+"/.rustup/toolchains", home+"/.nvm/versions/node/v20"
+	r, i := inventoryOf(t, map[string]string{node: node},
+		file(rustup+"/1.77/x", 40, 500), file(rustup+"/1.78/x", 30, 400), linked(rustup+"/1.79/x", 20, 1), linked(rustup+"/1.80/x", 20, 1),
+		// The build output in it is part of its row, and not in another section too.
+		file(node+"/x", 5, 3), file(node+"/lib/node_modules/x", 6, 2), file(node+"/lib/node_modules/y/__pycache__/x", 7, 4),
+		file(home+"/.local/share/virtualenvs/app/x", 50, 1), file(home+"/.local/share/virtualenvs/app/__pycache__/x", 1, 1),
+		file("/a/go.mod", 1, 3), file("/a/node_modules/x", 9, 1), file("/b/node_modules/x", 2, 1))
+	same(t, "toolchains", lines(page(t, r, Toolchains)), rustup+"/1.77 40", rustup+"/1.78 30", rustup+"/1.79 20", rustup+"/1.80 20", node+" 18")
+	same(t, "dependencies", lines(page(t, r, Dependencies)), home+"/.local/share/virtualenvs 51", "/a 9", "/b/node_modules 2")
+	same(t, "output", lines(page(t, r, Output)))
+	same(t, "held", []string{r.held(Toolchains), r.held(Dependencies)}, "5 versions of 2 tools", "1 folder in 1 project, 1 of unknown owner, 1 of several projects")
+	if got, want := r.Total(Toolchains, 0), (Total{5, 108, 18}); got != want || i.Allocated != 108+62 || i.Cause != "" {
+		t.Errorf("toolchains = %v, want %v, and inventory = %+v", got, want, i)
+	}
+	rows := page(t, r, Toolchains)
+	if row := rows[0]; row.Tool != "rustup" || row.Version != "1.77" || row.Versions != 4 || row.Age() != "" || !row.Newest.Equal(now.Add(-500*day)) {
+		t.Errorf("row = %+v", row)
+	}
+	if row := rows[4]; row.Tool != "nvm" || row.Version != "v20" || row.Versions != 1 || row.Protected != node || !row.Newest.Equal(now.Add(-2*day)) {
+		t.Errorf("row = %+v", row)
+	}
+	if row := page(t, r, Dependencies)[0]; row.Age() != "" || row.Unknown != "" || row.Tool != "virtualenvs" {
+		t.Errorf("row = %+v", row)
+	}
+}
+
 func TestInventory_KnownCaches(t *testing.T) {
 	want := map[string]Section{"bun": Stores, "cargo": Stores, "go-mod": Stores, "gradle": Stores, "nuget": Stores, "pnpm": Stores, "uv": Stores,
-		"go-build": OtherCaches, "npm": OtherCaches, "poetry-envs": OtherCaches}
+		"go-build": OtherCaches, "npm": OtherCaches, "poetry-envs": Dependencies,
+		"virtualenvs": Dependencies, "xcode-derived": Output, "simulators": OtherCaches, "docker": OtherCaches}
 	commands := map[string]string{"go-build": "go env GOCACHE", "go-mod": "go env GOMODCACHE", "uv": "uv cache dir"}
 	known := classify.CachePaths()
+	maps.Copy(known, classify.ToolDataPaths())
 	items := []item{file(home+"/.cache/app/x", 1, 1)}
 	for path := range known {
 		items = append(items, file(home+"/"+path+"/x", 1, 1))
 	}
 	r, _ := inventoryOf(t, nil, items...)
 	found := 0
-	for _, s := range []Section{Stores, OtherCaches} {
+	for _, s := range InventorySections {
 		for _, row := range page(t, r, s) {
 			tool, ok := known[strings.TrimPrefix(row.Path, home+"/")]
 			if ok {
@@ -160,6 +190,12 @@ func TestInventory_GivesNoAdvice(t *testing.T) {
 	for path := range classify.CachePaths() {
 		items = append(items, file(home+"/"+path+"/x", 1, 1))
 	}
+	for path := range classify.ToolDataPaths() {
+		items = append(items, file(home+"/"+path+"/x", 1, 1))
+	}
+	for path := range classify.ToolchainPaths() {
+		items = append(items, file(home+"/"+path+"/go1.22.1/x", 1, 900)) // a name that all of them accept
+	}
 	r, i := inventoryOf(t, map[string]string{home + "/.npm": home + "/.npm"}, append(items, file(home+"/.cache/app/x", 1, 1), file("/a/node_modules/x", 1, 1))...)
 	title, all, notes := r.InventoryText(i)
 	all = append(append(all, title, InventoryNote, InventoryBelowHomeNote), notes...)
@@ -171,6 +207,20 @@ func TestInventory_GivesNoAdvice(t *testing.T) {
 				t.Errorf("row = %+v", row)
 			}
 			all = append(all, row.Explanation, row.Inspect, row.Tool)
+		}
+	}
+	_, about, _ := r.Text(Toolchains)
+	for _, row := range page(t, r, Toolchains) {
+		about = append(about, row.Explanation+row.Age())
+	}
+	if len(about) != 7 {
+		t.Errorf("not every toolchain is there: %q", about)
+	}
+	for _, line := range about {
+		for _, word := range []string{"unused", "stale", "idle", " old", "outdated", "can go"} {
+			if strings.Contains(strings.ToLower(line), word) {
+				t.Errorf("%q has %q", line, word)
+			}
 		}
 	}
 	bad := []string{"clean", "prune", "uninstall", "safe", "delete", "remove", "clear"}

@@ -24,11 +24,18 @@ func developed(t *testing.T, args ...string) string {
 	return out.String()
 }
 
-// devIndex makes a classified index of a home folder, in which a pnpm store and two projects have a hard link to one file.
-func devIndex(t *testing.T) (data string) {
+type devFile struct {
+	path string
+	mib  int64
+	days int64
+	ino  uint64 // of a hard link
+}
+
+// devTree makes a classified index of a home folder with these files. rules go into the config.
+func devTree(t *testing.T, rules string, files ...devFile) (data string) {
 	t.Helper()
 	const root = "/homes/me"
-	data = reportable(t, root, npmProtected, gduFile("new", 0, 1))
+	data = reportable(t, root, rules, gduFile("new", 0, 1))
 	time.Sleep(2 * time.Millisecond) // file names have millisecond timestamps
 	w, err := index.Create(data)
 	if err != nil {
@@ -50,27 +57,7 @@ func devIndex(t *testing.T) (data string) {
 		}
 		return ids[path]
 	}
-	for i, f := range []struct {
-		path string
-		mib  int64
-		days int64
-		ino  uint64
-	}{
-		{"work/shop/.git/HEAD", 0, 412, 0},
-		{"work/shop/package.json", 0, 412, 0},
-		{"work/shop/node_modules/react", 1024, 1, 1},
-		{"work/shop/node_modules/own", 2048, 1, 0},
-		{"work/shop/cart/package.json", 0, 412, 0},
-		{"work/shop/cart/node_modules/x", 1024, 1, 0},
-		{"work/shop/cart/dist/x", 512, 1, 0},
-		{"work/api/package.json", 0, 3, 0},
-		{"work/api/node_modules/react", 1024, 1, 1},
-		{"loose/node_modules/x", 256, 1, 0},
-		{"Library/pnpm/store/react", 1024, 1, 1},
-		{"Library/pnpm/store/x", 5120, 5, 0},
-		{"go/pkg/mod/x", 4096, 2, 0},
-		{".npm/x", 2048, 9, 0},
-	} {
+	for i, f := range files {
 		file := index.File{Dir: folder(filepath.Dir(filepath.Join(root, f.path))), Name: filepath.Base(f.path), Size: f.mib << 20, Allocated: f.mib << 20,
 			Mtime: scanEnd - f.days*24*60*60, Dev: 1, Ino: uint64(100 + i), Nlink: 1}
 		if f.ino != 0 {
@@ -89,6 +76,27 @@ func devIndex(t *testing.T) (data string) {
 	return data
 }
 
+// devIndex has a pnpm store and two projects with a hard link to one file.
+func devIndex(t *testing.T) (data string) {
+	t.Helper()
+	return devTree(t, npmProtected, []devFile{
+		{"work/shop/.git/HEAD", 0, 412, 0},
+		{"work/shop/package.json", 0, 412, 0},
+		{"work/shop/node_modules/react", 1024, 1, 1},
+		{"work/shop/node_modules/own", 2048, 1, 0},
+		{"work/shop/cart/package.json", 0, 412, 0},
+		{"work/shop/cart/node_modules/x", 1024, 1, 0},
+		{"work/shop/cart/dist/x", 512, 1, 0},
+		{"work/api/package.json", 0, 3, 0},
+		{"work/api/node_modules/react", 1024, 1, 1},
+		{"loose/node_modules/x", 256, 1, 0},
+		{"Library/pnpm/store/react", 1024, 1, 1},
+		{"Library/pnpm/store/x", 5120, 5, 0},
+		{"go/pkg/mod/x", 4096, 2, 0},
+		{".npm/x", 2048, 9, 0},
+	}...)
+}
+
 func TestDev_Text(t *testing.T) {
 	inUTC(t)
 	data := devIndex(t)
@@ -101,6 +109,7 @@ Developer tooling: 16 GiB, each file counted once
   Build output           512 MiB  1 folder in 1 project
   Shared stores           10 GiB  2 folders
   Caches                 2.0 GiB  1 folder
+  Installed toolchains      none
   1.0 GiB of the project dependencies are hard links to files in a shared store.
   They are in the size of both, but only once in the total.
   pnpm, uv and bun can clone files into projects, such as on APFS. A scan can't
@@ -133,11 +142,11 @@ Caches
      2.0 GiB  protected  ~/.npm
               npm. Newest file 2023-11-05. The config protects ~/.npm.
 
-Installed toolchains aren't listed yet. Stores and caches are only looked for in
-their default places in your home folder. A tool can be set to use another one.
-Sizes are allocated space, not a promise of what would be freed. A file with
-hard links in several rows is in the size of each, but only once in the total of
-a section. This report changed nothing.
+Stores, caches and toolchains are only looked for in their default places in
+your home folder. A tool can be set to use another one. Sizes are allocated
+space, not a promise of what would be freed. A file with hard links in several
+rows is in the size of each, but only once in the total of a section. This
+report changed nothing.
 `
 	out := developed(t)
 	if out != want {
@@ -174,7 +183,7 @@ func TestJSON_Dev(t *testing.T) {
 		`"caches":{"total_count":1,"allocated_bytes":2147483648,"protected_bytes":2147483648,"truncated":false,"rows":[` +
 		`{"path":"/homes/me/.npm","allocated_bytes":2147483648,"protected_by":{"path":"/homes/me/.npm"},"message":"npm. Newest file 2023-11-05. The config protects ~/.npm.","files_only":false,"incomplete":false,` +
 		`"holds":["npm"],"tool":"npm","owner":null,"owner_unknown":null,"last_activity_at":null,"idle_days":null,"activity_unknown":null,"newest_file_at":"2023-11-05T22:13:20Z","inspect":null}]},` +
-		`"toolchains":null,"maybe_unused":null},"warnings":[],"error":null}` + "\n"
+		`"toolchains":{"total_count":0,"allocated_bytes":0,"protected_bytes":0,"truncated":false,"rows":[]},"maybe_unused":null},"warnings":[],"error":null}` + "\n"
 	out, stderr, code := diskmap(t, "dev", "--json")
 	if out != want || stderr != "" || code != 0 {
 		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)
@@ -185,7 +194,11 @@ func TestJSON_Dev(t *testing.T) {
 // The commands to look for are those that a report shows for the same index.
 func TestDev_GivesNoAdvice(t *testing.T) {
 	entries := []string{gduFolder("app", gduFile("package.json", 0, 412), gduFolder("node_modules", gduFile("x", 1, 1)))}
-	for path := range classify.CachePaths() {
+	known := slices.Concat(slices.Collect(maps.Keys(classify.CachePaths())), slices.Collect(maps.Keys(classify.ToolDataPaths())))
+	for path := range classify.ToolchainPaths() {
+		known = append(known, path+"/go1.22.1") // a name that all of them accept
+	}
+	for _, path := range known {
 		names := strings.Split(path, "/")
 		entry := gduFile("x", 1, 1)
 		for _, name := range slices.Backward(names) {
@@ -205,6 +218,9 @@ func TestDev_GivesNoAdvice(t *testing.T) {
 	}
 	for _, args := range [][]string{{"--all"}, {"--all", "--json"}} {
 		out := strings.ToLower(developed(t, args...))
+		if n := strings.Count(out, "/go1.22.1\"") + strings.Count(out, "/go1.22.1\n"); n != 6 {
+			t.Errorf("%v: %d of 6 toolchains are in\n%s", args, n, out)
+		}
 		for _, word := range bad {
 			if strings.Contains(out, word) {
 				t.Errorf("%v: %q is in\n%s", args, word, out)
@@ -238,12 +254,12 @@ func TestDev_RowLimit(t *testing.T) {
 func TestDev_NothingFound(t *testing.T) {
 	data := reportable(t, "/homes/me/Documents", "", gduFile("new", 0, 1))
 	out := developed(t)
-	if !strings.Contains(out, "\nDeveloper tooling: none\n  Project dependencies      none\n") || !strings.Contains(out, "outside the scanned\n  folder show as none") {
+	if !strings.Contains(out, "\nDeveloper tooling: none\n  Project dependencies      none\n") || !strings.Contains(out, "toolchains outside\n  the scanned folder show as none") {
 		t.Errorf("printed\n%s", out)
 	}
 	const section = `{"total_count":0,"allocated_bytes":0,"protected_bytes":0,"truncated":false,"rows":[]}`
 	has(t, developed(t, "--json", data+"/current.db"), `"total":{"allocated_bytes":0,"shared_with_stores_bytes":0,"unsure":[]},"dependencies":`+section+`,"build_output":`+section+
-		`,"stores":`+section+`,"caches":`+section+`,"toolchains":null,"maybe_unused":null},"warnings":[{"code":"below-home","message":`+quoted(t, report.InventoryBelowHomeNote)+`}]`)
+		`,"stores":`+section+`,"caches":`+section+`,"toolchains":`+section+`,"maybe_unused":null},"warnings":[{"code":"below-home","message":`+quoted(t, report.InventoryBelowHomeNote)+`}]`)
 }
 
 func TestDev_UnknownEvidence(t *testing.T) {
