@@ -129,7 +129,7 @@ func (p *printer) report(ctx context.Context, req report.Request, problems []str
 	for _, problem := range problems {
 		p.line(0, "%s", text.Clean(problem))
 	}
-	if r.RulesChanged && !req.Inventory { // its text uses no rule
+	if r.RulesChanged {
 		p.line(0, "%s", report.RulesNote)
 		p.WriteString("  " + text.Clean(classify.Command(req.Path)) + "\n")
 	}

@@ -168,7 +168,7 @@ What developer tools keep on the disk. It says what is there and who owns it, no
 | `stores` | Section: folders of tools whose files several projects use |
 | `caches` | Section: all other caches, and the data of simulators and Docker, which isn't only a cache. Every other folder in `~/Library/Caches` and `~/.cache` is here, also of programs that aren't developer tools |
 | `toolchains` | Section: installed toolchains, one row for each version |
-| `maybe_unused` | Always null for now. What may be unused comes in a later version |
+| `maybe_unused` | What may be unused, going by file times and project files alone. Its fields are below |
 
 The sections are like those of `report`, without `estimate`. A file with several hard links counts once in the total of a section and once in `total`, but it is in the size of
 each row that has it. So the sections can add up to more than `total`. `shared_with_stores_bytes` is the part of `dependencies` that is hard links to files in `stores`.
@@ -182,14 +182,25 @@ Each row has `path`, `allocated_bytes`, `protected_by`, `message`, `files_only` 
   folder of another program, or `files` for files next to such folders
 - `tool`: null for the build output of a project, and if it isn't known. In `dependencies` it is `poetry-envs` or `virtualenvs`, in `build_output` `xcode-derived`,
   in `stores` `bun`, `cargo`, `go-mod`, `gradle`, `nuget`, `pnpm` or `uv`, in `caches` `go-build`, `npm`, `simulators` or `docker`, and in `toolchains` `go`, `nvm`, `pyenv`, `rbenv`, `rustup` or `uv`
-- `owner`: `{"path"}` of the project. `path` is then the same, and only the folders in `holds` are counted. It is null if `owner_unknown` is `no-owner`, and then `path` is the folder itself.
+- `owner`: `{"path"}` of the project. `path` is then the same, and only the folders in `holds` are counted. It is null if `owner_unknown` is not, and then `path` is the folder itself.
   Both are null if `tool` is set and in `stores`, `caches` and `toolchains`, because these have no owner
-- `last_activity_at` and `idle_days` of the owner. `activity_unknown` says why they are null, as in `report`. All three are null without an owner
+- `owner_unknown`: `no-project-file` (no `go.mod`, `package.json`, `Cargo.toml` or `pyproject.toml` is in any folder above it), `owner-not-seen` (such a file could be in contents that the scan left out, or above the scanned folder) or `no-owner`.
+  With `no-owner` a missing project file would say nothing, or there is one that makes no project. It is for `__pycache__`, for folders in a repository, in `~/Library`, `~/Applications` or a hidden folder in the home folder,
+  in `/Applications`, `/Library`, `/System`, `/opt`, `/usr`, `/nix` or an `.app`, and for folders below a project file that is directly in the home folder or above it.- `last_activity_at` and `idle_days` of the owner. `activity_unknown` says why they are null, as in `report`. All three are null without an owner
 - `newest_file_at`: only in rows without `owner` and `owner_unknown`, or null if it isn't known. A store full of old files can still be in use, and in a toolchain it is often from the installation or the release
 - `inspect`: a command that prints which folder the tool is set to use, or null. That can be another one than `path`, because only the default places are looked for
 - only in `toolchains`: `version`, the name of its folder, and `version_count`, how many versions of this `tool` are in the index
 
 In `~/sdk`, only folders with the name of a Go version are toolchains. Build output inside a toolchain is part of its row, and not in `build_output` or `dependencies`.
+
+`maybe_unused` only adds up rows of `dependencies` and `build_output`. It is evidence, not advice, and says nothing about stores, caches and toolchains. It has:
+
+- `stale_projects`: `total_count` is the number of projects that are idle for more than `stale_days`, and `allocated_bytes` what their dependencies and build output take up
+- `no_owner`: the folders with `no-project-file`. Those with `owner-not-seen` or `no-owner` are not in it
+- `protected`: folders that would be in one of these two, but the config protects them or others of the same project
+- `held_only_here_bytes`: the part of `stale_projects` and `no_owner` together that has no hard links elsewhere, with each file counted once. Clones, snapshots and later changes can make it less.
+  With `no-link-counts` in `unsure`, as after an import, it is the most that it can be, because hard links outside the scan are not known
+- `unsure`: why that amount is unsure, as in the `estimate` of `report`: `no-link-counts`, `incomplete`, `not-recorded`, `thin-files` or `other`
 
 ## diff
 | Field | Value |

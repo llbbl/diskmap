@@ -15,7 +15,9 @@ import (
 const RulesNote = "The [rules] in the config are different now. This report uses those stored in the index. To apply the new ones, run:"
 
 // SizeNote belongs in every report.
-const SizeNote = "Sizes are allocated space, not a promise of what would be freed. A file with hard links in " +
+const SizeNote = "Sizes are allocated space, not a promise of what would be freed. " + linksNote
+
+const linksNote = "A file with hard links in " +
 	"several rows is in the size of each, but only once in the total of a section. This report changed nothing."
 
 // FilesNote belongs next to LargeFiles instead.
