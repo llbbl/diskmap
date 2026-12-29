@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -22,12 +23,11 @@ func (f *fixture) staged(name string) string {
 // ownerJSON is the owner file of a move of folder that is or was at source.
 func (f *fixture) ownerJSON(source, folder string) string {
 	f.t.Helper()
-	info, err := os.Lstat(folder)
+	ino, born, err := identity(folder)
 	must(f.t, err)
-	st := stat(info)
 	out, err := json.Marshal(map[string]string{
 		"source": source,
-		"id":     fmt.Sprintf("%x-%x", st.Ino, st.Birthtimespec.Nano()),
+		"id":     fmt.Sprintf("%x-%x", ino, born),
 	})
 	must(f.t, err)
 	return string(out)
@@ -527,6 +527,9 @@ func TestApply_ProtectedProjectStays(t *testing.T) {
 	} {
 		for _, explicit := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/explicit=%v", name, explicit), func(t *testing.T) {
+				if name == "other path" && runtime.GOOS != "darwin" {
+					t.Skip("only macOS has a second path for a folder")
+				}
 				f := newFixture(t)
 				dir, sibling := f.project("work/app"), f.project("work2/app")
 				want := f.snapshot(dir)

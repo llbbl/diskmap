@@ -2,21 +2,23 @@
 package rusttargets
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/plan"
 )
 
@@ -38,6 +40,9 @@ type runner struct {
 	root    inode
 	mounted func(root string) (bool, error)
 	free    func(path string) (int64, error)
+	below   func(path string) ([]mount.Point, error)
+	// rename puts a finished copy in its place. It never replaces anything.
+	rename func(from, to string) error
 	// step is called after each stage of a move, so tests can interfere or die there.
 	step func(name string)
 }
@@ -60,6 +65,10 @@ func newRunner(cfg *config.Config, out io.Writer) (*runner, error) {
 	if cfg.DataDir == "" {
 		return nil, fmt.Errorf("config: data_dir is not set")
 	}
+	rename := index.RenameNew
+	if runtime.GOOS == "darwin" {
+		rename = index.PlaceNew // for a file system without that call, such as some network shares
+	}
 	return &runner{
 		dest:    dest,
 		exclude: cfg.Scan.Exclude,
@@ -69,8 +78,10 @@ func newRunner(cfg *config.Config, out io.Writer) (*runner, error) {
 			filepath.Join(filepath.Dir(cfg.Path), "moves.jsonl"),
 		},
 		out:     out,
-		mounted: isMounted,
+		mounted: usable,
 		free:    freeSpace,
+		below:   mount.Below,
+		rename:  rename,
 		step:    func(string) {},
 	}, nil
 }
@@ -202,9 +213,21 @@ func (r *runner) handle(p project, apply bool) (int64, error) {
 	}
 
 	_, sum, err := scan(src)
+	refused := refusal("")
+	blocked := errors.As(err, &refused)
+	if err == nil {
+		if _, err = ownerOf(target, src); err == nil {
+			err = r.checkMounts(src, r.stagingEntry(dest), dest)
+		}
+		blocked = err != nil
+	}
 	if err != nil {
 		if apply {
 			return -1, err
+		}
+		if blocked {
+			r.printf("warning %s can't be moved: %v\n", src, err)
+			return -1, nil
 		}
 		r.printf("warning %s: size unknown: %v\n", src, err)
 		return 0, nil
@@ -258,7 +281,7 @@ func (r *runner) discover(roots []string) ([]project, error) {
 	if err != nil {
 		return nil, err
 	}
-	if home, err = realPath(home); err != nil {
+	if home, err = mount.Canonical(home); err != nil {
 		return nil, err
 	}
 	explicit := len(roots) > 0
@@ -329,7 +352,8 @@ func (r *runner) discover(roots []string) ([]project, error) {
 	}
 
 	for _, root := range roots {
-		root, err := realPath(root)
+		// Not EvalSymlinks, which keeps the letter case it was given: that would change names, hashes and log lines.
+		root, err := mount.Canonical(root)
 		if err != nil {
 			return nil, err
 		}
@@ -524,22 +548,6 @@ func projectName(dir, home string) string {
 	return name
 }
 
-// realPath returns the path as the filesystem spells it. EvalSymlinks keeps the
-// letter case it was given, which would change a project's name, hash and log lines.
-func realPath(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	var buf [1024]byte // MAXPATHLEN, which F_GETPATH requires
-	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_GETPATH, uintptr(unsafe.Pointer(&buf[0])))
-	if errno != 0 {
-		return "", fmt.Errorf("resolve %s: %w", path, errno)
-	}
-	return string(buf[:bytes.IndexByte(buf[:], 0)]), nil
-}
-
 func (r *runner) inRustTargets(path string) bool {
 	return path != r.dest.RustTargets && config.Within(r.dest.RustTargets, path)
 }
@@ -547,18 +555,51 @@ func (r *runner) inRustTargets(path string) bool {
 // isMounted reports whether root is a mount point. An unmounted drive can leave an
 // empty folder behind, so existing is not enough.
 func isMounted(root string) (bool, error) {
-	info, err := os.Lstat(root)
+	v, err := mount.Lookup(root)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
+	return v.Mounted, err
+}
+
+// usable is isMounted that also refuses types that the Linux checks don't cover. It doesn't notice a mounted btrfs
+// subvolume of the disk that the projects are on, and a move to that frees no space.
+func usable(root string) (bool, error) {
+	ok, err := isMounted(root)
+	if err != nil || !ok || runtime.GOOS != "linux" {
+		return ok, err
+	}
+	v, err := mount.Lookup(root)
 	if err != nil {
 		return false, err
 	}
-	parent, err := os.Stat(filepath.Dir(root))
-	if err != nil {
-		return false, err
+	return true, checkFileSystem(root, v.FileSystem)
+}
+
+func checkFileSystem(root, fileSystem string) error {
+	switch fileSystem {
+	case "ext4", "xfs", "btrfs":
+		return nil
 	}
-	return info.IsDir() && stat(info).Dev != stat(parent).Dev, nil
+	return fmt.Errorf("destination %s has the file system %q; on Linux it must be ext4, xfs or btrfs", root, fileSystem)
+}
+
+// checkMounts refuses a mount in one of the folders that exist. It is for bind mounts on Linux, which can have the
+// device of the folder around them; on macOS none are ever listed.
+func (r *runner) checkMounts(folders ...string) error {
+	for _, folder := range folders {
+		if !exists(folder) {
+			continue
+		}
+		points, err := r.below(folder)
+		if err != nil {
+			return fmt.Errorf("look for mounts in %s: %w", folder, err)
+		}
+		if len(points) > 0 {
+			return refusal(fmt.Sprintf("something is mounted at %s; unmount it and run again", points[0].Path))
+		}
+	}
+	return nil
 }
 
 func freeSpace(path string) (int64, error) {

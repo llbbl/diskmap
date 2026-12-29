@@ -246,7 +246,7 @@ func (r *recovery) cut(path string) bool {
 // remove takes path away as a whole or not at all, which deleting in a read-only folder would not.
 func (r *recovery) remove(path string) bool {
 	away := filepath.Join(r.base, "removed")
-	return os.Rename(path, away) == nil && removeTree(away) == nil
+	return os.Rename(path, away) == nil && removeTree(away, nil) == nil
 }
 
 func (r *recovery) unlink() bool {
@@ -411,7 +411,7 @@ func (r *recovery) play(c round) bool {
 	r.check(first, before, r.look(), live, wiped)
 	if c.at.step == "removal" && crashed {
 		r.partial = before.id
-		must(r.t, removeTree(r.entry))
+		must(r.t, removeTree(r.entry, nil))
 		r.halfRemove(r.old)
 	}
 	return ok && reached

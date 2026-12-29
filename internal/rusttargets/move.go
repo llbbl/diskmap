@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/llbbl/diskmap/internal/index"
 )
 
@@ -139,7 +141,7 @@ func (r *runner) move(dir, dest string, size totals, resume bool) error {
 	if placed {
 		// A logged move can lose its symlink, to cargo clean for example, while the old folder
 		// is being removed. What is left of that folder must never become target again.
-		if sum, err = compare(old, dest, logged); err != nil {
+		if sum, _, err = compare(old, dest, logged); err != nil {
 			err = fmt.Errorf("%s already exists and is not a copy of this target: %w", dest, err)
 			if logged != nil {
 				return fmt.Errorf("%w; the original at %s may be partly removed, so both were kept", err, old)
@@ -173,7 +175,7 @@ func (r *runner) move(dir, dest string, size totals, resume bool) error {
 	err = index.SyncPath(filepath.Dir(dest))
 	if err == nil {
 		// A program that opened a file before the rename can still have written to it.
-		_, err = compare(old, dest, logged)
+		_, _, err = compare(old, dest, logged)
 		matches = err == nil
 	}
 	if err != nil {
@@ -201,7 +203,7 @@ func (r *runner) unplace(dir, dest string, own owner, cause error) error {
 		err = checkStaging(entry, own)
 	}
 	if err == nil {
-		err = os.Rename(dest, filepath.Join(entry, stagedData))
+		err = r.rename(dest, filepath.Join(entry, stagedData))
 	}
 	if err != nil {
 		return fmt.Errorf("%w; the original at %s and the copy at %s were both kept: %w", cause, old, dest, err)
@@ -242,11 +244,16 @@ func (r *runner) copyVerified(old, dest string, own owner) (totals, map[string]e
 	if err != nil {
 		return totals{}, nil, err
 	}
-	sum, err := compare(old, data, nil)
+	sum, _, err := compare(old, data, nil)
 	if err != nil {
 		return totals{}, nil, err
 	}
-	return sum, verified, os.Rename(data, dest)
+	if err := r.rename(data, dest); errors.Is(err, unix.ENOTSUP) {
+		return totals{}, nil, fmt.Errorf("the file system of %s can't rename a folder without the risk of replacing another: %w", r.dest.RustTargets, err)
+	} else if err != nil {
+		return totals{}, nil, err
+	}
+	return sum, verified, nil
 }
 
 func restore(dir string, cause error) error {
@@ -290,7 +297,7 @@ func (r *runner) finish(dir, dest string, sum *totals) error {
 	if sum == nil {
 		// A log line proves the copy was complete once, so removal may have started. It says
 		// nothing about the copy now.
-		s, err := compare(old, dest, rec)
+		s, _, err := compare(old, dest, rec)
 		if err != nil {
 			return keptError(old, dest, err)
 		}
@@ -319,18 +326,30 @@ func (r *runner) finish(dir, dest string, sum *totals) error {
 	if err := r.checkContained(dest); err != nil {
 		return fmt.Errorf("%w; %s was kept", err, old)
 	}
-	// Only narrows the window: a program that still has a file open can write to it between
-	// this check and the removal.
-	if _, err := compare(old, dest, rec); err != nil {
+	_, saw, err := compare(old, dest, rec)
+	if err != nil {
 		return keptError(old, dest, err)
 	}
-	if err := removeTree(old); err != nil {
+	// Last, because comparing takes long enough for something to be mounted meanwhile.
+	if err := r.checkMounts(old, dest); err != nil {
+		return fmt.Errorf("%w; %s was kept", err, old)
+	}
+	err = removeTree(old, saw)
+	if late := changed(""); errors.As(err, &late) {
+		return fmt.Errorf("moved, but %w after the copy was made; the copy at %s and the rest of the original at %s were both kept; "+
+			"save what you need of it, delete it from the original and run again", err, dest, old)
+	}
+	if err != nil {
 		return fmt.Errorf("moved, but removing %s failed; run again to finish: %w", old, err)
 	}
 	return nil
 }
 
 func keptError(old, dest string, cause error) error {
+	// Deleting it by hand would go through a mount too, so it isn't suggested.
+	if refused := refusal(""); errors.As(cause, &refused) {
+		return fmt.Errorf("%w; %s and its copy at %s were both kept", cause, old, dest)
+	}
 	return fmt.Errorf("%s and its copy at %s don't match, so both were kept; "+
 		"compare them and delete %s yourself once nothing in it is needed: %w", old, dest, old, cause)
 }
