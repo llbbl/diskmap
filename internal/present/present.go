@@ -5,7 +5,6 @@ package present
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -144,8 +143,8 @@ func Compare(ctx context.Context, req Request) (*Result, error) {
 	if err := result.Internal.CheckInternal(); err != nil {
 		return nil, err
 	}
-	if !internal.HasModes() {
-		return nil, errors.New("the current index doesn't say which entries are regular files, because an import or an earlier diskmap made it. Make a new one with \"diskmap scan\"")
+	if err := internal.CheckModes(); err != nil {
+		return nil, err
 	}
 	scans, err := history.List(req.Config.DataDir)
 	if err != nil {

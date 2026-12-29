@@ -1,6 +1,6 @@
 # JSON output
 
-`diskmap report`, `files`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` take `--json`, for use in scripts. It goes before other arguments:
+`diskmap report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` take `--json`, for use in scripts. It goes before other arguments:
 
 ```sh
 diskmap history --json | jq '.data.used_bytes'
@@ -158,6 +158,24 @@ Each row has `path`, `allocated_bytes`, `protected_by` and `message` as in `repo
 Warnings: `reversed` (the first index is the newer one), `old-not-recorded` and `new-not-recorded` (the index doesn't say what its scan left out),
 `excludes-changed`, `filesystems-changed` (only one scan stayed on one filesystem), `other-drive` (a drive could be mounted in a scanned folder)
 and `hard-links` (rows don't add up to the overall change).
+
+## duplicates
+How many files have the same size as another one, from the current index alone. No file was read, so none of them is known to be a duplicate.
+
+| Field | Value |
+|---|---|
+| `index`, `finished_at` | As in `report`: the current index, and the end of its scan |
+| `compared_by` | `size` |
+| `message` | What the result is worth, for people |
+| `min_size_bytes` | Smaller files are left out. 1 MiB, or the value of `--min-size` |
+| `folders` | The named folders, a list of `{"path"}`. Only files below them are compared, all with each other. It is empty for the whole index |
+| `candidates` | `file_count`, `size_count` (how many different sizes they have) and `size_bytes` (their length, not what they take up on the disk) |
+| `empty_file_count` | Files without contents. They are not in `candidates` |
+| `complete`, `read_bytes`, `unmatched`, `groups`, `not_compared`, `space` | Always null, until a later version can read the files |
+
+- Only regular files count, and a file with several names (hard links) counts once. A file without a recorded time is not in `candidates`.
+- What the scan could not read or left out is not in these numbers.
+- `status` is `ok` whatever was found. An index without file types, from an import or an earlier diskmap, is an error, and so is a folder that the scan doesn't have.
 
 ## present
 What the latest scan of each destination lists of the folders that the config mirrors to it. It comes from two indexes only. It is as old as these two scans,

@@ -433,6 +433,7 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"apply", "Warnings, ", codeRecord, "record-problem"},
 		{"apply", "Warnings, ", codeStaged, "staged-copy"},
 		{"apply", "Warnings, ", codeHalfRemoved, "copy-incomplete"},
+		{"duplicates", "| `compared_by` |", bySize, "size"},
 		{"present", "| `compared_by` |", bySizeAndTime, "size-and-time"},
 		{"present", "- `problem`: ", string(present.NoScan), "no-destination-scan"},
 		{"present", "- `problem`: ", string(present.Unreadable), "destination-scan-unreadable"},

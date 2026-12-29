@@ -188,6 +188,26 @@ func sources(ctx context.Context, r *index.Reader, from string) (found []source,
 	return found, nil
 }
 
+// Folders returns the IDs of the folder at path, one for each root with contents of it, or none if the scan has
+// nothing of it. A name can be in another case than the scan lists it.
+func Folders(ctx context.Context, r *index.Reader, path string) (ids []int64, err error) {
+	found, err := sources(ctx, r, path)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range found {
+		if s.missing != "" {
+			if in, err := entries(ctx, r, s.dir); err != nil {
+				return nil, err
+			} else if len(in) == 0 {
+				continue
+			}
+		}
+		ids = append(ids, s.dir)
+	}
+	return ids, nil
+}
+
 // source returns the mirrored folder, or nil if the internal scan has nothing of it.
 func (c *comparer) source(ctx context.Context) (*folder, error) {
 	found, err := sources(ctx, c.internal, c.mirror.From)
