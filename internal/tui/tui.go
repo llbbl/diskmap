@@ -56,6 +56,9 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 	m.dropComparison()
 	m.dropCheck()
 	m.dropPreview()
+	if m.open != nil {
+		m.open.dropEstimate()
+	}
 
 	wait := func(noun string, cancel context.CancelFunc, done <-chan struct{}) {
 		cancel()
@@ -306,6 +309,7 @@ func (m *model) show(p page) tea.Cmd {
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	defer m.checkEstimate() // many messages can move the selection or leave Browse
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -327,6 +331,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case chainMsg:
 		return m, m.found(msg)
+	case estimatedMsg:
+		m.estimated(msg)
 	case reportMsg:
 		return m, m.reported(msg)
 	case comparedMsg:
@@ -433,6 +439,7 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 				m.notice = "Another scan has replaced the open one, and is shown instead."
 			}
 			m.open.root.stop()
+			m.open.dropEstimate()
 			cmds = append(cmds, closeReader(m.open.reader))
 		}
 		m.open = newTree(msg.path, msg.reader)
