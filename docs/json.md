@@ -55,6 +55,7 @@ Each scan has:
 - `index_bytes`: the size of the index file, 0 if pruned
 - `roots`: the scanned folders, a list of `{"path"}`
 - `finished_at`, `file_count`, and `allocated_bytes`: what the scanned folders take up
+- `destination`: the name in the config, if this is a scan of a destination. It is null for any other scan, and if `readable` is false
 
 ## doctor
 `findings` is a list of `{"level", "subject", "message", "fix"}`. `level` is `ok`, `warn`, `fail` or `unknown`, and `fix` is empty if there is

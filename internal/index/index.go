@@ -24,7 +24,7 @@ import (
 var schema string
 
 const (
-	schemaVersion = 4
+	schemaVersion = 5
 	batchRows     = 50_000
 	current       = "current.db"
 )
@@ -47,6 +47,7 @@ type File struct {
 	Mtime           int64  // unix seconds, 0 if unknown
 	Dev             uint64 // 0 if unknown
 	Ino, Nlink      uint64
+	Mode            uint32 // the file type bits as in S_IFMT, 0 if unknown; only written, not read back
 }
 
 // Scan describes where the rows came from.
@@ -55,6 +56,9 @@ type Scan struct {
 	Roots                 []string
 	StartedAt, FinishedAt int64  // unix seconds, 0 if unknown
 	Scope                 *Scope // nil if the source doesn't say
+	// Destination is the name in the config if this is a scan of a destination, which never becomes current.
+	Destination string
+	VolumeUUID  string // of the destination, empty if it reports none
 }
 
 // Result describes a finished index.
@@ -163,8 +167,8 @@ func (w *Writer) send(r record) error {
 	}
 }
 
-// Finish computes totals, builds the indexes and points current.db at the result.
-// All senders must have returned. On error nothing is left behind.
+// Finish computes totals, builds the indexes and, except for a scan of a destination, points
+// current.db at the result. All senders must have returned. On error nothing is left behind.
 func (w *Writer) Finish(s Scan) (Result, error) {
 	close(w.ch)
 	<-w.done
@@ -214,7 +218,7 @@ func (w *Writer) load() error {
 		return err
 	}
 	defer func() { _ = addDir.Close() }()
-	addFile, err := w.prepare("INSERT INTO files VALUES (?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0))")
+	addFile, err := w.prepare("INSERT INTO files VALUES (?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0))")
 	if err != nil {
 		return err
 	}
@@ -251,7 +255,7 @@ func (w *Writer) load() error {
 			if err := w.totals.addFile(f); err != nil {
 				return err
 			}
-			if _, err := addFile.Exec(f.Dir, f.Name, f.Size, f.Allocated, f.Mtime, int64(f.Dev), int64(f.Ino), int64(f.Nlink)); err != nil {
+			if _, err := addFile.Exec(f.Dir, f.Name, f.Size, f.Allocated, f.Mtime, int64(f.Dev), int64(f.Ino), int64(f.Nlink), f.Mode); err != nil {
 				return fmt.Errorf("file %q: %w", f.Name, err)
 			}
 		}
@@ -283,8 +287,13 @@ func (w *Writer) finish(s Scan) error {
 		}
 		exclude, oneFilesystem = string(list), s.Scope.OneFilesystem
 	}
-	if err := w.exec("INSERT INTO scans VALUES (1, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?, ?)",
-		s.StartedAt, s.FinishedAt, string(roots), s.Source, w.totals.nDirs, w.totals.nFil, exclude, oneFilesystem, w.totals.grand().allocated, rand.Text()); err != nil {
+	var destination, volume any
+	if s.Destination != "" {
+		destination, volume = s.Destination, s.VolumeUUID
+	}
+	if err := w.exec("INSERT INTO scans VALUES (1, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		s.StartedAt, s.FinishedAt, string(roots), s.Source, w.totals.nDirs, w.totals.nFil, exclude, oneFilesystem, w.totals.grand().allocated, rand.Text(),
+		destination, volume); err != nil {
 		return err
 	}
 	if err := w.exec(fmt.Sprintf("PRAGMA user_version=%d; COMMIT", schemaVersion)); err != nil {
@@ -304,7 +313,7 @@ func (w *Writer) finish(s Scan) error {
 	if err := w.close(); err != nil {
 		return err
 	}
-	return w.publish()
+	return w.publish(s.Destination == "")
 }
 
 func (w *Writer) writeTotals() error {
@@ -325,8 +334,8 @@ func (w *Writer) writeTotals() error {
 	return nil
 }
 
-func (w *Writer) publish() error {
-	// SQLite ran without syncing, so flush the whole file before it becomes current.
+func (w *Writer) publish(makeCurrent bool) error {
+	// SQLite ran without syncing, so flush the whole file before anyone can open it.
 	f, err := os.OpenFile(w.partial(), os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -340,12 +349,14 @@ func (w *Writer) publish() error {
 		return err
 	}
 	defer unlock()
-	// The link is relative, so it still works if the drive mounts somewhere else.
 	link := w.path + ".link"
-	if err := os.Symlink(filepath.Base(w.path), link); err != nil {
-		return err
+	if makeCurrent {
+		// The link is relative, so it still works if the drive mounts somewhere else.
+		if err := os.Symlink(filepath.Base(w.path), link); err != nil {
+			return err
+		}
+		w.linked = true
 	}
-	w.linked = true
 	if err := PlaceNew(w.partial(), w.path); err != nil {
 		return err
 	}
@@ -354,6 +365,9 @@ func (w *Writer) publish() error {
 	// comes after the rename because that can change a file's number on some filesystems.
 	if w.file, err = f.Stat(); err != nil {
 		return err
+	}
+	if !makeCurrent {
+		return nil
 	}
 	return w.switchCurrent(link)
 }

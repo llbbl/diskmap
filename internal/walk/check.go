@@ -17,12 +17,23 @@ import (
 
 // Request says what to scan and where the index goes.
 type Request struct {
-	Roots         []string // folders
-	Exclude       []string // files and folders to leave out, with everything below them
-	OneFilesystem bool     // don't enter other filesystems mounted below a root
-	DataDir       string   // must exist
+	Roots         []string     // folders
+	Exclude       []string     // files and folders to leave out, with everything below them
+	OneFilesystem bool         // don't enter other filesystems mounted below a root
+	DataDir       string       // must exist
+	Destination   *Destination // set if the only root is a destination
 
 	checked *plan // what Check found, if it made this request
+}
+
+// Destination makes a scan one of a destination, which doesn't become current.
+type Destination struct {
+	Name       string // in the config
+	VolumeUUID string // empty if it reports none
+	Local      bool   // a drive, not a network share
+	// Recheck runs after the walk, and an error fails the scan. It says whether the same volume is
+	// still there.
+	Recheck func() error
 }
 
 type fileID struct{ dev, ino uint64 }
@@ -97,6 +108,9 @@ func check(req Request) (plan, error) {
 		}
 	}
 	p.dataDir = dataDirID(p.DataDir)
+	if p.Destination != nil {
+		p.excludeIDs[p.dataDir] = true // it can be on the drive, but isn't part of what is stored there
+	}
 	if old := req.checked; old != nil {
 		for what, same := range map[string]bool{
 			"a folder to scan": slices.Equal(p.roots, old.roots),

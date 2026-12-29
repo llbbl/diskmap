@@ -30,7 +30,7 @@ root = "/Volumes/External"
 # volume_uuid = "00000000-0000-0000-0000-000000000000"
 rust_targets = "/Volumes/External/rust-target"
 
-# Archive storage, such as a NAS share.
+# Archive storage, such as a NAS share. To list what is on it: diskmap scan --destination nas
 [destinations.nas]
 root = "/Volumes/Archive"
 [destinations.nas.mirror]

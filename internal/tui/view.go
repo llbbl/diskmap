@@ -132,6 +132,11 @@ func (m *model) selected() string {
 }
 
 func (m *model) age(path string) string {
+	for _, s := range m.scans {
+		if tag := destinationTag(s.summary); s.Path == path && tag != "" {
+			return tag
+		}
+	}
 	switch latest := m.latest(); {
 	case latest == nil:
 		return "" // unknown while there is no list
@@ -139,6 +144,14 @@ func (m *model) age(path string) string {
 		return " (latest)"
 	}
 	return " (older scan)"
+}
+
+// destinationTag is empty for a scan that isn't one of a destination.
+func destinationTag(s index.Summary) string {
+	if s.Destination == "" {
+		return ""
+	}
+	return " (destination " + clean(s.Destination) + ")"
 }
 
 // status reports the job on every page.
@@ -519,6 +532,7 @@ func (m *model) history() (lines []string, focus int, hints string) {
 		if s.Current {
 			tags += " (latest)"
 		}
+		tags += destinationTag(s.summary)
 		if m.open != nil && m.open.path == s.Path {
 			tags += " (open)"
 		}

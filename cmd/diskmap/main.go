@@ -2,15 +2,18 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -23,9 +26,11 @@ import (
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/mount"
+	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/rusttargets"
 	"github.com/llbbl/diskmap/internal/text"
+	"github.com/llbbl/diskmap/internal/transfer"
 	"github.com/llbbl/diskmap/internal/tui"
 	"github.com/llbbl/diskmap/internal/walk"
 )
@@ -46,6 +51,7 @@ const (
 	usageReport      = "diskmap report [--all] [--json] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
+	usageScanTo      = "diskmap scan --destination <name>"
 	usageTUI         = "diskmap tui"
 	usageUnpin       = "diskmap unpin <scan>"
 )
@@ -119,6 +125,7 @@ func main() {
 			usageReport,
 			usageRustTargets,
 			usageScan,
+			usageScanTo,
 			usageTUI,
 			usageUnpin,
 		}, "\n       "))
@@ -228,13 +235,27 @@ func stoppable(run func(context.Context) error) error {
 }
 
 func scanFolders(ctx context.Context, args []string, out io.Writer) error {
-	flags := newFlags("scan", usageScan)
+	flags := newFlags("scan", usageScan+"\n       "+usageScanTo)
+	var destination string
+	flags.Func("destination", "list the destination with this `name` in the config, in an index of its own", func(name string) error {
+		if name == "" { // such as from an unset variable, which must not scan the usual folders instead
+			return errors.New("the name is empty")
+		}
+		destination = name
+		return nil
+	})
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if destination != "" && flags.NArg() > 0 {
+		return errors.New("--destination scans the whole destination, so name no folders with it. usage: " + usageScanTo)
 	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if destination != "" {
+		return scanDestination(ctx, cfg, destination, mount.Lookup, out)
 	}
 	roots := flags.Args()
 	if len(roots) == 0 {
@@ -243,11 +264,115 @@ func scanFolders(ctx context.Context, args []string, out io.Writer) error {
 	if len(roots) == 0 {
 		return errors.New("nothing to scan: set scan.roots in the config or name a folder. usage: " + usageScan)
 	}
+	if name := onDestination(cfg, flags.Args()); name != "" {
+		_, _ = fmt.Fprintf(out, "This makes a normal index of a folder on destination %s, which becomes the current one. To list a destination instead, use \"%s\"\n", text.Clean(name), usageScanTo)
+	}
 	res, err := walk.Scan(ctx, walk.Request{Roots: roots, Exclude: cfg.Scan.Exclude,
 		OneFilesystem: cfg.Scan.OneFilesystem, DataDir: cfg.DataDir}, nil)
 	if err != nil {
 		return buildError("scan", err)
 	}
+	printScanned(out, res)
+	return classifyNew(ctx, "scan", cfg, res.Result, out)
+}
+
+// scanDestination lists a destination in an index that is neither made current nor classified. It
+// writes nothing on the destination, except in data_dir if that is there.
+func scanDestination(ctx context.Context, cfg *config.Config, name string, volume volumeLookup, out io.Writer) error {
+	conf, known := cfg.Destinations[name]
+	if !known {
+		return fmt.Errorf("the config has no destination %q. It has: %s", name, cmp.Or(text.Clean(strings.Join(slices.Sorted(maps.Keys(cfg.Destinations)), ", ")), "none"))
+	}
+	unusable := func(why string) error {
+		return errors.New(text.Clean(fmt.Sprintf("destination %s at %s can't be scanned: %s", name, conf.Root, why)))
+	}
+	if conf.Root == "" {
+		return unusable("it has no root in the config")
+	}
+	d := plan.Connect(name, conf, volume)
+	if d.Problem != "" {
+		return unusable(d.Problem)
+	}
+	recheck := func() error {
+		now := plan.Connect(name, conf, volume)
+		// The total size isn't compared, because that of a share can change during a long scan.
+		if now.Problem == "" && (now.VolumeUUID != d.VolumeUUID || now.Volume().Device != d.Volume().Device) {
+			now.Problem = plan.ProblemSwapped
+		}
+		if now.Problem != "" {
+			return unusable(now.Problem)
+		}
+		return nil
+	}
+	// An exclusion that holds the whole destination keeps it out of other scans, but was not meant for this one.
+	exclude := slices.DeleteFunc(slices.Clone(cfg.Scan.Exclude), func(path string) bool { return config.Within(path, conf.Root) })
+	exclude = append(exclude, transfer.StagingIn(conf.Root))
+	if conf.RustTargets != "" && conf.RustTargets != conf.Root && config.Within(conf.Root, conf.RustTargets) {
+		exclude = append(exclude, rusttargets.StagingIn(conf.RustTargets))
+	}
+	res, err := walk.Scan(ctx, walk.Request{Roots: []string{conf.Root}, Exclude: exclude,
+		OneFilesystem: true, DataDir: cfg.DataDir,
+		Destination: &walk.Destination{Name: name, VolumeUUID: d.VolumeUUID, Local: d.Volume().Local, Recheck: recheck}}, nil)
+	if err != nil {
+		return buildError("scan", err)
+	}
+	printScanned(out, res)
+	if ctx.Err() != nil {
+		_, _ = fmt.Fprintln(out, tooLate("scan"))
+	}
+	defer warnOverBudget(cfg, out)
+	r, err := index.OpenFile(res.Path, res.File)
+	if err != nil {
+		return fmt.Errorf("the scan finished, but its index can't be opened: %w", err)
+	}
+	printLeftOut(out, r.Summary().Missing)
+	_ = r.Close() // it was only read
+	current := "The current index is still the same."
+	if _, err := currentIndex(cfg.DataDir); err != nil {
+		current = "There is no current index yet. Make one with \"" + usageScan + "\""
+	}
+	_, _ = fmt.Fprintf(out, "This lists destination %s as it was just now. %s\n", text.Clean(name), current)
+	return nil
+}
+
+// printLeftOut says what printScanned doesn't, because normal scans leave it to the viewer.
+func printLeftOut(out io.Writer, missing map[index.Reason]int64) {
+	if n := missing[index.Excluded]; n > 0 {
+		_, _ = fmt.Fprintf(out, "Skipped %s excluded from the scan.\n", text.Count(n, "folder"))
+	}
+	if n := missing[index.Vanished]; n > 0 {
+		_, _ = fmt.Fprintf(out, "Skipped %s that disappeared during the scan.\n", text.Count(n, "folder"))
+	}
+}
+
+// onDestination returns the closest destination that holds one of the folders, or "". It doesn't look
+// at the destinations themselves, because a lost share could hang.
+func onDestination(cfg *config.Config, folders []string) string {
+	for _, folder := range folders {
+		path, err := filepath.Abs(folder)
+		if err != nil {
+			continue // the scan says what is wrong
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			resolved = path
+		}
+		found := ""
+		for _, name := range slices.Sorted(maps.Keys(cfg.Destinations)) {
+			root := cfg.Destinations[name].Root
+			if root != "" && (config.Within(root, path) || config.Within(root, resolved)) && len(root) > len(cfg.Destinations[found].Root) {
+				found = name
+			}
+		}
+		if found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
+// printScanned also says what the scan could not read.
+func printScanned(out io.Writer, res index.Built) {
 	printBuilt(out, res)
 	if res.Protected > 0 {
 		_, _ = fmt.Fprintf(out, "Skipped %s protected by macOS, which is normal. What is in them is not counted.\n", text.Count(res.Protected, "folder"))
@@ -261,7 +386,10 @@ func scanFolders(ctx context.Context, args []string, out io.Writer) error {
 			_, _ = fmt.Fprintf(out, "  and %d more\n", more)
 		}
 	}
-	return classifyNew(ctx, "scan", cfg, res.Result, out)
+}
+
+func tooLate(noun string) string {
+	return "The request to stop came too late, so the " + noun + " completed."
 }
 
 func classifyIndex(ctx context.Context, args []string, out io.Writer) error {
@@ -316,7 +444,7 @@ func currentIndex(dataDir string) (string, error) {
 func classifyNew(ctx context.Context, noun string, cfg *config.Config, res index.Result, out io.Writer) error {
 	defer warnOverBudget(cfg, out) // last, because a classification makes the index larger
 	if ctx.Err() != nil {
-		_, _ = fmt.Fprintln(out, "The request to stop came too late, so the "+noun+" completed.")
+		_, _ = fmt.Fprintln(out, tooLate(noun))
 	}
 	err := runClassify(ctx, cfg, res.Path, res.File, out)
 	if err == nil {

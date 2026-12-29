@@ -99,11 +99,11 @@ func TestJSON_History(t *testing.T) {
 
 	// Without an end time, a scan is placed by the time in its name, which is now.
 	want := fmt.Sprintf(`{"schema":1,"command":"history","status":"ok","data":{"used_bytes":%d,"used_complete":true,"budget_bytes":1024,"scans":[`, used) +
-		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":false,"readable":false,"index_bytes":7,"roots":[],"finished_at":null,"file_count":null,"allocated_bytes":null},`, quoted(t, damaged)) +
-		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":null,"file_count":0,"allocated_bytes":0},`, quoted(t, first), sizeOf(t, first)) +
-		fmt.Sprintf(`{"path":%s,"current":true,"pinned":false,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":"2023-11-14T23:13:20Z","file_count":1,"allocated_bytes":10737418240},`, quoted(t, current), sizeOf(t, current)) +
-		fmt.Sprintf(`{"path":%s,"current":false,"pinned":true,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":"2023-11-14T22:13:20Z","file_count":2,"allocated_bytes":13958643712},`, quoted(t, second), sizeOf(t, second)) +
-		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":true,"readable":true,"index_bytes":0,"roots":[{"path":"/mnt/archive/<a>&b"},{"path":"/home/me"}],"finished_at":"2000-01-01T00:00:00Z","file_count":4,"allocated_bytes":5000000000}`, quoted(t, pruned)) +
+		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":false,"readable":false,"index_bytes":7,"roots":[],"finished_at":null,"file_count":null,"allocated_bytes":null,"destination":null},`, quoted(t, damaged)) +
+		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":null,"file_count":0,"allocated_bytes":0,"destination":null},`, quoted(t, first), sizeOf(t, first)) +
+		fmt.Sprintf(`{"path":%s,"current":true,"pinned":false,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":"2023-11-14T23:13:20Z","file_count":1,"allocated_bytes":10737418240,"destination":null},`, quoted(t, current), sizeOf(t, current)) +
+		fmt.Sprintf(`{"path":%s,"current":false,"pinned":true,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":"2023-11-14T22:13:20Z","file_count":2,"allocated_bytes":13958643712,"destination":null},`, quoted(t, second), sizeOf(t, second)) +
+		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":true,"readable":true,"index_bytes":0,"roots":[{"path":"/mnt/archive/<a>&b"},{"path":"/home/me"}],"finished_at":"2000-01-01T00:00:00Z","file_count":4,"allocated_bytes":5000000000,"destination":null}`, quoted(t, pruned)) +
 		fmt.Sprintf(`]},"warnings":[{"code":"note","message":%s},{"code":"note","message":"Scan history is over the budget. To see what could go, run: diskmap prune"}],"error":null}`, quoted(t, unreadable.Error())) + "\n"
 	out, stderr, code := diskmap(t, "history", "--json")
 	if out != want || stderr != "" || code != 0 {

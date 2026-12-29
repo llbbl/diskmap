@@ -677,3 +677,28 @@ func rewrite(t *testing.T, path, other string) {
 		t.Fatal(err)
 	}
 }
+
+func TestHistory_LabelsAScanOfADestination(t *testing.T) {
+	a, data, _, after := setupCompare(t)
+	time.Sleep(2 * time.Millisecond) // index names have millisecond timestamps
+	w, err := index.Create(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddDir(index.Dir{ID: 1, Name: "/mnt/archive"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Finish(index.Scan{Source: "walk", Roots: []string{"/mnt/archive"}, FinishedAt: scanEnd + 120, Destination: "nas\x1b"}); err != nil {
+		t.Fatal(err)
+	}
+	a.press("r", "g")
+	if row := a.selectedRow(); !strings.HasSuffix(row, ` (destination nas\x1b)`) || a.latest().Path != after {
+		t.Errorf("selected %q, latest %s", row, a.latest().Path)
+	}
+	a.press("enter")
+	a.shows("/mnt/archive")
+	a.press("1")
+	a.shows(`Selected scan (destination nas\x1b)`, "Press o to open it.")
+	a.press("3")
+	a.shows("Problem: ", "holds no internal files")
+}

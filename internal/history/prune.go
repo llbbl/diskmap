@@ -13,7 +13,7 @@ import (
 	"github.com/llbbl/diskmap/internal/index"
 )
 
-// protectedScans is how many of the newest scans of the same folders stay, so that they can be compared.
+// protectedScans is how many of the newest scans of the same folders, or of the same destination, stay, so that they can be compared.
 const protectedScans = 2
 
 // ErrCode means that the code given to Prune is not the one for what it would delete now.
@@ -52,8 +52,9 @@ func Preview(dataDir string, budget int64) (Pruning, error) {
 		if s.Err != nil || index.NameTime(s.Path).IsZero() {
 			continue
 		}
-		roots := fmt.Sprintf("%q", slices.Sorted(slices.Values(s.Summary.Roots)))
-		if seen[roots]++; seen[roots] > protectedScans && mayGo(dataDir, s.Path) == nil {
+		// Different drives can be mounted at the same path, each as a destination of its own.
+		same := fmt.Sprintf("%q %q", s.Summary.Destination, slices.Sorted(slices.Values(s.Summary.Roots)))
+		if seen[same]++; seen[same] > protectedScans && mayGo(dataDir, s.Path) == nil {
 			free = append(free, s)
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -564,5 +565,81 @@ func TestRenameNew_NeverChecksAndReplaces(t *testing.T) {
 	}
 	if got := names(t, dir); len(got) != 1 || got[0] != "from" {
 		t.Errorf("the folder has %q", got)
+	}
+}
+
+func TestFinish_DestinationNeverBecomesCurrent(t *testing.T) {
+	dir := t.TempDir()
+	finish := func(s Scan) string {
+		t.Helper()
+		time.Sleep(2 * time.Millisecond) // file names have millisecond timestamps
+		w, err := Create(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.AddDir(Dir{ID: 1, Name: "/mnt/archive"}); err != nil {
+			t.Fatal(err)
+		}
+		s.Source, s.Roots = "walk", []string{"/mnt/archive"}
+		res, err := w.Finish(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Path
+	}
+	first := finish(Scan{Destination: "nas", VolumeUUID: "U-1"})
+	if got := names(t, dir); !slices.Equal(got, []string{filepath.Base(first)}) {
+		t.Errorf("data_dir has %q", got)
+	}
+	normal := finish(Scan{VolumeUUID: "ignored"})
+	last := finish(Scan{Destination: "nas"})
+	if to, err := os.Readlink(filepath.Join(dir, current)); err != nil || to != filepath.Base(normal) {
+		t.Errorf("current.db leads to %q, %v", to, err)
+	}
+	want := []string{current, filepath.Base(first), filepath.Base(normal), filepath.Base(last)}
+	if got := names(t, dir); !slices.Equal(got, want) {
+		t.Errorf("data_dir has %q, want %q", got, want)
+	}
+	for path, want := range map[string]struct{ name, uuid, columns string }{
+		first: {"nas", "U-1", "nas U-1"}, normal: {"", "", "NULL NULL"}, last: {"nas", "", "nas "},
+	} {
+		r := openIndex(t, path)
+		var columns string
+		err := r.db.QueryRow("SELECT IFNULL(destination, 'NULL') || ' ' || IFNULL(volume_uuid, 'NULL') FROM scans").Scan(&columns)
+		if s := r.Summary(); err != nil || s.Destination != want.name || s.VolumeUUID != want.uuid || columns != want.columns {
+			t.Errorf("destination %q, UUID %q, stored %q, %v, want %+v", s.Destination, s.VolumeUUID, columns, err, want)
+		}
+		if err := r.Summary().CheckInternal(); (err != nil) != (want.name != "") {
+			t.Errorf("%q: err = %v", want.name, err)
+		}
+	}
+}
+
+func TestOpen_Version4ReadsAsBefore(t *testing.T) {
+	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}, {2, 1, "a", 1}}, []File{{Dir: 2, Name: "f", Size: 3, Allocated: 30, Mtime: 7, Mode: unix.S_IFREG}})
+	r := openIndex(t, path)
+	summary := r.Summary()
+	rows, err := r.Children(t.Context(), 2, BySize, 0, 10)
+	if err := errors.Join(err, r.Close()); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`ALTER TABLE scans DROP COLUMN destination; ALTER TABLE scans DROP COLUMN volume_uuid;
+		ALTER TABLE files DROP COLUMN mode; PRAGMA user_version=4`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	old := openIndex(t, path)
+	if got := old.Summary(); !reflect.DeepEqual(got, summary) || got.ID == "" || got.Destination != "" {
+		t.Errorf("summary = %+v, want %+v", got, summary)
+	}
+	if got, err := old.Children(t.Context(), 2, BySize, 0, 10); err != nil || len(got) != 1 || !slices.Equal(got, rows) {
+		t.Errorf("rows = %v, %v, want %v", got, err, rows)
+	}
+	if err := old.Classify(t.Context(), Classification{}, nil, nil); err != nil {
+		t.Error(err)
 	}
 }

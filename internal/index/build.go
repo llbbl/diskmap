@@ -27,7 +27,7 @@ type Built struct {
 	Elapsed    time.Duration
 }
 
-// Build creates an index in dataDir from the rows that source sends, and makes it current.
+// Build creates an index in dataDir from the rows that source sends, and publishes it as Finish does.
 // source must stop early when ctx is cancelled, and return only after all its senders have.
 //
 // Until the Finalizing phase, cancelling ctx removes the unfinished index and returns an
