@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/plan"
+	"github.com/llbbl/diskmap/internal/report"
 )
 
 // planned makes and scans a home folder with old folders of 200 MB each, and returns the folder
@@ -166,5 +168,24 @@ func TestPlan_StoppedPrintsNothing(t *testing.T) {
 	err := printPlan(ctx, []string{"--save"}, func(context.Context, []string) ([]time.Time, error) { cancel(); return nil, nil }, missing, &out)
 	if err == nil || !strings.Contains(err.Error(), "plan stopped") || out.Len() != 0 || len(list(t, base+"/data/plans*")) != 0 {
 		t.Errorf("err = %v, printed %q", err, out.String())
+	}
+}
+
+func TestPlan_EmptyOnLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has no last-use dates")
+	}
+	planned(t, "Documents/old")
+	var out strings.Builder
+	if err := printPlan(t.Context(), nil, report.Spotlight(), mount.Lookup, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{plan.Nothing, "~/Documents/old\n", "this system has no Spotlight"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("%q is missing in\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "would free") {
+		t.Errorf("printed\n%s", out.String())
 	}
 }

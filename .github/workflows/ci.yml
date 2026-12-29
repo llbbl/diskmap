@@ -25,6 +25,9 @@ jobs:
     name: macOS
     runs-on: macos-15
     timeout-minutes: 10
+    env:
+      LINT_PLATFORM: darwin-arm64
+      LINT_SHA256: 5ef5f36a7147e91dc58ef9ef4d11bb7bad5ead0c76eb6c01327a73c641d1dcc3
     steps:
       - &checkout
         name: Check out
@@ -51,7 +54,8 @@ jobs:
             echo "TMPDIR=$RUNNER_TEMP/tmp"
             echo "DISKMAP_CONFIG="
           } >> "$GITHUB_ENV"
-      - name: Formatting
+      - &format
+        name: Formatting
         run: |
           files=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
           if [ -n "$files" ]; then
@@ -59,26 +63,30 @@ jobs:
             echo "$files"
             exit 1
           fi
-      - name: Build
+      - &build
+        name: Build
         run: go build ./...
-      - name: Vet
+      - &vet
+        name: Vet
         run: go vet ./...
-      - name: Tests
+      - &test
+        name: Tests
         run: go test -count=1 -timeout 5m ./...
-      - name: Install golangci-lint
+      - &install-lint
+        name: Install golangci-lint
         env:
           VERSION: 2.14.0
-          SHA256: 5ef5f36a7147e91dc58ef9ef4d11bb7bad5ead0c76eb6c01327a73c641d1dcc3
         run: |
-          name=golangci-lint-$VERSION-darwin-arm64
+          name=golangci-lint-$VERSION-$LINT_PLATFORM
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o lint.tar.gz "https://github.com/golangci/golangci-lint/releases/download/v$VERSION/$name.tar.gz"
-          echo "$SHA256  lint.tar.gz" | shasum -a 256 -c -
+          echo "$LINT_SHA256  lint.tar.gz" | shasum -a 256 -c -
           tar -xzf lint.tar.gz "$name/golangci-lint"
           mkdir bin
           mv "$name/golangci-lint" bin/
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Lint
+      - &lint
+        name: Lint
         run: golangci-lint run ./...
 
   macos-race:
@@ -89,18 +97,34 @@ jobs:
       - *checkout
       - *go
       - *isolate
-      - name: Race tests
+      - &race
+        name: Race tests
         run: go test -race -count=1 -timeout 5m ./...
 
   linux:
-    name: Linux — config, index and import
+    name: Linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
+    env:
+      LINT_PLATFORM: linux-amd64
+      LINT_SHA256: ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab
     steps:
       - *checkout
       - *go
       - *isolate
-      - name: Vet
-        run: go vet ./internal/apply ./internal/config ./internal/index ./internal/classify ./internal/diff ./internal/doctor ./internal/gduimport ./internal/history ./internal/mount ./internal/moves ./internal/plan ./internal/report ./internal/rusttargets ./internal/text ./internal/transfer ./internal/walk
-      - name: Tests
-        run: go test -count=1 ./internal/apply ./internal/config ./internal/index ./internal/classify ./internal/diff ./internal/doctor ./internal/gduimport ./internal/history ./internal/mount ./internal/moves ./internal/plan ./internal/report ./internal/rusttargets ./internal/text ./internal/transfer ./internal/walk
+      - *format
+      - *build
+      - *vet
+      - *test
+      - *install-lint
+      - *lint
+
+  linux-race:
+    name: Linux — race tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *go
+      - *isolate
+      - *race

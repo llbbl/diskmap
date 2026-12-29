@@ -8,14 +8,8 @@ default:
     @just --justfile {{ quote(justfile()) }} --list
 
 # Build bin/diskmap, and leave an installed one alone
-[macos]
 build:
     go build -o bin/diskmap ./cmd/diskmap
-
-# Build bin/diskmap, and leave an installed one alone
-[linux]
-build:
-    @echo "diskmap doesn't build on Linux yet. Its tests that work there run with: just test" >&2; exit 1
 
 # Run the tests of this system, or `just test -run TestReports ./internal/tui`
 test *args:
@@ -50,7 +44,6 @@ vet *args:
     @just --justfile {{ quote(justfile()) }} _go vet "$@"
 
 # Run golangci-lint, in the version that CI uses
-[macos]
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -64,11 +57,6 @@ lint:
         echo "Note: CI uses golangci-lint $want, and this is $have." >&2
     fi
     golangci-lint run ./...
-
-# Run golangci-lint, in the version that CI uses
-[linux]
-lint:
-    @echo "Lint needs all packages, and some don't build on Linux yet. CI runs it on macOS." >&2; exit 1
 
 # Format the Go files that git knows
 fmt:
@@ -89,15 +77,9 @@ tidy-check:
     go mod tidy -diff
 
 # Run the checks of CI before a pull request
-[macos]
 check: format-check _build-all vet test test-race lint
 
-# Run the checks of CI before a pull request
-[linux]
-check: format-check vet test
-
 # Run one sixth of the slow recovery tests of rust-targets, for example `just recovery 1/6`
-[macos]
 [working-directory('internal/rusttargets')]
 recovery shard:
     #!/usr/bin/env bash
@@ -123,7 +105,7 @@ removal shard:
 _build-all:
     go build ./...
 
-# Without a package, this uses those that work on this system. For Linux, only CI has their list.
+# Without a package, this uses all of them
 [private]
 _go *args:
     #!/usr/bin/env bash
@@ -132,13 +114,4 @@ _go *args:
     for arg in "$@"; do
         case $arg in ./* | ../* | github.com/llbbl/diskmap*) exec go "$@" ;; esac
     done
-    packages=(./...)
-    if [ "$(uname)" = Linux ]; then
-        read -ra packages <<<"$(sed -n 's/^ *run: go vet \(\.\/internal.*\)$/\1/p' .github/workflows/ci.yml)"
-        if [ ${#packages[@]} -eq 0 ]; then
-            echo "No list of Linux packages in .github/workflows/ci.yml" >&2
-            exit 1
-        fi
-        echo "Only the packages that work on Linux: ${packages[*]}"
-    fi
-    exec go "$@" "${packages[@]}"
+    exec go "$@" ./...

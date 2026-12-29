@@ -28,6 +28,7 @@ import (
 func setupApply(t *testing.T, names ...string) (a *app, dir string) {
 	t.Helper()
 	a, dataDir := setup(t)
+	a.lastUsed = longAgo
 	a.checker = func(context.Context, apply.Request) (apply.Checked, error) {
 		t.Error("ran a check")
 		return apply.Checked{}, nil
@@ -605,5 +606,18 @@ func TestApply_CutsNothingOff(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestApply_RefusedWithoutLastUse(t *testing.T) {
+	a, _ := setupApply(t, "a.json") // its check, copy and removal fail the test if they run
+	a.lastUsed = nil
+	a.press("enter")
+	a.shows("Problem: apply is not available on this system, because it has no last-use dates")
+	a.hides("c copy")
+	a.hides("D delete originals")
+	a.press("c", "y", "D", "y")
+	if a.run != nil {
+		t.Error("started a run")
 	}
 }

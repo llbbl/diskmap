@@ -384,3 +384,22 @@ func TestCopying_LiveLine(t *testing.T) {
 		}
 	}
 }
+
+func TestApply_RefusedWithoutLastUse(t *testing.T) {
+	base, path := savedPlan(t, "Documents/old")
+	before := tree(t, base)
+	volume := func(string) (mount.Volume, error) {
+		t.Error("looked up a drive")
+		return mount.Volume{}, os.ErrNotExist
+	}
+	for _, args := range [][]string{{path}, {path, "--approve", "x"}, {path, "--remove", "x"}, {base + "/no-such-plan.json"}} {
+		var out strings.Builder
+		err := applyPlan(t.Context(), args, nil, volume, &out)
+		if err == nil || !strings.HasPrefix(err.Error(), "apply is not available on this system, because it has no last-use dates") || out.Len() != 0 {
+			t.Errorf("%q: err = %v, printed %q", args, err, out.String())
+		}
+	}
+	if after := tree(t, base); !maps.Equal(before, after) {
+		t.Errorf("before %v\nafter  %v", before, after)
+	}
+}

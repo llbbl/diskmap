@@ -56,12 +56,6 @@ One run on one machine, an Apple Silicon desktop that was also doing other work,
 
 Longer names and fewer files in each folder make an index larger. The tags that `diskmap classify` adds aren't included.
 
-## Linux
-
-All packages build on Linux, but CI doesn't test `cmd/diskmap` and `internal/tui` there yet. `just test`, `just test-race`,
-`just test-short`, `just vet` and `just check` use the packages that CI checks on Linux, and print them. `just build` and
-`just lint` still work only on macOS.
-
 ## Recovery tests
 
 The tests that interrupt `diskmap rust-targets` at every step take several minutes, so they aren't part of `just check` or CI.
@@ -69,12 +63,6 @@ Run them when you change code that moves, restores or deletes folders in `intern
 
 ```sh
 just recovery 1/6 # to 6/6
-```
-
-On Linux, `just recovery` doesn't work yet. Run this there:
-
-```sh
-DISKMAP_RECOVERY_SHARD=1/6 go test -count=1 -timeout 7m -run '^TestRecovery$' ./internal/rusttargets
 ```
 
 The tests that interrupt or disturb the removal of originals at every step take about a minute for each part. Run them when you
