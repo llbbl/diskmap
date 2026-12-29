@@ -15,11 +15,12 @@ import (
 
 func listMoves(args []string, out io.Writer) error {
 	flags := newFlags("moves", usageMoves)
+	asJSON := jsonFlag(flags)
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: " + usageMoves)
+		return usageError{errors.New("usage: " + usageMoves)}
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -32,6 +33,9 @@ func listMoves(args []string, out io.Writer) error {
 	list, err := moves.Read(cfg.DataDir, cfg.Path)
 	if err != nil {
 		return errors.New(text.Clean(err.Error()))
+	}
+	if *asJSON {
+		return writeJSON(out, movesJSON(list))
 	}
 	p := printer{home: home}
 	for _, note := range list.Notes {

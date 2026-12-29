@@ -20,6 +20,7 @@ import (
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/history"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/moves"
 	"github.com/llbbl/diskmap/internal/report"
 )
 
@@ -37,7 +38,12 @@ func TestMain(m *testing.M) {
 // diskmap needs $DISKMAP_CONFIG to be set, so that it never reads a real config.
 func diskmap(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
-	if !strings.HasPrefix(os.Getenv("DISKMAP_CONFIG"), filepath.Dir(t.TempDir())) {
+	own := filepath.Dir(t.TempDir())
+	resolved, err := filepath.EvalSymlinks(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conf := os.Getenv("DISKMAP_CONFIG"); !strings.HasPrefix(conf, own) && !strings.HasPrefix(conf, resolved) {
 		t.Fatal("the config is not in a folder of this test")
 	}
 	var out, errs strings.Builder
@@ -253,7 +259,7 @@ func TestJSON_Errors(t *testing.T) {
 
 func TestJSON_OtherCommandsRejectTheFlag(t *testing.T) {
 	t.Setenv("DISKMAP_CONFIG", filepath.Join(t.TempDir(), "none.toml"))
-	for _, command := range []string{"apply", "audit", "classify", "import", "moves", "pin", "plan", "prune",
+	for _, command := range []string{"apply", "classify", "import", "pin", "plan", "prune",
 		"rust-targets", "scan", "tui", "unpin"} {
 		out, stderr, code := diskmap(t, command, "--json")
 		if out != "" || code != 1 || !strings.HasSuffix(stderr, "\ndiskmap: flag provided but not defined: -json\n") {
@@ -361,6 +367,49 @@ func TestJSON_FixedValues(t *testing.T) {
 			if !strings.Contains(string(docs), "`"+word+"`") {
 				t.Errorf("%s is not in the docs", word)
 			}
+		}
+	}
+
+	// Other sections have some of these words too, so each must be in the right line of its own section.
+	for _, tc := range []struct{ section, line, got, want string }{
+		{"moves", "| `copying` |", moves.Copying.String(), "copying"},
+		{"moves", "| `verified` |", moves.Verified.String(), "verified"},
+		{"moves", "| `failed` |", moves.Failed.String(), "failed"},
+		{"moves", "| `removing` |", moves.Removing.String(), "removing"},
+		{"moves", "| `done` |", moves.Done.String(), "done"},
+		{"moves", "The warning ", codeRecord, "record-problem"},
+		{"audit", "Warnings: ", codeRecord, "record-problem"},
+		{"audit", "Warnings: ", codeDrive, "drive-unavailable"},
+		{"audit", "| `compared_by` |", byContents, "contents"},
+		{"audit", "| `compared_by` |", bySizeAndTime, "size-and-time"},
+		{"audit", "| `changed` |", changedContents, "contents"},
+		{"audit", "| `changed` |", changedOther, "size-time-or-kind"},
+		{"audit", "Each finding has ", levelFail, "fail"},
+		{"audit", "Each finding has ", levelWarn, "warn"},
+		{"audit", "| `copy-interrupted` |", findCopyInterrupted, "copy-interrupted"},
+		{"audit", "| `removal-interrupted` |", findRemovalInterrupted, "removal-interrupted"},
+		{"audit", "| `original-still-there` |", findStillThere, "original-still-there"},
+		{"audit", "| `original-not-found` |", findNotFound, "original-not-found"},
+		{"audit", "| `record-unusable` |", findRecordUnusable, "record-unusable"},
+		{"audit", "| `drive-not-identified` |", findUnproven, "drive-not-identified"},
+		{"audit", "| `neither-intact` |", findNeither, "neither-intact"},
+		{"audit", "| `missing` |", findMissing, "missing"},
+		{"audit", "| `changed` |", findChanged, "changed"},
+		{"audit", "| `time-changed` |", findTime, "time-changed"},
+		{"audit", "| `other-link-target` |", findLinkTarget, "other-link-target"},
+		{"audit", "| `unreadable` |", findUnreadable, "unreadable"},
+		{"audit", "| `original-changed` |", findOriginalChanged, "original-changed"},
+		{"audit", "| `original-unreadable` |", findOriginalUnreadable, "original-unreadable"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("got %q, want %q", tc.got, tc.want)
+		}
+		_, section, _ := strings.Cut(string(docs), "\n## "+tc.section+"\n")
+		section, _, _ = strings.Cut(section, "\n## ")
+		_, line, _ := strings.Cut(section, "\n"+tc.line)
+		line, _, _ = strings.Cut(tc.line+line, "\n")
+		if line == tc.line || !strings.Contains(line, "`"+tc.want+"`") {
+			t.Errorf("%s is not in the line %q of the section %s of the docs", tc.want, tc.line, tc.section)
 		}
 	}
 }

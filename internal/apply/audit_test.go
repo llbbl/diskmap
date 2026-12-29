@@ -893,7 +893,7 @@ func TestAudited_Wrong(t *testing.T) {
 		"done":                {Audited{Move: moves.Move{State: moves.Done}}, false},
 		"failed":              {Audited{Move: moves.Move{State: moves.Failed}}, false},
 		"retimed":             {Audited{Move: verified, Retimed: []string{"a"}}, false},
-		"never had a list":    {Audited{Move: moves.Move{State: moves.Failed}, NoList: errNoList}, false},
+		"never had a list":    {Audited{Move: moves.Move{State: moves.Failed}, NoList: ErrNoList}, false},
 		"away from the start": {Audited{Move: verified, Away: true}, false},
 
 		"original can't be looked at":             {Audited{Move: verified, Unseen: []Unreadable{{"a", os.ErrPermission}}}, true},

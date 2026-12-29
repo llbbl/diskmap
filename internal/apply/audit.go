@@ -83,7 +83,7 @@ type Unreadable struct {
 // diskmap didn't remove them, or else no finished move would pass without its drive.
 func (a Audited) Wrong() bool {
 	return a.Move.State == moves.Copying || a.Move.State == moves.Removing || a.Staging != "" ||
-		a.NoList != nil && !errors.Is(a.NoList, errNoList) ||
+		a.NoList != nil && !errors.Is(a.NoList, ErrNoList) ||
 		len(a.Missing)+len(a.Changed)+len(a.Elsewhere)+len(a.Unreadable)+len(a.Unseen) > 0 ||
 		a.Move.State == moves.Done && a.Kept > 0 ||
 		a.Move.State == moves.Verified && a.Away && len(a.Gone) > 0
@@ -102,7 +102,8 @@ func (a Audited) Lost() []string {
 	})
 }
 
-var errNoList = errors.New("no list of files was recorded, because the copy was never finished")
+// ErrNoList is the Audited.NoList of a move that was never verified, which is no problem with the record.
+var ErrNoList = errors.New("no list of files was recorded, because the copy was never finished")
 
 // Audit compares the recorded moves with what is at their destinations and sources. It changes nothing, and only opens
 // files in a full audit, those at the destinations. If ctx is cancelled, the result only has the moves that were finished before.
@@ -166,7 +167,7 @@ func Audit(ctx context.Context, req AuditRequest) (res AuditResult, err error) {
 			}
 		}
 		if m.At[moves.Verified] == 0 && a.NoList == nil {
-			a.NoList = errNoList
+			a.NoList = ErrNoList
 		}
 		if away != nil {
 			a.Away = true
