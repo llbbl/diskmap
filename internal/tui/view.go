@@ -63,7 +63,7 @@ func (m *model) layout() layout {
 	var hints string
 	switch {
 	case m.leaving:
-		l.body, hints = m.leavingBody(), "esc stay in diskmap"
+		l.body, hints = m.leavingBody(), "esc stay in diskmap  ctrl+c close the viewer now"
 	case m.asking:
 		l.body, hints = m.askingBody()
 	case m.help:
@@ -85,8 +85,10 @@ func (m *model) layout() layout {
 		l.foot = m.wrap(m.notice)
 		l.foot = l.foot[:min(3, len(l.foot))]
 	}
-	if s := m.status(); s != "" {
-		l.foot = append(l.foot, bold.Render(s))
+	for _, s := range []string{m.status(), m.copyStatus()} {
+		if s != "" {
+			l.foot = append(l.foot, bold.Render(s))
+		}
 	}
 	l.foot = append(l.foot, faint.Render(hints))
 
@@ -523,6 +525,8 @@ func (m *model) doctor() []string {
 func (m *model) newBody() (lines []string, hints string) {
 	j, f := m.job, m.form
 	switch {
+	case j == nil && m.copies():
+		return m.wrap("A copy is running. A scan or an import can start once it has ended."), "? help  tab next page  q quit"
 	case j != nil && j.finished:
 		hints = "? help  n new scan or import  tab next page  q quit"
 		if j.err == nil && !j.replaced() {
@@ -621,6 +625,12 @@ func (j *job) details() []string {
 }
 
 func (m *model) askingBody() ([]string, string) {
+	if m.copies() {
+		return m.wrap(bold.Render("The copy is still running."), "",
+			"x    stop it safely and quit. What was copied and checked stays",
+			"     The next run starts the folder that is being copied again",
+			"esc  stay and let it run"), "x stop and quit  esc stay"
+	}
 	noun := m.job.noun()
 	if m.job.finalizing() {
 		return m.wrap(bold.Render("The "+noun+" is finishing and can't be stopped now."), "",
@@ -635,6 +645,12 @@ func (m *model) askingBody() ([]string, string) {
 }
 
 func (m *model) leavingBody() []string {
+	if m.farewell != nil {
+		return []string{"diskmap quits now."}
+	}
+	if m.copies() {
+		return m.wrap(bold.Render(stoppingCopy), "", "diskmap quits as soon as the copy has ended.", quitSooner)
+	}
 	noun := m.job.noun()
 	state := "Stopping the " + noun + " safely."
 	if m.job.finalizing() {
@@ -642,8 +658,10 @@ func (m *model) leavingBody() []string {
 	} else if m.job.progress.Phase == classifying {
 		state = "Stopping the classification safely. The new index stays."
 	}
-	return m.wrap(bold.Render(state), "", "diskmap quits as soon as it has ended.")
+	return m.wrap(bold.Render(state), "", "diskmap quits as soon as it has ended.", quitSooner)
 }
+
+const quitSooner = "Ctrl-C closes the viewer and waits without it. Another Ctrl-C then ends diskmap at once, which can leave something unfinished behind."
 
 const helpText = `Everywhere
   1-6, tab, shift+tab  change page
@@ -682,9 +700,10 @@ Plan
   esc                  stop the check or go back, and forget what you left out
 Saved plans
   ↑ ↓ j k              move, and show the path of a plan
-  enter                check a plan, and show the codes for diskmap apply. This changes nothing
+  enter                check a plan, and show its codes. This changes nothing
+  c                    copy what is in the checked plan: type its approval code, then enter. The originals stay
   r                    read the list or check the plan again
-  esc                  stop the check, or go back
+  esc                  stop the check or the copy, or go back
 History
   enter                open the selected scan
   c                    mark a scan, then c on another one compares both. c on the marked one unmarks it
@@ -703,9 +722,10 @@ New scan
   o, n                 open the result, or start over
 
 In a classified scan, Browse shows the tag of a folder, or when a project was last active.
-Reports, plans and comparisons are only for reading, and nothing is moved from here. diskmap never runs the commands in a report.
+Only a scan, an import, saving a plan and a copy write anything. No page removes originals, and diskmap never runs the commands in a report.
+While a copy runs you can use the other pages. Quitting asks first, and then stops it safely.
 Sizes are the space allocated on disk. A file with several hard links counts once in each folder's total.
-While you type a path, letters and digits go into it. Use tab, esc or ctrl+c.`
+While you type a path or a code, letters and digits go into it. Use tab, esc or ctrl+c.`
 
 // wrap splits texts into lines that fit the screen.
 func (m *model) wrap(texts ...string) []string {

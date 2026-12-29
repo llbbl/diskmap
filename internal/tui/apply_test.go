@@ -32,6 +32,10 @@ func setupApply(t *testing.T, names ...string) (a *app, dir string) {
 		t.Error("ran a check")
 		return apply.Checked{}, nil
 	}
+	a.copier = func(context.Context, apply.Request, string) (apply.Result, error) {
+		t.Error("ran a copy")
+		return apply.Result{}, nil
+	}
 	dir = dataDir + "/plans"
 	for i, name := range names {
 		savePlan(t, dir+"/"+name, i)
@@ -179,7 +183,7 @@ func TestApply_SaysTheSameAsTheCommand(t *testing.T) {
 		t.Errorf("code %q", code)
 	}
 	a.showsLines(want)
-	a.shows("Approval code: "+file.Code, "Removal code: 0123456789ab", "The drive with this copy isn't", "are done with diskmap apply")
+	a.shows("Approval code: "+file.Code, "Removal code: 0123456789ab", "The drive with this copy isn't", "That is done with diskmap apply")
 }
 
 func TestApply_Refused(t *testing.T) {
@@ -198,7 +202,7 @@ func TestApply_Refused(t *testing.T) {
 	a.checker = fake(apply.Checked{}, refused)
 	a.press("r")
 	a.shows("~/a: its files changed")
-	a.hides("This page only reads.")
+	a.hides("diskmap apply")
 }
 
 func TestApply_LateRepliesAreIgnored(t *testing.T) {
@@ -306,7 +310,7 @@ func TestApply_StrayKeysDoNothing(t *testing.T) {
 	a.checker = func(context.Context, apply.Request) (apply.Checked, error) { calls++; return res, nil }
 	a.press("enter")
 	before, disk := a.text(), snapshot(t, os.Getenv("HOME"))
-	for _, k := range []string{"enter", "y", " ", "c", "d", "a", "f", "p", "s", "x"} {
+	for _, k := range []string{"enter", "y", " ", "d", "a", "f", "p", "s", "x"} {
 		if cmd := a.send(key(k)); cmd != nil || a.text() != before {
 			t.Errorf("%q did something:\n%s", k, a.text())
 		}
@@ -388,7 +392,7 @@ The plan still holds. Approval code: 65b35741b622
 The code changes when the file changes.
 
 Recorded as copied. A removal deletes the originals that still match their
-esc back  ↑↓ scroll  r check again  ? help  q quit`
+esc back  ↑↓ scroll  c copy  r check again  ? help  q quit`
 	if page != want {
 		t.Errorf("shows\n%s\nwant\n%s", page, want)
 	}
@@ -474,8 +478,8 @@ func TestApply_LostDriveHoldsNothingUp(t *testing.T) {
 	}
 }
 
-func TestApply_NamesTheFlagsOfItsCodes(t *testing.T) {
-	const approve, remove = "--approve <code> copies", "--remove <code> deletes"
+func TestApply_SaysWhatItsCodesAreFor(t *testing.T) {
+	const approve, remove = "Press c to copy", "--remove <code> deletes"
 	for name, tc := range map[string]struct {
 		change func(res *apply.Checked) error
 		flags  []string
@@ -497,9 +501,6 @@ func TestApply_NamesTheFlagsOfItsCodes(t *testing.T) {
 				if strings.Contains(a.text(), flag) != slices.Contains(tc.flags, flag) {
 					t.Errorf("wrong about %q:\n%s", flag, a.text())
 				}
-			}
-			if strings.Contains(a.text(), "This page only reads.") != (tc.flags != nil) {
-				t.Errorf("wrong last sentence:\n%s", a.text())
 			}
 		})
 	}

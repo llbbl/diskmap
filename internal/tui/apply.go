@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,7 +29,14 @@ type applying struct {
 type planCheck struct {
 	cancel context.CancelFunc
 	path   string
-	lines  []apply.Line // nil until it is checked
+	checkResult
+	field *codeField // nil unless the user is about to copy
+}
+
+type checkResult struct {
+	lines    []apply.Line // the page, nil until it is checked
+	removals []apply.Line // the part of it that a copy changes
+	code     string       // that approves copying the plan as it was checked, empty if there is nothing to copy
 }
 
 type (
@@ -41,7 +47,7 @@ type (
 	}
 	planCheckedMsg struct {
 		check *planCheck
-		lines []apply.Line
+		checkResult
 	}
 )
 
@@ -72,9 +78,13 @@ func (m *model) checkPlan(path string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &planCheck{cancel: cancel, path: path}
 	m.applying.check = c
-	req, checker := apply.Request{LastUsed: m.lastUsed, Volume: m.volume}, m.checker
+	checker, lastUsed, volume := m.checker, m.lastUsed, m.volume
 	return func() tea.Msg {
-		return planCheckedMsg{c, checkLines(ctx, req, path, checker)}
+		req, err := apply.NewRequest(ctx, path, lastUsed, volume)
+		if err != nil {
+			return planCheckedMsg{c, checkResult{lines: problem(err)}}
+		}
+		return planCheckedMsg{c, checkPage(ctx, req, checker)}
 	}
 }
 
@@ -86,33 +96,30 @@ func (m *model) dropCheck() {
 	}
 }
 
-// leaveCheck stops a check that runs when another page is shown. A finished one stays.
+// leaveCheck stops a check that runs when another page is shown. A finished one stays, but without a code field.
 func (m *model) leaveCheck() {
-	if v := m.applying; v != nil && v.check != nil && v.check.lines == nil {
+	switch v := m.applying; {
+	case v == nil || v.check == nil:
+	case v.check.lines == nil:
 		m.dropCheck()
+	default:
+		v.check.field = nil
 	}
 }
 
 func (m *model) checkedPlan(msg planCheckedMsg) {
 	if v := m.applying; v != nil && v.check == msg.check {
-		v.check.lines = msg.lines
+		v.check.checkResult = msg.checkResult
 	}
 }
 
-// checkLines returns what diskmap apply prints about a plan, apart from its command lines. It runs off the UI loop, also
+// checkPage returns what diskmap apply prints about a plan, apart from its command lines. It runs off the UI loop, also
 // because Removals looks up drives.
-func checkLines(ctx context.Context, req apply.Request, path string, checker func(context.Context, apply.Request) (apply.Checked, error)) []apply.Line {
+func checkPage(ctx context.Context, req apply.Request, checker func(context.Context, apply.Request) (apply.Checked, error)) checkResult {
 	const stopped = "the check was stopped"
-	var err error
-	if req.Home, err = os.UserHomeDir(); err != nil {
-		return problem(err)
-	}
-	if req.File, err = moves.Read(ctx, path); err != nil {
-		return problem(apply.Explain(ctx, stopped, err))
-	}
 	checked, err := checker(ctx, req)
 	if ctx.Err() != nil {
-		return problem(apply.Explain(ctx, stopped, ctx.Err())) // nobody waits for the drives anymore
+		return checkResult{lines: problem(apply.Explain(ctx, stopped, ctx.Err()))} // nobody waits for the drives anymore
 	}
 	lines, code := checked.Earlier(req.Home), ""
 	if err != nil {
@@ -125,20 +132,23 @@ func checkLines(ctx context.Context, req apply.Request, path string, checker fun
 		}
 		lines = append(lines, approval...)
 	}
-	if removals := checked.Removals(req.Home, req.Volume); len(removals) > 0 {
+	removals := checked.Removals(req.Home, req.Volume)
+	if len(removals) > 0 {
 		lines = append(append(lines, apply.Line{}), removals...)
 	}
 	var uses []string
 	if code != "" {
-		uses = append(uses, "--approve <code> copies")
+		uses = append(uses, "Press c to copy, which keeps the originals.")
 	}
 	if checked.RemovalCode != "" {
-		uses = append(uses, "--remove <code> deletes the originals of what was copied")
+		const remove = "The viewer never removes originals. That is done with diskmap apply: --remove <code> deletes the originals of what was copied."
+		uses = append(uses, remove)
+		removals = append(removals, apply.Line{}, apply.Line{Text: remove})
 	}
 	if uses != nil {
-		lines = append(lines, apply.Line{}, apply.Line{Text: "This page only reads. Copying and removing are done with diskmap apply: " + strings.Join(uses, ", and ") + "."})
+		lines = append(lines, apply.Line{}, apply.Line{Text: strings.Join(uses, " ")})
 	}
-	return lines
+	return checkResult{lines, removals, code}
 }
 
 // problem keeps the lines of an error from apply.Explain.
@@ -179,6 +189,12 @@ func planLines(p *moves.Plan, home string) (lines []apply.Line) {
 func (m *model) applyKey(key string) tea.Cmd {
 	v := m.applying
 	switch {
+	case m.copying != nil:
+		m.copyKey(key)
+		return nil
+	case key == "c" && v.check != nil:
+		m.openCodeField()
+		return nil
 	case key == "esc" && v.check != nil:
 		m.dropCheck()
 		return nil
@@ -200,10 +216,16 @@ func (m *model) applyKey(key string) tea.Cmd {
 	return nil
 }
 
-// applyAgain repeats the check, or reads the list again.
+// applyAgain repeats the check, or reads the list again. During a copy it does neither.
 func (m *model) applyAgain() tea.Cmd {
 	v := m.applying
 	switch {
+	case m.copies():
+		return nil
+	case m.copying != nil:
+		path := m.copying.path
+		m.copying = nil
+		return m.checkPlan(path)
 	case v.check != nil:
 		return m.checkPlan(v.check.path)
 	case len(v.files) > 0:
@@ -216,6 +238,10 @@ func (m *model) applyView() (lines []string, focus int, hints string) {
 	v := m.applying
 	hints = "esc back  r read again  ? help  tab next page  q quit"
 	switch {
+	case m.copying != nil:
+		return m.copyView()
+	case v.check != nil && v.check.field != nil:
+		return m.codeView(v.check)
 	case v.check != nil:
 		return m.checkView(v.check)
 	case !v.listed:
@@ -265,7 +291,11 @@ func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string
 	for _, l := range c.lines {
 		lines = append(lines, m.wrapLine(l)...)
 	}
-	return lines, -1, "esc back  ↑↓ scroll  r check again  ? help  q quit"
+	hints = "esc back  ↑↓ scroll  r check again  ? help  q quit"
+	if c.code != "" {
+		hints = "esc back  ↑↓ scroll  c copy  r check again  ? help  q quit"
+	}
+	return lines, -1, hints
 }
 
 // wrapLine cuts a Whole line anywhere, because breaking it between words would drop spaces, and names can differ only in those.
