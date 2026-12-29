@@ -29,7 +29,7 @@ type Reading struct {
 }
 
 // Open returns Changed if the file is no longer as it was listed. It follows no link at or below Root, and
-// doesn't open what would be downloaded from the cloud.
+// returns InCloud instead of opening what would be downloaded.
 func (l Listed) Open() (_ *Reading, err error) {
 	dir, err := openAt(unix.AT_FDCWD, l.Root, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
@@ -97,8 +97,11 @@ func (l Listed) look(dir *os.File, name string, kind moves.FileKind) (*node, err
 	return n, nil
 }
 
+// InCloud is an error about a file, or a folder on the way to it, that is not downloaded.
+type InCloud struct{ error }
+
 func inCloud(name string) error {
-	return fmt.Errorf("%q is in the cloud, and reading it would download it", name)
+	return InCloud{fmt.Errorf("%q is in the cloud, and reading it would download it", name)}
 }
 
 // noLonger tells an item that is gone, or a link by now, from one that can't be read.
@@ -136,6 +139,12 @@ func (r *Reading) Sum(ctx context.Context, buf []byte, progress func(n int)) (su
 		return sum, noLonger(r.n.name, err)
 	}
 	return sum, r.still(&now)
+}
+
+// ID returns the device and inode of the open file, which hard links share.
+func (r *Reading) ID() (dev, ino uint64) {
+	id := idOf(&r.n.st)
+	return id.dev, id.ino
 }
 
 // Close closes the file, which was only read.

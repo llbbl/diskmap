@@ -313,6 +313,7 @@ type Sized struct {
 	Dir, Size int64
 	Name      string
 	Dev, Ino  uint64 // Ino is 0 if unknown
+	Mtime     int64  // in seconds
 }
 
 // EachSameSize calls fn for every regular file with a recorded time and at least that many bytes whose size occurs
@@ -326,12 +327,12 @@ func (r *Reader) EachSameSize(ctx context.Context, folders []int64, least int64,
 	return r.each(ctx, func(rows *sql.Rows) error {
 		var f Sized
 		var dev, ino int64 // SQLite has no unsigned integers
-		if err := rows.Scan(&f.Dir, &f.Name, &f.Size, &dev, &ino); err != nil {
+		if err := rows.Scan(&f.Dir, &f.Name, &f.Size, &dev, &ino, &f.Mtime); err != nil {
 			return err
 		}
 		f.Dev, f.Ino = uint64(dev), uint64(ino)
 		return fn(f)
-	}, "SELECT dir_id, name, size, IFNULL(dev, 0), IFNULL(ino, 0) "+from+
+	}, "SELECT dir_id, name, size, IFNULL(dev, 0), IFNULL(ino, 0), mtime "+from+
 		" AND size IN (SELECT size "+from+" GROUP BY size HAVING count(*) > 1) ORDER BY size DESC, dev, ino, dir_id, name", append(args, args...)...)
 }
 

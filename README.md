@@ -256,15 +256,23 @@ Large old files: 1 file, 10 GiB
   folders, not single files.
 
 ### Files with the same size
-Files with the same contents have the same size. This counts the files that could be duplicates. It only reads the current index and opens no file:
+Files with the same contents have the same size. This counts the files that could be duplicates. Without `--check`, it only reads the current index and opens no file:
 
 ```sh
 diskmap duplicates                       # files of 1 MiB or more
 diskmap duplicates --min-size "100 MB"   # only larger ones
 diskmap duplicates ~/Documents ~/Music   # only below these folders, compared with each other
+diskmap duplicates --check               # also read these files, and show which have the same content
+diskmap duplicates --check --max-read "50 GiB"  # stop before it is more than this, the largest files first
+diskmap duplicates --check --all         # every file, not only the first 10 of each list
 ```
 
 - The same size alone doesn't make a file a duplicate, so don't delete anything because of it.
+- `--check` reads the files in full, which can take long, but a file with several hard links only once. It first says how much there is to read. After Ctrl-C it shows no result, so use `--max-read` to
+  read only a part.
+- Files in a group had the same content when they were read. That is recorded nowhere and is not a verified copy, and diskmap doesn't say which
+  file to keep. The length of the extra copies is not what they take up, because clones share their space.
+- Files that changed since the scan, can't be read or are only in the cloud are listed apart. Nothing is downloaded.
 - A file with several hard links counts once. Empty files have a count of their own. Symlinks and files without a recorded time are left out,
   and so is what the scan could not read.
 - Scans of destinations aren't used. It needs a scan made by this version or a later one, as `present` does.
