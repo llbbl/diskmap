@@ -18,9 +18,9 @@ type FileSearch struct {
 	Destinations map[string]config.Destination // whose mirrors count as archive routes
 }
 
-// window is what was not modified for more than some days, whatever its last use.
-type window struct {
-	days int64
+// Window is what was not modified for more than some days, whatever its last use.
+type Window struct {
+	Days int64
 	Total
 }
 
@@ -99,7 +99,7 @@ func (r *Report) loadFiles(ctx context.Context, nodes []node, large []index.File
 	})
 
 	for _, d := range Windows(r.days) {
-		r.windows = append(r.windows, window{days: d})
+		r.windows = append(r.windows, Window{Days: d})
 	}
 	seen := map[inode]*Row{} // nil if the file has no row
 	for _, f := range files {
@@ -133,7 +133,7 @@ func (r *Report) loadFiles(ctx context.Context, nodes []node, large []index.File
 			continue
 		}
 		for i := range r.windows {
-			if r.Older(at, r.windows[i].days) {
+			if r.Older(at, r.windows[i].Days) {
 				r.windows[i].count(f.File)
 			}
 		}
@@ -179,4 +179,25 @@ func plain(path string) string {
 		return filepath.Join("/", path[len(index.DataVolume):])
 	}
 	return path
+}
+
+// FileTotals has what Text says about LargeFiles, apart from its rows.
+type FileTotals struct {
+	Days                    int64 // since the last change
+	Windows                 []Window
+	Undated, Small, InUnits Total         // not in a row
+	WhyUndated              index.Unknown // Undated or NotRecorded
+	Folders                 Total         // rows of Unused, whose files are not in LargeFiles
+	Routed, Unrouted        Total         // rows with a single archive route, and the others
+}
+
+// FileTotals is only of use if the request had a FileSearch.
+func (r *Report) FileTotals() FileTotals {
+	t := FileTotals{Days: r.days, Windows: r.windows, Undated: r.undated, Small: r.small, InUnits: r.inUnits,
+		WhyUndated: index.Undated, Folders: r.folders}
+	if !r.recorded() {
+		t.WhyUndated = index.NotRecorded
+	}
+	t.Routed, t.Unrouted = r.split(LargeFiles, func(row *Row) bool { return len(row.Routes) == 1 })
+	return t
 }

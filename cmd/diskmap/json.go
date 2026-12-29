@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/history"
+	"github.com/llbbl/diskmap/internal/index"
 )
 
 // jsonSchema goes up when a field is removed or changes its meaning, not when one is added.
@@ -22,6 +24,20 @@ const (
 	statusOK       = "ok"
 	statusProblems = "problems" // the command finished, and what it checked is not in order
 	statusError    = "error"
+)
+
+// The codes of errors and warnings, apart from those of package diff.
+const (
+	codeFailed       = "failed"
+	codeUsage        = "usage"
+	codeInterrupted  = "interrupted"
+	codeUnclassified = "unclassified"
+
+	codeNote        = "note"
+	codeScanEnd     = "scan-end-unknown"
+	codeRules       = "rules-changed"
+	codeBelowHome   = "below-home"
+	codeUnprotected = "protection-unchecked"
 )
 
 // envelope is everything that a command prints with --json. The types in this file are never
@@ -97,9 +113,13 @@ func withJSONError(out io.Writer, command string, args []string, err error) erro
 	if err == nil || errors.Is(err, flag.ErrHelp) || !wantsJSON(args) {
 		return err
 	}
-	code := "failed"
+	code := codeFailed
 	if _, ok := errors.AsType[usageError](err); ok {
-		code = "usage"
+		code = codeUsage
+	} else if errors.Is(err, context.Canceled) {
+		code = codeInterrupted
+	} else if errors.Is(err, index.ErrUnclassified) {
+		code = codeUnclassified
 	}
 	// If this can't be written either, err is still the one to show.
 	_ = writeJSON(out, envelope{Command: command, Status: statusError, Error: &jsonMessage{code, err.Error()}})
@@ -142,12 +162,12 @@ func historyJSON(scans []history.Scan, used, budget int64, incomplete error) env
 	}
 	var warnings []jsonMessage
 	for _, message := range historyProblems(scans, incomplete) {
-		warnings = append(warnings, jsonMessage{"note", message})
+		warnings = append(warnings, jsonMessage{codeNote, message})
 	}
 	if budget > 0 {
 		data.BudgetBytes = &budget
 		if used > budget {
-			warnings = append(warnings, jsonMessage{"note", "Scan history is over the budget. To see what could go, run: diskmap prune"})
+			warnings = append(warnings, jsonMessage{codeNote, "Scan history is over the budget. To see what could go, run: diskmap prune"})
 		}
 	}
 	return envelope{Command: "history", Status: statusOK, Data: data, Warnings: warnings}

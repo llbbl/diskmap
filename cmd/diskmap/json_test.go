@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -15,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/history"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/report"
 )
 
 const runsMain = "DISKMAP_TEST_RUNS_MAIN"
@@ -250,8 +253,8 @@ func TestJSON_Errors(t *testing.T) {
 
 func TestJSON_OtherCommandsRejectTheFlag(t *testing.T) {
 	t.Setenv("DISKMAP_CONFIG", filepath.Join(t.TempDir(), "none.toml"))
-	for _, command := range []string{"apply", "audit", "classify", "diff", "files", "import", "moves", "pin", "plan", "prune",
-		"report", "rust-targets", "scan", "tui", "unpin"} {
+	for _, command := range []string{"apply", "audit", "classify", "import", "moves", "pin", "plan", "prune",
+		"rust-targets", "scan", "tui", "unpin"} {
 		out, stderr, code := diskmap(t, command, "--json")
 		if out != "" || code != 1 || !strings.HasSuffix(stderr, "\ndiskmap: flag provided but not defined: -json\n") {
 			t.Errorf("%s: exit code %d, printed %q, stderr %q", command, code, out, stderr)
@@ -316,4 +319,87 @@ func TestHistory_TextOfWarnings(t *testing.T) {
 	if p.String() != want {
 		t.Errorf("printed\n%swant\n%s", p.String(), want)
 	}
+}
+
+// Scripts compare these values, so renaming one in another package must fail here.
+func TestJSON_FixedValues(t *testing.T) {
+	docs, err := os.ReadFile("../../docs/json.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ got, want string }{
+		{statusOK, "ok"}, {statusProblems, "problems"}, {statusError, "error"},
+		{string(doctor.OK), "ok"}, {string(doctor.Warn), "warn"}, {string(doctor.Fail), "fail"}, {string(doctor.Unknown), "unknown"},
+
+		{codeFailed, "failed"}, {codeUsage, "usage"}, {codeInterrupted, "interrupted"}, {codeUnclassified, "unclassified"},
+		{codeNote, "note"}, {codeScanEnd, "scan-end-unknown"}, {codeRules, "rules-changed"}, {codeBelowHome, "below-home"}, {codeUnprotected, "protection-unchecked"},
+		{string(diff.Reversed), "reversed"}, {string(diff.OldNotRecorded), "old-not-recorded"}, {string(diff.NewNotRecorded), "new-not-recorded"},
+		{string(diff.ExcludesChanged), "excludes-changed"}, {string(diff.FilesystemsChanged), "filesystems-changed"},
+		{string(diff.OtherDrive), "other-drive"}, {string(diff.HardLinks), "hard-links"},
+
+		{string(report.NoOwner), "no-owner"}, {string(index.NotRecorded), "not-recorded"}, {string(index.Incomplete), "incomplete"},
+		{string(index.Enclosed), "enclosed"}, {string(index.Undated), "undated"},
+		{string(report.NoSpotlight), "not-supported"}, {string(report.CheckFailed), "check-failed"}, {string(report.NotChecked), "not-checked"},
+		{string(report.NoLargeFile), "no-large-file"}, {string(report.NoDate), "no-date"}, {string(report.Changed), "changed"},
+
+		{causeCode(index.CauseNoLinkCounts), "no-link-counts"}, {causeCode(index.CauseIncomplete), "incomplete"},
+		{causeCode(index.CauseNotRecorded), "not-recorded"}, {causeCode(index.CauseThin), "thin-files"}, {causeCode("a new cause"), "other"},
+
+		{string(diff.Added), "added"}, {string(diff.Removed), "removed"}, {string(diff.Changed), "changed"}, {string(diff.Unknown), "unknown"},
+		{string(index.Unreadable), "unreadable"}, {string(index.Protected), "protected"}, {string(index.Vanished), "vanished"}, {string(index.Excluded), "excluded"},
+		{string(index.ExcludedFiles), "excluded-files"}, {string(index.OtherFilesystem), "other-filesystem"}, {string(index.Virtual), "virtual"},
+		{string(index.Placeholder), "placeholder"}, {string(index.Duplicate), "duplicate"}, {string(diff.NotRecorded), "not-recorded"},
+		{string(diff.Unmatched), "unmatched"}, {string(diff.Conflicting), "conflicting"},
+
+		{scanSource(t), "walk"}, {importSource(t), "gdu"},
+		{strings.Join(heldNames(t), " "), "__pycache__ build dist next node_modules target venv"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("got %q, want %q", tc.got, tc.want)
+		}
+		for word := range strings.FieldsSeq(tc.want) {
+			if !strings.Contains(string(docs), "`"+word+"`") {
+				t.Errorf("%s is not in the docs", word)
+			}
+		}
+	}
+}
+
+func sourceOf(t *testing.T, data string) string {
+	t.Helper()
+	r, err := index.Open(currentOf(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	return r.Summary().Source
+}
+
+func scanSource(t *testing.T) string {
+	t.Helper()
+	_, data := setupScan(t)
+	if err := scanFolders(t.Context(), nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	return sourceOf(t, data)
+}
+
+func importSource(t *testing.T) string {
+	t.Helper()
+	return sourceOf(t, reportable(t, "/homes/me", "", gduFile("new", 0, 1)))
+}
+
+// heldNames returns what a project with every kind of build output holds.
+func heldNames(t *testing.T) (names []string) {
+	t.Helper()
+	entries := []string{gduFile("package.json", 0, 412), gduFolder("target", gduFile("CACHEDIR.TAG", 0, 1)), gduFolder(".venv", gduFile("pyvenv.cfg", 0, 1))}
+	for _, name := range []string{"node_modules", "__pycache__", ".next", "dist", "build"} {
+		entries = append(entries, gduFolder(name, gduFile("x", 1, 1)))
+	}
+	reportable(t, "/homes/me", "", gduFolder("app", entries...))
+	stale := decoded(t, reported(t, "--json"))["data"].(map[string]any)["stale"].(map[string]any)
+	for _, name := range stale["rows"].([]any)[0].(map[string]any)["holds"].([]any) {
+		names = append(names, name.(string))
+	}
+	return names
 }

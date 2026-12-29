@@ -121,12 +121,12 @@ func TestLargeFiles_DaysChangeOnlyThisSection(t *testing.T) {
 	} {
 		r := openFiles(t, path, FileSearch{Days: days}, nil)
 		same(t, fmt.Sprint(days, " days"), names(page(t, r, LargeFiles)), want...)
-		counts := []window{{90, Total{3, 7 * gib, 0}}, {180, Total{2, 6 * gib, 0}}, {365, Total{1, 4 * gib, 0}}}
+		counts := []Window{{90, Total{3, 7 * gib, 0}}, {180, Total{2, 6 * gib, 0}}, {365, Total{1, 4 * gib, 0}}}
 		switch days {
 		case 150:
-			counts = slices.Insert(counts, 1, window{150, Total{2, 6 * gib, 0}})
+			counts = slices.Insert(counts, 1, Window{150, Total{2, 6 * gib, 0}})
 		case 500:
-			counts = append(counts, window{days: 500})
+			counts = append(counts, Window{Days: 500})
 		}
 		if !slices.Equal(r.windows, counts) {
 			t.Errorf("%d days: windows = %v, want %v", days, r.windows, counts)
@@ -305,7 +305,7 @@ func TestLargeFiles_NewestNameDecides(t *testing.T) {
 	same(t, "files", lines(page(t, r, LargeFiles)), want...)
 	for i, w := range r.windows {
 		if w.Total != windows[i] {
-			t.Errorf("%d days: %v, want %v", w.days, w.Total, windows[i])
+			t.Errorf("%d days: %v, want %v", w.Days, w.Total, windows[i])
 		}
 	}
 	if r.undated != undated {
