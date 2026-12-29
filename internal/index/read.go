@@ -70,19 +70,21 @@ func Snapshots(dataDir string) ([]Snapshot, error) {
 	return found, nil
 }
 
-// Summary describes the scan in an index. Times are zero if unknown.
+// Summary describes the scan in an index. Times are zero if unknown. Its JSON is kept in files when scans are pruned.
 type Summary struct {
-	ID                    string // different for every scan, and "" in an index made before version 4
-	Source                string // "walk" or "gdu"
-	Roots                 []string
-	StartedAt, FinishedAt time.Time
-	Dirs, Files           int64
-	Allocated             int64  // an inode counts once, even if several roots have links to it
-	Scope                 *Scope // nil if the index doesn't say
+	ID         string    `json:"id"`     // different for every scan, and "" in an index made before version 4
+	Source     string    `json:"source"` // "walk" or "gdu"
+	Roots      []string  `json:"roots"`
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at"`
+	Dirs       int64     `json:"dirs"`
+	Files      int64     `json:"files"`
+	Allocated  int64     `json:"allocated"` // an inode counts once, even if several roots have links to it
+	Scope      *Scope    `json:"scope"`     // nil if the index doesn't say
 	// Missing counts the folders whose contents are missing or incomplete, by reason. It is nil
 	// if the index doesn't record them, as in those made before version 2, or not all of them, as
 	// in those of version 2 if a file could have been excluded.
-	Missing map[Reason]int64
+	Missing map[Reason]int64 `json:"missing"`
 }
 
 // Reader reads one finished index. It is safe for concurrent use.

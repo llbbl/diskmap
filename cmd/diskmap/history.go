@@ -33,7 +33,7 @@ func listHistory(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	scans, err := history.List(cfg.DataDir)
+	scans, err := history.All(cfg.DataDir)
 	if err != nil {
 		return err
 	}
@@ -46,10 +46,6 @@ func listHistory(args []string, out io.Writer) error {
 
 // history lists the scans and what is wrong. used is a minimum if incomplete is set.
 func (p *printer) history(scans []history.Scan, used, budget int64, incomplete error) {
-	atLeast := ""
-	if incomplete != nil {
-		atLeast = "at least "
-	}
 	if len(scans) == 0 {
 		p.line(0, "No scans yet. Make one with \"%s\"", usageScan)
 	} else {
@@ -57,7 +53,7 @@ func (p *printer) history(scans []history.Scan, used, budget int64, incomplete e
 		if budget > 0 {
 			limit = " of the " + text.Size(budget) + " budget"
 		}
-		p.line(0, "Scan history: %s, %s%s%s", text.Count(int64(len(scans)), "scan"), atLeast, text.Size(used), limit)
+		p.line(0, "Scan history: %s, %s%s", text.Count(int64(len(scans)), "scan"), atLeast(used, incomplete), limit)
 		p.groups(scans)
 	}
 
@@ -78,8 +74,9 @@ func (p *printer) history(scans []history.Scan, used, budget int64, incomplete e
 		p.WriteString("\n" + strings.Join(notes, ""))
 	}
 	if budget > 0 && used > budget {
-		p.line(0, "\nWarning: Scan history uses %s%s, %s%s over the %s budget. diskmap deletes nothing on its own.",
-			atLeast, text.Size(used), atLeast, text.Size(used-budget), text.Size(budget))
+		p.line(0, "\nWarning: Scan history uses %s, %s over the %s budget. diskmap deletes nothing on its own.",
+			atLeast(used, incomplete), atLeast(used-budget, incomplete), text.Size(budget))
+		p.line(0, "To see what could go, run: diskmap prune")
 	}
 }
 
@@ -125,7 +122,7 @@ func (p *printer) scans(scans []history.Scan) {
 	w := tabwriter.NewWriter(p, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "  Ended\tFiles\tUsed\tChange\tIndex\tName")
 	for i, s := range scans {
-		ended, files, size, change := "-", "-", "-", ""
+		ended, files, used, change := "-", "-", "-", ""
 		var tags []string
 		if s.Current {
 			tags = append(tags, "current")
@@ -133,10 +130,14 @@ func (p *printer) scans(scans []history.Scan) {
 		if s.Pinned {
 			tags = append(tags, "pinned")
 		}
+		size := text.Size(s.Size)
+		if s.Pruned {
+			tags, size = append(tags, "summary only"), "pruned"
+		}
 		if s.Err != nil {
 			tags = append(tags, "can't be read")
 		} else {
-			files, size = humanize.Comma(s.Summary.Files), text.Size(s.Summary.Allocated)
+			files, used = humanize.Comma(s.Summary.Files), text.Size(s.Summary.Allocated)
 			if end := s.Summary.FinishedAt; !end.IsZero() {
 				ended = end.Format("2006-01-02 15:04")
 			}
@@ -149,7 +150,7 @@ func (p *printer) scans(scans []history.Scan) {
 		if len(tags) > 0 {
 			name += "  " + strings.Join(tags, ", ")
 		}
-		_, _ = fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", ended, files, size, change, text.Size(s.Size), name)
+		_, _ = fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", ended, files, used, change, size, name)
 	}
 	_ = w.Flush() // a strings.Builder takes everything
 }

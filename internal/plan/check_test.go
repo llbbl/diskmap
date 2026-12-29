@@ -521,7 +521,7 @@ func TestList(t *testing.T) {
 		names = append(names, filepath.Base(f.Path))
 		if broken := filepath.Base(f.Path) == "broken.json"; broken != (f.Err != nil) {
 			t.Errorf("%s: %v", f.Path, f.Err)
-		} else if !broken && (f.Folders != 2 || f.Size < 3*big) {
+		} else if !broken && (f.Folders != 2 || f.Size < 3*big || f.Index == "" || filepath.Dir(f.Index) != w.data) {
 			t.Errorf("%+v", f)
 		}
 	}
