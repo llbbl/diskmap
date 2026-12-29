@@ -41,11 +41,12 @@ type Volume = mount.Volume
 // Location is a path after its links are resolved.
 type Location struct {
 	Path   string
-	Device int32
+	Device uint64
 }
 
 // Probes holds every question doctor asks the system. None of them may change anything.
 type Probes struct {
+	Linux    bool // picks the checks and advice for Linux instead of macOS
 	Timeout  time.Duration
 	List     func(dir string) error
 	Writable func(path string) error
@@ -67,6 +68,9 @@ const (
 		"check that nothing in it is needed and remove it before you reconnect the drive."
 	reopen         = " for the app you run diskmap from, usually your terminal, then quit and reopen that app."
 	fullDiskAccess = "In System Settings > Privacy & Security > Full Disk Access, turn on access" + reopen
+
+	finderInfo  = "Check Sharing & Permissions for it in Finder with File > Get Info."
+	permissions = "Check the permissions of it and of the folders above it with ls -ld. A FUSE file system may only let in the user who mounted it."
 )
 
 var errTimeout = errors.New("no answer in time")
@@ -80,17 +84,25 @@ func Run(out io.Writer) int {
 // that can't be loaded is a finding too.
 func Check() []Finding { return findings(system()) }
 
+// text returns the wording for the system that p asks.
+func (p Probes) text(mac, linux string) string {
+	if p.Linux {
+		return linux
+	}
+	return mac
+}
+
 func run(out io.Writer, p Probes) int { return report(out, findings(p)) }
 
 func findings(p Probes) []Finding {
 	cfg, err := ask(p.Timeout, config.Load)
 	if err != nil {
-		return []Finding{configProblem(err)}
+		return []Finding{configProblem(err, p)}
 	}
 	return check(cfg, p)
 }
 
-func configProblem(err error) Finding {
+func configProblem(err error, p Probes) Finding {
 	f := Finding{Fail, "config", err.Error(), "Correct this, then run doctor again."}
 	path, pathErr := config.Path()
 	switch {
@@ -100,7 +112,8 @@ func configProblem(err error) Finding {
 		f.Fix = "Copy config.example.toml to that path and edit it."
 	case errors.Is(err, errTimeout):
 		f.Message = path + " did not answer in time, so nothing could be checked"
-		f.Fix = "If it is on a network share or in a cloud folder, check that it opens in Finder. Then run doctor again."
+		f.Fix = p.text("If it is on a network share or in a cloud folder, check that it opens in Finder. Then run doctor again.",
+			"If it is on a network share, check that the share still answers. Then run doctor again.")
 	}
 	return f
 }
@@ -166,7 +179,7 @@ func (c *checker) dataDir(cfg *config.Config) {
 	if !c.list(subject, cfg.DataDir, fullDiskAccess) {
 		return
 	}
-	vol, ok := c.connected(subject, cfg.DataDir)
+	vol, ok := c.connected(subject, cfg.DataDir, Fail)
 	if !ok {
 		return
 	}
@@ -176,9 +189,8 @@ func (c *checker) dataDir(cfg *config.Config) {
 }
 
 // connected returns the volume path is on. It returns false if that is unknown, or if path
-// is in a folder that an unplugged drive left behind.
-func (c *checker) connected(subject, path string) (Volume, bool) {
-	const volumes = "/Volumes/"
+// is in a folder that an unplugged drive left behind, which it reports at the given level.
+func (c *checker) connected(subject, path string, unplugged Level) (Volume, bool) {
 	vol, err := ask(c.Timeout, func() (Volume, error) { return c.Volume(path) })
 	if err != nil {
 		c.problem(subject, path, err, fullDiskAccess, Fail)
@@ -190,11 +202,25 @@ func (c *checker) connected(subject, path string) (Volume, bool) {
 		c.problem(subject, path, err, fullDiskAccess, Fail)
 		return vol, false
 	}
-	if strings.HasPrefix(at.Path, volumes) && !strings.HasPrefix(vol.MountPoint, volumes) {
-		c.add(Fail, subject, path+" exists, but the drive it should be on is not connected", leftover)
-		return vol, false
+	if c.forDrives(at.Path) && !c.forDrives(c.text(vol.MountPoint, vol.MountPoint+"/")) {
+		fix := c.text(leftover, "If a drive or share belongs there, mount it, then run doctor again.")
+		if c.Linux && unplugged == Fail {
+			fix += " If this folder is meant to be on the system's own disk, use one outside /mnt, /media and /run/media."
+		}
+		c.add(unplugged, subject, c.text(path+" exists, but the drive it should be on is not connected",
+			path+" exists, but no drive is mounted there. It is on the volume at "+vol.MountPoint), fix)
+		return vol, unplugged != Fail // a folder that is only warned about still gets the checks that follow
 	}
 	return vol, true
+}
+
+// forDrives reports whether path is in a folder where drives are usually mounted.
+func (c *checker) forDrives(path string) bool {
+	folders := []string{"/Volumes/"}
+	if c.Linux {
+		folders = []string{"/mnt/", "/media/", "/run/media/"}
+	}
+	return slices.ContainsFunc(folders, func(folder string) bool { return strings.HasPrefix(path, folder) })
 }
 
 // moveLogs checks that the two copies of the move log would not be one file.
@@ -231,19 +257,27 @@ func (c *checker) scanRoots(roots []string) {
 	if len(roots) == 0 {
 		c.add(Fail, subject, "is empty, so there is nothing to scan", `List at least one folder under [scan] in the config, such as roots = ["~"].`)
 	}
+	unplugged := Fail
+	if c.Linux {
+		unplugged = Warn // ordinary folders in /mnt are common there, and a scan only reads
+	}
 	for _, root := range roots {
 		if root == "" {
 			c.add(Fail, subject, "has an empty entry", "Remove the empty entry from roots in the config.")
 			continue
 		}
 		if c.list(subject, root, fullDiskAccess) {
-			c.connected(subject, root)
+			c.connected(subject, root, unplugged)
 		}
 	}
 }
 
 func (c *checker) fullDiskAccess() {
 	const subject = "Full Disk Access"
+	if c.Linux {
+		c.add(Unknown, subject, "exists only on macOS, so this check was not run", "")
+		return
+	}
 	err := c.try(c.FullDiskAccess)
 	switch {
 	case err == nil:
@@ -277,7 +311,7 @@ func (c *checker) protected(paths []string) {
 
 func (c *checker) destination(subject string, d config.Destination) {
 	if d.Root == "" {
-		c.add(Fail, subject, "root is not set", "Set root to the drive's top folder, such as /Volumes/External.")
+		c.add(Fail, subject, "root is not set", "Set root to the drive's top folder, such as "+c.text("/Volumes/External.", "/mnt/archive."))
 		return
 	}
 	vol, err := ask(c.Timeout, func() (Volume, error) { return c.Volume(d.Root) })
@@ -291,11 +325,20 @@ func (c *checker) destination(subject string, d config.Destination) {
 	}
 	if !vol.Mounted {
 		// Nothing else is checked: the results would describe the disk this folder is on.
-		fix := leftover
-		if strings.HasPrefix(vol.MountPoint, "/Volumes/") {
-			fix = "Set root in the config to the drive's own top folder, which is " + vol.MountPoint + "."
+		message := fmt.Sprintf("%s exists but is not a connected drive. It only leads to the volume at %s", d.Root, vol.MountPoint)
+		fix := c.text(leftover, "Mount the drive or share there, or correct root in the config. The folder can stay, but a mounted drive hides the files in it.")
+		switch {
+		case c.Linux && vol.MountPoint == d.Root:
+			message = d.Root + " is mounted, but from the same file system as the folder above it, as with a bind mount. So it is not a drive of its own"
+			if d.Root == "/" {
+				message = "/ is the top folder of this system, not a drive of its own"
+			}
+			fix = "Set root in the config to the folder where a separate drive is mounted, such as /mnt/archive."
+		case c.forDrives(c.text(vol.MountPoint, vol.MountPoint+"/")):
+			fix = c.text("Set root in the config to the drive's own top folder, which is "+vol.MountPoint+".",
+				"Mount the drive there, or set root in the config to the top folder of the one it is on now, which is "+vol.MountPoint+".")
 		}
-		c.add(Fail, subject, fmt.Sprintf("%s exists but is not a connected drive. It only leads to the volume at %s", d.Root, vol.MountPoint), fix)
+		c.add(Fail, subject, message, fix)
 		return
 	}
 	if !c.identity(subject, d, vol) {
@@ -323,6 +366,18 @@ func filesAndFolders(setting string) string {
 
 // identity returns false if another volume is mounted at root, whose other details don't matter.
 func (c *checker) identity(subject string, d config.Destination, vol Volume) bool {
+	if vol.UUIDUnknown {
+		kind := vol.FileSystem + " file system"
+		if !vol.Local {
+			kind += ", which may be a network share"
+		}
+		message := fmt.Sprintf("%s is a connected %s. This system can't tell which drive it is, so plan, apply and audit refuse it for now", d.Root, kind)
+		if d.VolumeUUID != "" {
+			message += ". volume_uuid was not compared"
+		}
+		c.add(Unknown, subject, message, "Check yourself that it is the right one. The config needs no change for this.")
+		return true
+	}
 	kind := vol.FileSystem + " drive"
 	if !vol.Local {
 		kind = vol.FileSystem + " network share"
@@ -350,7 +405,7 @@ func (c *checker) space(subject string, vol Volume) {
 	free := fmt.Sprintf("%.1f GiB free of %.1f GiB", float64(vol.Free)/gib, float64(vol.Total)/gib)
 	switch {
 	case vol.Total == 0:
-		c.add(Unknown, subject, "does not report how much space it has", "Check its free space in Finder with File > Get Info.")
+		c.add(Unknown, subject, "does not report how much space it has", c.text("Check its free space in Finder with File > Get Info.", "Check its free space with df -h."))
 	case vol.Free < minFree:
 		c.add(Fail, subject, "is full: "+free+", and diskmap needs at least 1 GiB", fix)
 	case vol.Free < lowFree || vol.Free < vol.Total/20:
@@ -372,8 +427,11 @@ func (c *checker) rustTargets(subject string, d config.Destination, privacy stri
 		return
 	}
 	if !config.Within(root.Path, target.Path) || root.Device != target.Device {
-		c.add(Fail, subject, fmt.Sprintf("%s leads to %s, which is not on the drive at %s", d.RustTargets, target.Path, d.Root),
-			"Set rust_targets to a folder that is really on that drive, not a link or another drive.")
+		// A btrfs subvolume is on the same drive, but has a device of its own.
+		c.add(Fail, subject, fmt.Sprintf(c.text("%s leads to %s, which is not on the drive at %s", "%s leads to %s, which is not inside %s on the same file system"),
+			d.RustTargets, target.Path, d.Root),
+			c.text("Set rust_targets to a folder that is really on that drive, not a link or another drive.",
+				"Set rust_targets to a folder that is really on that drive, not a link, another drive or a btrfs subvolume."))
 		return
 	}
 	c.add(OK, subject, d.RustTargets+" is inside root, on the same volume", "")
@@ -400,10 +458,10 @@ func (c *checker) writable(subject, path string, refused Level) {
 	case err == nil:
 		c.add(OK, subject, path+" looks writable", "")
 	case errors.Is(err, syscall.EROFS):
-		c.add(Fail, subject, path+" is on a read-only volume", "Reconnect it with write access. macOS can read NTFS drives but not write to them.")
+		c.add(Fail, subject, path+" is on a read-only volume", c.text("Reconnect it with write access. macOS can read NTFS drives but not write to them.",
+			"Mount it with write access. If it had that before, look for disk errors in the system log, because Linux can make a drive read-only after one."))
 	case errors.Is(err, fs.ErrPermission):
-		c.add(refused, subject, fmt.Sprintf("%s does not look writable (%v)", path, err),
-			"Check Sharing & Permissions for it in Finder with File > Get Info.")
+		c.add(refused, subject, fmt.Sprintf("%s does not look writable (%v)", path, err), c.text(finderInfo, permissions))
 	default:
 		c.problem(subject, path, err, "", Unknown)
 	}
@@ -414,20 +472,22 @@ func (c *checker) problem(subject, path string, err error, privacy string, other
 	switch {
 	case errors.Is(err, errTimeout):
 		c.add(Unknown, subject, fmt.Sprintf("%s did not answer within %v", path, c.Timeout),
-			"Answer any macOS permission dialog that is open. For a network share, check that it opens in Finder. Then run doctor again.")
+			c.text("Answer any macOS permission dialog that is open. For a network share, check that it opens in Finder. Then run doctor again.",
+				"If it is on a network share, check that the share still answers. Then run doctor again."))
 	case errors.Is(err, fs.ErrNotExist):
 		c.add(Fail, subject, path+" does not exist", "Create the folder, connect the drive it is on, or correct the path in the config.")
 	case errors.Is(err, syscall.ENOTDIR):
 		c.add(Fail, subject, path+" is not a folder", "Correct the path in the config.")
+	case c.Linux && errors.Is(err, syscall.EPERM):
+		c.add(Fail, subject, "the system blocks access to "+path+" (operation not permitted)", permissions)
 	// EPERM and EACCES both match fs.ErrPermission, but only EPERM comes from the privacy settings.
 	case errors.Is(err, syscall.EPERM):
 		c.add(Fail, subject, "macOS privacy settings block access to "+path+" (operation not permitted)", privacy)
 	case errors.Is(err, syscall.EACCES):
-		c.add(Fail, subject, "the file permissions of "+path+" don't let you read it (permission denied)",
-			"Check Sharing & Permissions for it in Finder with File > Get Info.")
+		c.add(Fail, subject, "the file permissions of "+path+" don't let you read it (permission denied)", c.text(finderInfo, permissions))
 	default:
 		c.add(other, subject, fmt.Sprintf("%s could not be checked (%v)", path, err),
-			"Check that it opens in Finder, then run doctor again.")
+			c.text("Check that it opens in Finder, then run doctor again.", "Check that you can list or open it in a terminal, then run doctor again."))
 	}
 }
 

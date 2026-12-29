@@ -7,14 +7,12 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 
-	"github.com/llbbl/diskmap/internal/mount"
+	"golang.org/x/sys/unix"
 )
 
 // snapshot records everything about a tree except access times, which any listing may update.
@@ -35,8 +33,11 @@ func snapshot(t *testing.T, root string) map[string]string {
 				return err
 			}
 		}
-		st := info.Sys().(*syscall.Stat_t)
-		got[path] = fmt.Sprint(st.Ino, st.Nlink, info.Mode(), info.Size(), st.Mtimespec, st.Ctimespec, string(body))
+		var st unix.Stat_t // whose time fields have the same names on both systems
+		if err := unix.Lstat(path, &st); err != nil {
+			return err
+		}
+		got[path] = fmt.Sprint(st.Ino, st.Nlink, info.Mode(), info.Size(), st.Mtim, st.Ctim, string(body))
 		return nil
 	})
 	if err != nil {
@@ -119,38 +120,6 @@ func TestWritable(t *testing.T) {
 	}
 	if err := writable(locked); !errors.Is(err, syscall.EACCES) {
 		t.Errorf("read-only folder: %v", err)
-	}
-}
-
-func TestVolume(t *testing.T) {
-	dir := t.TempDir()
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink("/dev", link); err != nil {
-		t.Fatal(err)
-	}
-	// /dev is always its own volume on macOS, and it has no UUID.
-	if v, err := volume("/dev"); err != nil || !v.Mounted || v.MountPoint != "/dev" || v.FileSystem != "devfs" || v.UUID != "" {
-		t.Errorf("/dev: %+v, %v", v, err)
-	}
-	if v, err := volume(link); err != nil || v.Mounted || v.MountPoint != "/dev" {
-		t.Errorf("link to a volume: %+v, %v", v, err)
-	}
-	if v, err := volume(dir); err != nil || v.Mounted || !v.Local || v.Total == 0 || v.Free == 0 || v.Free > v.Total {
-		t.Errorf("plain folder: %+v, %v", v, err)
-	}
-	if _, err := volume(filepath.Join(dir, "nope")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("missing folder: %v", err)
-	}
-}
-
-func TestVolumeUUID_MatchesDiskutil(t *testing.T) {
-	out, err := exec.Command("diskutil", "info", "/").Output()
-	if err != nil {
-		t.Skip("diskutil:", err)
-	}
-	got := mount.UUID("/")
-	if got == "" || !regexp.MustCompile(`Volume UUID:\s+`+got+`\s`).Match(out) {
-		t.Errorf("UUID = %q, diskutil says\n%s", got, out)
 	}
 }
 

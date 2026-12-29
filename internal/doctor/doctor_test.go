@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -157,6 +159,16 @@ func TestCheck_EachProblem(t *testing.T) {
 			Fail, "scan.roots", "/Volumes/X/src exists, but the drive", "left behind"},
 		{"data_dir on an unplugged drive", func(c *config.Config, _ *Probes) { c.DataDir = "/Volumes/X" },
 			Fail, "data_dir", "/Volumes/X exists, but the drive", "left behind"},
+		{"scan root with a volume at /Volumes itself", func(c *config.Config, p *Probes) {
+			c.Scan.Roots = []string{"/Volumes/X/src"}
+			setVolume(p, "/Volumes/X/src", func(v *Volume) { v.MountPoint = "/Volumes" })
+		}, Fail, "scan.roots", "/Volumes/X/src exists, but the drive", "left behind"},
+		{"leftover folder with a volume at /Volumes itself", func(_ *config.Config, p *Probes) {
+			setVolume(p, "/ext", func(v *Volume) { v.Mounted, v.MountPoint = false, "/Volumes" })
+		}, Fail, dest, "It only leads to the volume at /Volumes", "left behind"},
+		{"not mounted, but its own mount point", func(_ *config.Config, p *Probes) {
+			setVolume(p, "/ext", func(v *Volume) { v.Mounted = false })
+		}, Fail, dest, "not a connected drive. It only leads to the volume at /ext", "left behind"},
 		{"config folder not writable", func(_ *config.Config, p *Probes) {
 			p.Writable = func(path string) error {
 				return errors.Join(failAt("/conf", syscall.EACCES)(path), failAt("/conf/moves.jsonl", syscall.ENOENT)(path))
@@ -202,7 +214,7 @@ func TestCheck_EachProblem(t *testing.T) {
 			}
 		}, Fail, rust, "leads to /elsewhere", "really on that drive"},
 		{"another volume inside root", func(_ *config.Config, p *Probes) {
-			p.Resolve = func(path string) (Location, error) { return Location{path, int32(len(path))}, nil }
+			p.Resolve = func(path string) (Location, error) { return Location{path, uint64(len(path))}, nil }
 		}, Fail, rust, "not on the drive", "really on that drive"},
 		{"root can't be resolved", func(_ *config.Config, p *Probes) {
 			p.Resolve = func(string) (Location, error) { return Location{}, syscall.EIO }
@@ -461,5 +473,134 @@ func TestCheck_ListsProtectedPaths(t *testing.T) {
 	}
 	if len(got) != 2 || !strings.HasPrefix(got[0], "/keep/a stays") || !strings.HasPrefix(got[1], "/keep/b stays") {
 		t.Errorf("protected paths: %q", got)
+	}
+}
+
+// healthyLinux is healthy as Linux reports it: the drive's UUID can't be read there.
+func healthyLinux() (*config.Config, *Probes) {
+	cfg, p := healthy()
+	p.Linux, p.FullDiskAccess = true, nil
+	setVolume(p, "/ext", func(v *Volume) { v.UUID, v.UUIDUnknown, v.FileSystem = "", true, "ext4" })
+	return cfg, p
+}
+
+func TestCheck_HealthySetupOnLinux(t *testing.T) {
+	cfg, p := healthyLinux()
+	findings := check(cfg, *p)
+	var unknown []string
+	for _, f := range findings {
+		switch f.Level {
+		case OK:
+		case Unknown:
+			unknown = append(unknown, f.Subject+": "+f.Message)
+		default:
+			t.Errorf("unexpected finding %+v", f)
+		}
+	}
+	want := []string{
+		"Full Disk Access: exists only on macOS, so this check was not run",
+		"destinations.ext: /ext is a connected ext4 file system. This system can't tell which drive it is, " +
+			"so plan, apply and audit refuse it for now. volume_uuid was not compared",
+	}
+	if !slices.Equal(unknown, want) || len(findings) != 18 {
+		t.Errorf("%d findings, unknown: %q", len(findings), unknown)
+	}
+	if code := report(io.Discard, findings); code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+}
+
+func TestCheck_EachProblemOnLinux(t *testing.T) {
+	const dest, rust = "destinations.ext", "destinations.ext.rust_targets"
+	unmounted := func(root, at string) func(*config.Config, *Probes) {
+		return func(c *config.Config, p *Probes) {
+			setDest(c, func(d *config.Destination) { d.Root, d.RustTargets = root, root+"/rust" })
+			setVolume(p, root, func(v *Volume) { v.Mounted, v.MountPoint = false, at })
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(*config.Config, *Probes)
+		level   Level
+		subject string
+		message string
+		fix     string
+	}{
+		{"bind mount", unmounted("/mnt/archive", "/mnt/archive"), Fail, dest, "same file system as the folder above it", "separate drive is mounted"},
+		{"the system's own disk", unmounted("/", "/"), Fail, dest, "/ is the top folder of this system", "separate drive is mounted"},
+		{"plain folder", unmounted("/mnt/archive", "/"), Fail, dest, "not a connected drive. It only leads to the volume at /", "Mount the drive or share there"},
+		{"folder on a mounted drive", unmounted("/mnt/archive/sub", "/mnt/archive"), Fail, dest, "not a connected drive", "on now, which is /mnt/archive."},
+		{"root not set", func(c *config.Config, _ *Probes) { setDest(c, func(d *config.Destination) { d.Root = "" }) }, Fail, dest, "root is not set", "/mnt/archive"},
+		{"maybe a share, without volume_uuid", func(c *config.Config, p *Probes) {
+			setDest(c, func(d *config.Destination) { d.VolumeUUID = "" })
+			setVolume(p, "/ext", func(v *Volume) { v.FileSystem, v.Local = "fuse", false })
+		}, Unknown, dest, "connected fuse file system, which may be a network share. This system can't tell which drive it is", "needs no change"},
+		{"full drive", func(_ *config.Config, p *Probes) { setVolume(p, "/ext", func(v *Volume) { v.Free = 0 }) }, Fail, dest, "is full", "Free up"},
+		{"size not reported", func(_ *config.Config, p *Probes) { setVolume(p, "/ext", func(v *Volume) { v.Free, v.Total = 0, 0 }) }, Unknown, dest, "does not report", "df -h"},
+		{"read-only drive", func(_ *config.Config, p *Probes) { p.Writable = failAt("/ext", syscall.EROFS) }, Fail, dest, "read-only volume", "system log"},
+		{"subvolume inside root", func(_ *config.Config, p *Probes) {
+			p.Resolve = func(path string) (Location, error) { return Location{path, uint64(len(path))}, nil }
+		}, Fail, rust, "not inside /ext on the same file system", "btrfs subvolume"},
+		{"scan root on an unmounted drive", func(c *config.Config, p *Probes) {
+			c.Scan.Roots = []string{"/run/media/me/X"}
+			setVolume(p, "/run/media/me/X", func(v *Volume) { v.MountPoint = "/run" })
+		}, Warn, "scan.roots", "/run/media/me/X exists, but no drive is mounted there. It is on the volume at /run", "If a drive or share belongs there"},
+		{"scan root in /media", func(c *config.Config, p *Probes) {
+			c.Scan.Roots = []string{"/media/me/X"}
+			setVolume(p, "/media/me/X", func(v *Volume) { v.MountPoint = "/" })
+		}, Warn, "scan.roots", "/media/me/X exists, but no drive is mounted there", "If a drive or share belongs there"},
+		{"data_dir in a plain folder in /mnt", func(c *config.Config, p *Probes) {
+			c.DataDir = "/mnt/data"
+			setVolume(p, "/mnt/data", func(v *Volume) { v.MountPoint = "/" })
+		}, Fail, "data_dir", "/mnt/data exists, but no drive is mounted there", "use one outside /mnt"},
+		{"not permitted", func(_ *config.Config, p *Probes) { p.List = failAt("/scan", syscall.EPERM) }, Fail, "scan.roots", "the system blocks access to /scan", "ls -ld"},
+		{"permission denied", func(_ *config.Config, p *Probes) { p.List = failAt("/scan", syscall.EACCES) }, Fail, "scan.roots", "file permissions", "ls -ld. A FUSE file system may only let in the user who mounted it."},
+		{"not writable", func(_ *config.Config, p *Probes) { p.Writable = failAt("/data", syscall.EACCES) }, Fail, "data_dir", "does not look writable", "ls -ld"},
+		{"broken", func(_ *config.Config, p *Probes) { p.List = failAt("/scan", syscall.EIO) }, Fail, "scan.roots", "could not be checked", "terminal"},
+		{"no answer", func(_ *config.Config, p *Probes) { p.List = failAt("/scan", errTimeout) }, Unknown, "scan.roots", "did not answer", "share still answers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, p := healthyLinux()
+			tc.change(cfg, p)
+			found := false
+			findings := check(cfg, *p)
+			if code := report(io.Discard, findings); (code == 1) != (tc.level == Fail) {
+				t.Errorf("exit code %d for %s", code, tc.level)
+			}
+			for _, f := range findings {
+				for _, word := range []string{"Finder", "/Volumes", "System Settings", "add volume_uuid", "remove volume_uuid"} {
+					if strings.Contains(f.Message+f.Fix, word) {
+						t.Errorf("%q in %+v", word, f)
+					}
+				}
+				if f.Subject == "scan.roots" && strings.Contains(f.Fix, "outside /mnt") {
+					t.Errorf("advice to move a folder that is only read: %+v", f)
+				}
+				found = found || f.Level == tc.level && f.Subject == tc.subject && strings.Contains(f.Message, tc.message) && strings.Contains(f.Fix, tc.fix)
+			}
+			if !found {
+				t.Errorf("no %s finding for %s with %q and %q in %+v", tc.level, tc.subject, tc.message, tc.fix, findings)
+			}
+		})
+	}
+}
+
+// A drive can be mounted at /mnt itself, not only in a folder in it.
+func TestCheck_DriveMountedAtMnt(t *testing.T) {
+	cfg, p := healthyLinux()
+	cfg.Scan.Roots = []string{"/mnt/src"}
+	setVolume(p, "/mnt/src", func(v *Volume) { v.MountPoint = "/mnt" })
+	for _, f := range check(cfg, *p) {
+		if f.Level == Fail || f.Level == Warn {
+			t.Errorf("unexpected finding %+v", f)
+		}
+	}
+}
+
+func TestConfigProblem_TimeoutOnLinux(t *testing.T) {
+	t.Setenv("DISKMAP_CONFIG", "/conf/config.toml")
+	f := configProblem(errTimeout, Probes{Linux: true})
+	if !strings.Contains(f.Fix, "share still answers") || strings.Contains(f.Fix, "Finder") {
+		t.Errorf("finding %+v", f)
 	}
 }
