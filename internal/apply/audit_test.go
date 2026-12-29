@@ -369,6 +369,146 @@ func TestAudit_States(t *testing.T) {
 	}
 }
 
+// source is like found, for the originals.
+func (a Audited) source() string {
+	s := fmt.Sprint("kept ", a.Kept)
+	for _, c := range []struct {
+		name  string
+		paths []string
+	}{{"gone", a.Gone}, {"altered", a.Altered}, {"lost", a.Lost()}} {
+		if len(c.paths) > 0 {
+			s += fmt.Sprint(", ", c.name, " ", c.paths)
+		}
+	}
+	for _, u := range a.Unseen {
+		s += fmt.Sprint(", unseen ", u.Path)
+	}
+	return s
+}
+
+func TestAudit_Originals(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		kind   plan.Kind
+		change func(t *testing.T, source, copy string)
+		want   string
+	}{
+		"intact":       {plan.Folder, func(*testing.T, string, string) {}, "kept 3"},
+		"single files": {plan.Files, func(*testing.T, string, string) {}, "kept 2"},
+		"added": {plan.Folder, func(t *testing.T, source, _ string) {
+			must(t, os.WriteFile(source+"/mine", nil, 0o600), os.WriteFile(source+"/sub/mine", nil, 0o600))
+		}, "kept 3"},
+		"other contents with the old time": {plan.Folder, func(t *testing.T, source, _ string) { rewrite(t, source+"/a") }, "kept 2, altered [a]"},
+		"replaced by its twin":             {plan.Folder, func(t *testing.T, source, _ string) { swap(t, source+"/a") }, "kept 2, altered [a]"},
+		"other permissions":                {plan.Folder, func(t *testing.T, source, _ string) { must(t, os.Chmod(source+"/a", 0)) }, "kept 2, altered [a]"},
+		"link to another file":             {plan.Folder, func(t *testing.T, source, _ string) { relink(t, source+"/link", "sub/b") }, "kept 2, altered [link]"},
+		"part gone": {plan.Folder, func(t *testing.T, source, _ string) {
+			must(t, os.Remove(source+"/a"), os.Remove(source+"/link"))
+		}, "kept 1, gone [a link]"},
+		"all gone":              {plan.Folder, func(t *testing.T, source, _ string) { must(t, os.RemoveAll(source)) }, "kept 0, gone [a link sub/b]"},
+		"all single files gone": {plan.Files, func(t *testing.T, source, _ string) { must(t, os.RemoveAll(source)) }, "kept 0, gone [a b]"},
+		"behind a link": {plan.Folder, func(t *testing.T, source, _ string) {
+			must(t, os.Rename(source+"/sub", source+"/moved"), os.Symlink("moved", source+"/sub"))
+		}, "kept 2, gone [sub/b]"},
+		"below a file": {plan.Folder, func(t *testing.T, source, _ string) {
+			must(t, os.RemoveAll(source+"/sub"), os.WriteFile(source+"/sub", nil, 0o600))
+		}, "kept 2, gone [sub/b]"},
+		"gone, and the copy misses one": {plan.Folder, func(t *testing.T, source, copy string) {
+			must(t, os.RemoveAll(source), os.Remove(copy+"/a"))
+		}, "kept 0, gone [a link sub/b], lost [a]"},
+		"gone, and the copy changed": {plan.Folder, func(t *testing.T, source, copy string) {
+			must(t, os.RemoveAll(source), os.Truncate(copy+"/sub/b", 0))
+			relink(t, copy+"/link", "sub/b")
+		}, "kept 0, gone [a link sub/b], lost [link sub/b]"},
+		"another one is missing in the copy": {plan.Folder, func(t *testing.T, source, copy string) {
+			must(t, os.Remove(source+"/a"), os.Remove(copy+"/sub/b"))
+		}, "kept 2, gone [a]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := copied(t, tc.kind)
+			source, target := w.entry(0)
+			tc.change(t, source, target)
+			if got := w.audited().source(); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// After a removal that stopped, the names that are left of a hard link have another change time.
+func TestAudit_OriginalsWithHardLinks(t *testing.T) {
+	t.Parallel()
+	w := copied(t, plan.Folder)
+	w.file(w.home+"/x/a", 1, 700)
+	must(t, os.Link(w.home+"/x/a", w.home+"/x/b"), os.Link(w.home+"/x/a", w.home+"/x/c"))
+	id, _ := w.moved("x", "U-1", "a", "b", "c")
+	w.change(id, moves.Removing)
+	must(t, os.Remove(w.home+"/x/a"))
+	if got := w.one(id).source(); got != "kept 2, gone [a]" {
+		t.Error(got)
+	}
+	must(t, os.Link(w.home+"/x/b", w.home+"/x/other"))
+	if got := w.one(id).source(); got != "kept 0, gone [a], altered [b c]" {
+		t.Errorf("with another name: %s", got)
+	}
+}
+
+func TestAudit_OriginalsUnseen(t *testing.T) {
+	t.Parallel()
+	w := copied(t, plan.Folder)
+	source, target := w.entry(0)
+	must(t, os.Remove(target+"/sub/b"), os.Chmod(source+"/sub", 0)) // the snapshot can't read it either
+	res, err := Audit(t.Context(), AuditRequest{DataDir: w.data, Config: w.base + "/conf/config.toml", Volume: w.lookup})
+	must(t, os.Chmod(source+"/sub", 0o755), err)
+	if a := res.Moves[0]; a.source() != "kept 2, unseen sub/b" || !errors.Is(a.Unseen[0].Err, os.ErrPermission) || !a.Wrong() {
+		t.Errorf("%+v", a)
+	}
+}
+
+func TestAudit_LostBehindAnUnreadableCopy(t *testing.T) {
+	t.Parallel()
+	w := copied(t, plan.Folder)
+	source, target := w.entry(0)
+	must(t, os.RemoveAll(source), os.Chmod(target+"/sub", 0)) // the snapshot can't read it either
+	res, err := Audit(t.Context(), AuditRequest{DataDir: w.data, Config: w.base + "/conf/config.toml", Volume: w.lookup})
+	must(t, os.Chmod(target+"/sub", 0o755), err)
+	if got := res.Moves[0].source(); got != "kept 0, gone [a link sub/b], lost [sub/b]" {
+		t.Error(got)
+	}
+}
+
+func TestAudit_OriginalsWithoutTheDrive(t *testing.T) {
+	t.Parallel()
+	for name, leaves := range map[string]bool{"away": false, "leaves meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := copied(t, plan.Folder, plan.Folder)
+			source, _ := w.entry(0)
+			must(t, os.RemoveAll(source))
+			w.volume.Mounted = leaves
+			ctx := &during{Context: t.Context(), do: func() { must(t, os.Rename(w.drive, w.drive+"2"), os.Mkdir(w.drive, 0o755)) }}
+			if leaves {
+				ctx.at = 6
+			}
+			res, err := Audit(ctx, AuditRequest{DataDir: w.data, Config: w.base + "/conf/config.toml", Volume: w.lookup})
+			must(t, err)
+			if len(res.Away) != 1 || res.Away[0].Left != leaves || res.Away[0].Moves != 2 || res.Away[0].Alone != 1 {
+				t.Fatalf("%+v", res.Away)
+			}
+			for _, a := range res.Moves {
+				want, wrong := "kept 3", false
+				if a.Move.Source == source {
+					want, wrong = "kept 0, gone [a link sub/b]", true
+				}
+				if a.source() != want || a.Wrong() != wrong || !a.Away || a.found() != "intact 0" {
+					t.Errorf("%+v", a)
+				}
+			}
+		})
+	}
+}
+
 func TestAudit_DriveAway(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -409,7 +549,7 @@ func TestAudit_DriveAway(t *testing.T) {
 	}
 }
 
-// during runs do at one of the calls of Err, which Audit makes before each move and each file.
+// during runs do at one of the calls of Err, which Audit makes before each move, original and file.
 type during struct {
 	context.Context
 	at, calls int
@@ -426,8 +566,8 @@ func (d *during) Err() error {
 func TestAudit_DriveLeavesMeanwhile(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ at, away int }{
-		"while files are compared": {3, 2},
-		"between two moves":        {8, 1}, // after one call for the move, five for its files and one at its end
+		"while files are compared": {6, 2},
+		"between two moves":        {11, 1}, // after one call for the move, three for its originals, five for its files and one at its end
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -458,7 +598,7 @@ func TestAudit_DriveLeavesMeanwhile(t *testing.T) {
 func TestAudit_OnlyTheUUIDChangesMeanwhile(t *testing.T) {
 	t.Parallel()
 	w := copied(t, plan.Folder, plan.Folder)
-	res, err := Audit(&during{Context: t.Context(), at: 8, do: func() { // between the two moves
+	res, err := Audit(&during{Context: t.Context(), at: 11, do: func() { // between the two moves
 		must(t, os.Rename(w.drive+"/0", w.base+"/0"), os.Rename(w.drive+"/1", w.base+"/1"))
 		w.volume.UUID = "U-2"
 	}}, AuditRequest{DataDir: w.data, Config: w.base + "/conf/config.toml", Volume: w.lookup})
@@ -755,6 +895,17 @@ func TestAudited_Wrong(t *testing.T) {
 		"retimed":             {Audited{Move: verified, Retimed: []string{"a"}}, false},
 		"never had a list":    {Audited{Move: moves.Move{State: moves.Failed}, NoList: errNoList}, false},
 		"away from the start": {Audited{Move: verified, Away: true}, false},
+
+		"original can't be looked at":             {Audited{Move: verified, Unseen: []Unreadable{{"a", os.ErrPermission}}}, true},
+		"originals there":                         {Audited{Move: verified, Kept: 1}, false},
+		"originals altered":                       {Audited{Move: verified, Altered: []string{"a"}}, false},
+		"originals gone":                          {Audited{Move: verified, Gone: []string{"a"}}, false},
+		"originals gone, away":                    {Audited{Move: verified, Gone: []string{"a"}, Away: true}, true},
+		"done and originals there":                {Audited{Move: moves.Move{State: moves.Done}, Kept: 1}, true},
+		"done and others in place of originals":   {Audited{Move: moves.Move{State: moves.Done}, Altered: []string{"a"}}, false},
+		"done and originals gone":                 {Audited{Move: moves.Move{State: moves.Done}, Gone: []string{"a"}}, false},
+		"done and originals gone, away":           {Audited{Move: moves.Move{State: moves.Done}, Gone: []string{"a"}, Away: true}, false},
+		"done and original gone, copy unreadable": {Audited{Move: moves.Move{State: moves.Done}, Gone: []string{"a"}, Unreadable: []Unreadable{{"a", os.ErrPermission}}}, true},
 	} {
 		if got := tc.a.Wrong(); got != tc.want {
 			t.Errorf("%s: got %t", name, got)

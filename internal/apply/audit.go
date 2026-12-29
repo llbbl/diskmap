@@ -10,9 +10,12 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/moves"
 	"github.com/llbbl/diskmap/internal/transfer"
+	"github.com/llbbl/diskmap/internal/walk"
 )
 
 // AuditRequest says which moves to audit, and where their record is.
@@ -38,6 +41,7 @@ type Away struct {
 	Left  bool  // during the audit, so what was found at the destination of one move was dropped
 	Moves int   // whose files would have been compared, so 0 if only unfinished copies went there
 	Files int64 // regular files of these moves, as the record counts them
+	Alone int   // how many of these moves have originals that are gone or altered, so their only copy may be on this drive
 }
 
 // Audited is one move and what is at its destination now. Files are only compared for moves that are verified, removing
@@ -60,6 +64,13 @@ type Audited struct {
 	Retimed    []string // files and links that only have another time, which a full audit doesn't count as changed
 	Elsewhere  []string // links with another target
 	Unreadable []Unreadable
+
+	// The rest is about the original files and links, without those of Finder. Their paths are below Move.Source, and
+	// their contents are never read. They are also looked at if the drive of the copy is away.
+	Kept    int          // still as they were copied
+	Gone    []string     // or all of them are on a drive that isn't mounted
+	Altered []string     // changed or replaced since they were copied
+	Unseen  []Unreadable // may or may not be there
 }
 
 // Unreadable is a path that may or may not be there as it was recorded.
@@ -68,17 +79,33 @@ type Unreadable struct {
 	Err  error
 }
 
-// Wrong says whether anything is wrong with the move. If its drive isn't there, only the record can show that.
+// Wrong says whether anything is wrong with the move. If its drive isn't there, originals that are gone only count if
+// diskmap didn't remove them, or else no finished move would pass without its drive.
 func (a Audited) Wrong() bool {
 	return a.Move.State == moves.Copying || a.Move.State == moves.Removing || a.Staging != "" ||
 		a.NoList != nil && !errors.Is(a.NoList, errNoList) ||
-		len(a.Missing)+len(a.Changed)+len(a.Elsewhere)+len(a.Unreadable) > 0
+		len(a.Missing)+len(a.Changed)+len(a.Elsewhere)+len(a.Unreadable)+len(a.Unseen) > 0 ||
+		a.Move.State == moves.Done && a.Kept > 0 ||
+		a.Move.State == moves.Verified && a.Away && len(a.Gone) > 0
+}
+
+// Lost returns the originals that are gone or altered and whose copy at the destination isn't as it was recorded either.
+func (a Audited) Lost() []string {
+	bad := slices.Concat(a.Missing, a.Changed, a.Elsewhere)
+	for _, u := range a.Unreadable {
+		bad = append(bad, u.Path)
+	}
+	slices.Sort(bad)
+	return slices.DeleteFunc(slices.Concat(a.Gone, a.Altered), func(path string) bool {
+		_, found := slices.BinarySearch(bad, path)
+		return !found
+	})
 }
 
 var errNoList = errors.New("no list of files was recorded, because the copy was never finished")
 
-// Audit compares the recorded moves with what is at their destinations. It changes nothing, and only opens the files there
-// in a full audit. If ctx is cancelled, the result only has the moves that were finished before.
+// Audit compares the recorded moves with what is at their destinations and sources. It changes nothing, and only opens
+// files in a full audit, those at the destinations. If ctx is cancelled, the result only has the moves that were finished before.
 func Audit(ctx context.Context, req AuditRequest) (res AuditResult, err error) {
 	list, err := moves.Read(req.DataDir, req.Config)
 	if err != nil {
@@ -110,11 +137,19 @@ func Audit(ctx context.Context, req AuditRequest) (res AuditResult, err error) {
 			drives[m.Root] = d
 		}
 		a, away, left := Audited{Move: m}, d.err, false
+		var files []moves.File
+		if compared(m) {
+			files, a.NoList = moves.ReadFiles(req.DataDir, req.Config, m)
+			if err := a.originals(ctx, files); err != nil {
+				return res, err
+			}
+		}
+		here := a
 		if away == nil && d.uuid != m.VolumeUUID {
 			away = fmt.Errorf("another drive is mounted at %q", m.Root)
 		}
 		if away == nil {
-			dev, ino, err := steady(m.Root, func() error { return a.compare(ctx, req) })
+			dev, ino, err := steady(m.Root, func() error { return a.compare(ctx, req.Full, files) })
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
@@ -126,7 +161,7 @@ func Audit(ctx context.Context, req AuditRequest) (res AuditResult, err error) {
 				err = fmt.Errorf("another folder or drive came to %q during the audit", m.Root)
 			}
 			if err != nil { // everything on a drive that was pulled out seems to be missing
-				a, away, left = Audited{Move: m}, err, true
+				a, away, left = here, err, true
 				drives[m.Root] = drive{err: err}
 			}
 		}
@@ -135,14 +170,15 @@ func Audit(ctx context.Context, req AuditRequest) (res AuditResult, err error) {
 		}
 		if away != nil {
 			a.Away = true
-			res.away(m, away, left)
+			res.away(a, away, left)
 		}
 		res.Moves = append(res.Moves, a)
 	}
 	return res, nil
 }
 
-func (r *AuditResult) away(m moves.Move, why error, left bool) {
+func (r *AuditResult) away(move Audited, why error, left bool) {
+	m := move.Move
 	i := slices.IndexFunc(r.Away, func(a Away) bool { return a.Root == m.Root })
 	if i < 0 {
 		i = len(r.Away)
@@ -155,13 +191,38 @@ func (r *AuditResult) away(m moves.Move, why error, left bool) {
 		r.Away[i].Moves++
 		r.Away[i].Files += m.Files
 	}
+	if len(move.Gone)+len(move.Altered) > 0 {
+		r.Away[i].Alone++
+	}
 }
 
 // compared says whether the files of m belong at its destination.
 func compared(m moves.Move) bool { return m.State == moves.Verified || removing(m) }
 
+// originals fills in what is at the source. It only returns the error of ctx.
+func (a *Audited) originals(ctx context.Context, files []moves.File) error {
+	for f, err := range transfer.Originals(a.Move.Source, files) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var number unix.Errno
+		switch {
+		case finder(f):
+		case err == nil:
+			a.Kept++
+		case walk.Gone(err), errors.Is(err, unix.ELOOP): // the last one is for a link in place of a folder
+			a.Gone = append(a.Gone, f.Path)
+		case errors.As(err, &number):
+			a.Unseen = append(a.Unseen, Unreadable{f.Path, err})
+		default:
+			a.Altered = append(a.Altered, f.Path)
+		}
+	}
+	return nil
+}
+
 // compare fills in what is at the destination. It only returns the error of ctx.
-func (a *Audited) compare(ctx context.Context, req AuditRequest) error {
+func (a *Audited) compare(ctx context.Context, full bool, files []moves.File) error {
 	m := a.Move
 	if m.ID == "" || strings.ContainsFunc(m.ID, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) }) {
 		a.NoList = fmt.Errorf("the record was changed: %q can't be the ID of a move", m.ID) // its staging folder could be anywhere
@@ -178,12 +239,7 @@ func (a *Audited) compare(ctx context.Context, req AuditRequest) error {
 		// Up to the target itself, because some names sort before the "." that stands for it in the list.
 		there, err = p.way(p.target)
 	}
-	if !compared(m) {
-		return nil
-	}
-	files, failed := moves.ReadFiles(req.DataDir, req.Config, m)
-	if failed != nil {
-		a.NoList = failed
+	if !compared(m) || a.NoList != nil {
 		return nil
 	}
 	same := m.VolumeUUID != "" || a.Staging != ""
@@ -204,7 +260,7 @@ func (a *Audited) compare(ctx context.Context, req AuditRequest) error {
 					continue
 				}
 			}
-			if req.Full && err == nil && at == some && f.Kind != moves.Folder {
+			if full && err == nil && at == some && f.Kind != moves.Folder {
 				at, err = p.hasLate(path, f)
 				late = at == all
 			}
@@ -219,7 +275,7 @@ func (a *Audited) compare(ctx context.Context, req AuditRequest) error {
 				if late {
 					a.Retimed = append(a.Retimed, f.Path)
 				}
-			case req.Full:
+			case full:
 				if err := a.read(ctx, p.root, path, f, late); err != nil {
 					return err
 				}
