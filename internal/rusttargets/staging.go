@@ -11,6 +11,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/mount"
 )
 
 const (
@@ -29,14 +30,16 @@ type owner struct {
 	ID string `json:"id"`
 }
 
+// identity returns the inode and the birth time of what is at path, or a refusal if it has none. Tests replace it.
+var identity = sysIdentity
+
 // ownerOf describes the move of the target folder that is now at folder.
 func ownerOf(target, folder string) (owner, error) {
-	info, err := os.Lstat(folder)
+	ino, born, err := identity(folder)
 	if err != nil {
 		return owner{}, err
 	}
-	st := stat(info)
-	return owner{target, fmt.Sprintf("%x-%x", st.Ino, st.Birthtimespec.Nano())}, nil
+	return owner{target, fmt.Sprintf("%x-%x", ino, born)}, nil
 }
 
 func (r *runner) stagingEntry(dest string) string {
@@ -115,8 +118,11 @@ func (r *runner) discardStaging(dest string, own owner) error {
 	if err := checkStaging(entry, own); err != nil {
 		return err
 	}
+	if err := r.checkMounts(entry); err != nil {
+		return fmt.Errorf("discard staged copy: %w", err)
+	}
 	// The owner file goes last, so a crash in between leaves an entry that can still be matched.
-	err := removeTree(filepath.Join(entry, stagedData))
+	err := removeTree(filepath.Join(entry, stagedData), nil)
 	if err == nil {
 		err = os.Remove(filepath.Join(entry, ownerFile))
 	}
@@ -132,7 +138,7 @@ func (r *runner) discardStaging(dest string, own owner) error {
 // checkContained returns an error unless the part of path that exists is really inside the
 // destination root and on its volume. A symlink or a mount on the way can lead elsewhere.
 func (r *runner) checkContained(path string) error {
-	root, err := realPath(r.dest.Root)
+	root, err := mount.Canonical(r.dest.Root)
 	if err != nil {
 		return err
 	}
@@ -140,7 +146,7 @@ func (r *runner) checkContained(path string) error {
 	for !exists(existing) && existing != filepath.Dir(existing) {
 		existing = filepath.Dir(existing)
 	}
-	resolved, err := realPath(existing)
+	resolved, err := mount.Canonical(existing)
 	if err != nil {
 		return err
 	}

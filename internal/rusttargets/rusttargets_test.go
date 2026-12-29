@@ -659,7 +659,7 @@ func TestApply_EarlierCopyIsReportedAndKept(t *testing.T) {
 		t.Fatal("a skipped project was changed")
 	}
 
-	must(t, removeTree(dest))
+	must(t, removeTree(dest, nil))
 	must(t, f.apply())
 	if link, _ := os.Readlink(target); link != dest || !maps.Equal(rebuilt, f.snapshot(dest)) {
 		t.Errorf("not moved after the earlier copy was deleted: %q", link)
