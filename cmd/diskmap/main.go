@@ -42,6 +42,7 @@ const (
 	usageMoves       = "diskmap moves"
 	usagePin         = "diskmap pin <scan>"
 	usagePlan        = "diskmap plan [--all] [--save] [index]"
+	usagePrune       = "diskmap prune [--remove code]"
 	usageReport      = "diskmap report [--all] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
@@ -80,6 +81,9 @@ func main() {
 				return printPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)
 			})
 		},
+		"prune": func(args []string) error {
+			return stoppable(func(ctx context.Context) error { return pruneHistory(ctx, args, os.Stdout) })
+		},
 		"report": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return printReport(ctx, args, report.Spotlight(), os.Stdout) })
 		},
@@ -107,6 +111,7 @@ func main() {
 			usageMoves,
 			usagePin,
 			usagePlan,
+			usagePrune,
 			usageReport,
 			usageRustTargets,
 			usageScan,
@@ -294,6 +299,7 @@ func currentIndex(dataDir string) (string, error) {
 
 // classifyNew classifies an index that was just published, which stays usable if this fails.
 func classifyNew(ctx context.Context, noun string, cfg *config.Config, res index.Result, out io.Writer) error {
+	defer warnOverBudget(cfg, out) // last, because a classification makes the index larger
 	if ctx.Err() != nil {
 		_, _ = fmt.Fprintln(out, "The request to stop came too late, so the "+noun+" completed.")
 	}

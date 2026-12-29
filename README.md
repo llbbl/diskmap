@@ -327,10 +327,10 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
 
 - `Used` is what the scanned folders take up and `Index` the size of diskmap's own file. `Change` is since the scan before it of
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
-- The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning.
-  Nothing is deleted.
+- The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
+  also after a scan or import. Nothing is deleted on its own.
 
-Pin a scan to mark it as one to keep. `diskmap history` then shows `pinned` next to it:
+Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
 
 ```sh
 diskmap pin <scan>    # by path or by name in data_dir
@@ -338,6 +338,19 @@ diskmap unpin <scan>
 ```
 
 A pin is an empty file next to the index, `<index>.pin`. The index itself is not changed.
+
+Delete the oldest scans that are over the budget. Without a code this only lists them:
+
+```sh
+diskmap prune
+diskmap prune --remove <code>    # the code printed with the list; it changes when the list does
+```
+
+- This deletes only diskmap's own index files, never scanned files. The current scan, pinned scans, the newest two of the same
+  folders, copies that you renamed and anything that can't be read as an index stay, even if that is over the budget.
+- Leftovers of unfinished scans stay too, and no scan has to go for them. The list says how to delete them by hand.
+- A small summary of each deleted scan stays, so `diskmap history` still lists it as `summary only`. It can't be opened or
+  compared any more, and a saved plan made from it can't copy anything more.
 
 ### Compare
 See what grew or shrank between two scans. This only reads the indexes:

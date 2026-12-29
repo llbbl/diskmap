@@ -258,7 +258,7 @@ func TestHistory_LeftoversWithoutScans(t *testing.T) {
 		t.Fatal(err)
 	}
 	const none = "No scans yet. Make one with \"diskmap scan [folder...]\"\n\nWarning: "
-	if out := historyOf(t, data); out != none+"Scan history uses 3.0 KiB, 2.0 KiB over the 1.0 KiB budget. diskmap\ndeletes nothing on its own.\n" {
+	if out := historyOf(t, data); out != none+"Scan history uses 3.0 KiB, 2.0 KiB over the 1.0 KiB budget. diskmap\ndeletes nothing on its own.\nTo see what could go, run: diskmap prune\n" {
 		t.Errorf("printed\n%s", out)
 	}
 	if err := os.Chmod(closed, 0); err != nil {

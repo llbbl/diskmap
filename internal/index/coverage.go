@@ -18,6 +18,6 @@ const (
 
 // Scope is what a scan was asked to leave out.
 type Scope struct {
-	Exclude       []string // full paths, with symlinks resolved
-	OneFilesystem bool
+	Exclude       []string `json:"exclude"` // full paths, with symlinks resolved
+	OneFilesystem bool     `json:"one_filesystem"`
 }

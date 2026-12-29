@@ -98,6 +98,7 @@ func (p *Plan) Save(ctx context.Context, dataDir string) (path string, err error
 type SavedFile struct {
 	Path    string
 	Saved   time.Time // the last change, zero if unknown
+	Index   string    // the path of the index that the plan reads
 	Folders int
 	Size    int64
 	Err     error // why it can't be used as a plan, which can hold text that isn't safe to print
@@ -129,7 +130,7 @@ func List(dataDir string) ([]SavedFile, error) {
 		if err != nil {
 			s.Err = err
 		} else {
-			s.Folders = len(f.plan.Entries)
+			s.Index, s.Folders = f.plan.Index, len(f.plan.Entries)
 			for _, e := range f.plan.Entries {
 				s.Size = sum(s.Size, max(e.Logical, e.Allocated))
 			}
