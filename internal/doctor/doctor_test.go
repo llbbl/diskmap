@@ -268,7 +268,7 @@ func TestCheck_OneFailureDoesNotStopTheRest(t *testing.T) {
 		return Volume{Mounted: true, Total: 100 * gib, Free: 50 * gib}, failAt("/gone", syscall.ENOENT)(path)
 	}
 	var out bytes.Buffer
-	report(&out, check(cfg, *p))
+	Report(&out, check(cfg, *p))
 	for _, want := range []string{"/good can be listed", "/ext/rust looks writable", "/gone is not connected", "/zlast looks writable"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, &out)
@@ -308,7 +308,7 @@ func TestCheck_HangingProbesBecomeUnknown(t *testing.T) {
 			// The late answers arrive while the findings are printed, for the race detector to see.
 			close(release)
 			var out bytes.Buffer
-			if code := report(&out, findings); code != 0 {
+			if code := Report(&out, findings); code != 0 {
 				t.Errorf("exit code %d, want 0:\n%s", code, &out)
 			}
 			time.Sleep(20 * time.Millisecond)
@@ -341,7 +341,7 @@ func TestReport_ExitCodeAndSummary(t *testing.T) {
 			findings = append(findings, Finding{Level: l, Subject: "thing", Message: "message"})
 		}
 		var out bytes.Buffer
-		if code := report(&out, findings); code != tc.code {
+		if code := Report(&out, findings); code != tc.code {
 			t.Errorf("%v: exit code %d, want %d", tc.levels, code, tc.code)
 		}
 		if !strings.HasSuffix(out.String(), "\n"+tc.summary+"\n") {
@@ -364,7 +364,7 @@ func TestRun_UnusableConfigIsTheOnlyFinding(t *testing.T) {
 			}
 			// No probes, so that any further check would panic.
 			var out bytes.Buffer
-			if code := run(&out, Probes{Timeout: time.Minute}); code != 1 {
+			if code := Report(&out, findings(Probes{Timeout: time.Minute})); code != 1 {
 				t.Errorf("exit code %d, want 1", code)
 			}
 			if got := out.String(); !strings.HasPrefix(got, "fail     config: "+tc.message) || !strings.Contains(got, tc.fix) ||
@@ -432,7 +432,7 @@ func TestRun_ConfigThatNeverAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if code := run(&out, Probes{Timeout: 20 * time.Millisecond}); code != 1 || !strings.Contains(out.String(), "did not answer in time") {
+	if code := Report(&out, findings(Probes{Timeout: 20 * time.Millisecond})); code != 1 || !strings.Contains(out.String(), "did not answer in time") {
 		t.Errorf("exit code %d:\n%s", code, &out)
 	}
 	// Lets the reader that is still waiting finish.
@@ -505,7 +505,7 @@ func TestCheck_HealthySetupOnLinux(t *testing.T) {
 	if !slices.Equal(unknown, want) || len(findings) != 18 {
 		t.Errorf("%d findings, unknown: %q", len(findings), unknown)
 	}
-	if code := report(io.Discard, findings); code != 0 {
+	if code := Report(io.Discard, findings); code != 0 {
 		t.Errorf("exit code %d, want 0", code)
 	}
 }
@@ -564,7 +564,7 @@ func TestCheck_EachProblemOnLinux(t *testing.T) {
 			tc.change(cfg, p)
 			found := false
 			findings := check(cfg, *p)
-			if code := report(io.Discard, findings); (code == 1) != (tc.level == Fail) {
+			if code := Report(io.Discard, findings); (code == 1) != (tc.level == Fail) {
 				t.Errorf("exit code %d for %s", code, tc.level)
 			}
 			for _, f := range findings {

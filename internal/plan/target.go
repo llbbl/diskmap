@@ -17,6 +17,20 @@ import (
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
+// takenError is the error of checkTarget if something is at the target.
+type takenError struct {
+	at     string
+	folder bool        // the target is one, so what is in it can be compared
+	found  *Comparison // nil if it wasn't, or if that was not conclusive
+}
+
+func (t *takenError) Error() string {
+	if t.found == nil {
+		return WhyTargetTaken + t.at
+	}
+	return WhyTargetTaken + t.at + ". " + t.found.String()
+}
+
 // checkTarget returns an error if something is already where the entry would go, or if the way
 // there leaves the volume. It refuses any link below root, even one that stays inside, because
 // two targets could then be the same folder.
@@ -46,7 +60,7 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 		at, isDir = next, kindOf(&st) == unix.S_IFDIR
 	}
 	if below == "" && (e.Kind == Folder || !isDir) {
-		return fmt.Errorf(WhyTargetTaken+"%s", e.Destination)
+		return &takenError{at: e.Destination, folder: isDir}
 	}
 	if !isDir {
 		return fmt.Errorf("%s, on the way to its target, is not a folder", at)
@@ -70,7 +84,7 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 		// The filesystem itself knows best which names it treats as the same.
 		var st unix.Stat_t
 		if err := lstat(filepath.Join(at, name), &st); err == nil {
-			return fmt.Errorf(WhyTargetTaken+"%s", filepath.Join(at, name))
+			return &takenError{at: filepath.Join(at, name), folder: below == ""}
 		} else if !walk.Gone(err) {
 			return fmt.Errorf("its target can't be checked: %w", err)
 		}
@@ -79,6 +93,141 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 		}
 	}
 	return nil
+}
+
+// Tolerance is how far a time may be off, because some filesystems round it.
+const Tolerance = 2e9
+
+// Comparison is what was found at the target of an entry, by names, kinds, sizes and times.
+type Comparison struct {
+	There     int64 // regular files with the same size and time
+	Differing int64 // regular files with another size or time, or with something else in their place
+	New       int64 // regular files that are not there
+	Links     int64 // links that point elsewhere there, or with something else in their place
+	Others    int64 // links and folders that are not there
+	Extra     int64 // items in the folders at the target that the source doesn't have. Always 0 for Files
+}
+
+// Files is the number of files in the source.
+func (c *Comparison) Files() int64 { return c.There + c.Differing + c.New }
+
+func (c *Comparison) whole() bool { return c.Differing+c.New+c.Links+c.Others+c.Extra == 0 }
+
+// errUnclear means that it can't be told which item belongs to which, or that a link, another volume, a cloud placeholder
+// or a file is where a folder should be.
+var errUnclear = errors.New("what is there can't be compared")
+
+// compare looks up every item, because the counts need all of them. An error other than errUnclear means that a
+// lookup failed, so nothing is known about the target any more.
+func compare(ctx context.Context, d *Destination, e Entry, in map[string][]item) (*Comparison, error) {
+	c := &comparer{ctx: ctx, device: d.volume.Device, source: e.Source, in: in}
+	if err := c.folder(e.Destination, "", e.Kind == Folder); err != nil {
+		return nil, err
+	}
+	return &c.Comparison, nil
+}
+
+type comparer struct {
+	Comparison
+	ctx    context.Context
+	device uint64
+	source string
+	in     map[string][]item
+}
+
+// folder compares what is at path with the folder rel of the source.
+func (c *comparer) folder(path, rel string, extra bool) error {
+	names, err := listAt(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	there := make(map[string][]string, len(names))
+	for _, name := range names {
+		there[NameKey(name)] = append(there[NameKey(name)], name)
+	}
+	wanted := make(map[string]bool, len(c.in[rel]))
+	for _, i := range c.in[rel] {
+		key := NameKey(i.name)
+		if c.ctx.Err() != nil {
+			return c.ctx.Err()
+		}
+		if wanted[key] {
+			return errUnclear
+		}
+		wanted[key] = true
+		at, below := filepath.Join(path, i.name), filepath.Join(rel, i.name)
+		var st unix.Stat_t
+		err := lstat(at, &st)
+		if walk.Gone(err) && len(there[key]) == 0 {
+			c.missing(i, below)
+			continue
+		}
+		// A name that was listed a moment ago and is gone is a failure too, as when a drive goes away.
+		if err != nil && (!walk.Gone(err) || slices.Contains(there[key], i.name)) {
+			return fmt.Errorf("%s: %w", at, err)
+		}
+		if err != nil || len(there[key]) != 1 || uint64(st.Dev) != c.device || placeholder(&st) {
+			return errUnclear
+		}
+		same := kindOf(&st) == i.kind
+		switch {
+		case i.kind == unix.S_IFDIR && !same:
+			return errUnclear
+		case i.kind == unix.S_IFDIR:
+			if err := c.folder(at, below, extra); err != nil {
+				return err
+			}
+		case i.kind == unix.S_IFLNK:
+			if same {
+				same, err = sameLink(filepath.Join(c.source, below), at)
+			}
+			if err != nil {
+				return err
+			}
+			if !same {
+				c.Links++
+			}
+		case !same || st.Size != i.size || Apart(st.Mtim, i.mtime):
+			c.Differing++
+		default:
+			c.There++
+		}
+	}
+	if extra {
+		for key, names := range there {
+			if !wanted[key] {
+				c.Extra += int64(len(names))
+			}
+		}
+	}
+	return nil
+}
+
+func sameLink(a, b string) (bool, error) {
+	from, err := os.Readlink(a)
+	if err != nil {
+		return false, err
+	}
+	to, err := os.Readlink(b)
+	return from == to, err
+}
+
+// missing counts an item that isn't there, with everything below it.
+func (c *comparer) missing(i item, rel string) {
+	if i.kind == unix.S_IFREG {
+		c.New++
+		return
+	}
+	c.Others++
+	for _, below := range c.in[rel] {
+		c.missing(below, filepath.Join(rel, below.name))
+	}
+}
+
+// Apart reports whether two times differ by more than Tolerance.
+func Apart(a, b unix.Timespec) bool {
+	late := a.Nano() - b.Nano()
+	return late > Tolerance || late < -Tolerance
 }
 
 // checkNames returns an error if e would write into something protected at target, or make it.

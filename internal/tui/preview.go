@@ -289,6 +289,12 @@ func (m *model) previewBlocks() (blocks []block) {
 	if len(p.Entries) == 0 {
 		blocks = append(blocks, block{lines: wrapped(0, moves.Nothing), title: true, gap: true})
 	}
+	warned := func(e moves.Entry) string {
+		if len(e.Warnings) == 0 {
+			return ""
+		}
+		return "  (" + count(int64(len(e.Warnings)), "warning") + ")"
+	}
 	kept := p.Without(v.leftOut)
 	for _, d := range p.Destinations {
 		title := wrapped(0, kept.Title(&moves.Destination{Name: d.Name, Root: d.Root}))
@@ -299,17 +305,20 @@ func (m *model) previewBlocks() (blocks []block) {
 		}
 		blocks = append(blocks, block{lines: title, title: true, gap: true})
 		for _, e := range p.To(d) {
-			line, short := e.Line(v.home), ""
+			line := e.Line(v.home)
 			if v.leftOut(e) {
 				line = "(left out)  " + line // first, because a small screen cuts off the end
 			}
-			if n := len(e.Warnings); n > 0 {
-				short = "  (" + count(int64(n), "warning") + ")"
-			}
-			row(line, short, e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files},
+			row(line, warned(e), e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files},
 				append([]string{e.Target()}, e.Evidence()...)...)
 			blocks[len(blocks)-1].entry = e.ID
 		}
+	}
+	if title := p.SeenTitle(); title != "" {
+		blocks = append(blocks, block{lines: append(wrapped(0, title), wrapped(2, p.SeenNote())...), title: true, gap: true})
+	}
+	for _, e := range p.Seen {
+		row(e.Line(v.home), warned(e), e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files}, e.SeenAt()...)
 	}
 	if title := p.UndecidedTitle(); title != "" {
 		blocks = append(blocks, block{lines: wrapped(0, title), title: true, gap: true})

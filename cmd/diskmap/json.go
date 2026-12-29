@@ -204,6 +204,7 @@ func historyJSON(scans []history.Scan, used, budget int64, incomplete error) env
 
 type jsonDoctor struct {
 	Findings []jsonFinding `json:"findings"`
+	Links    *jsonLinks    `json:"links"` // null without --links, or if they could not be checked
 }
 
 type jsonFinding struct {
@@ -214,8 +215,8 @@ type jsonFinding struct {
 }
 
 // doctorJSON also returns the exit code, which is the same as for the text.
-func doctorJSON(findings []doctor.Finding) (envelope, int) {
-	data, status, code := jsonDoctor{Findings: []jsonFinding{}}, statusOK, 0
+func doctorJSON(findings []doctor.Finding, links *doctor.Links) (envelope, int) {
+	data, status, code := jsonDoctor{Findings: []jsonFinding{}, Links: linksJSON(links)}, statusOK, 0
 	for _, f := range findings {
 		data.Findings = append(data.Findings, jsonFinding{string(f.Level), f.Subject, f.Message, f.Fix})
 		if f.Level == doctor.Fail {

@@ -56,6 +56,8 @@ type Probes struct {
 	// SameFile is false when either file is missing.
 	SameFile       func(a, b string) (bool, error)
 	FullDiskAccess func() error
+	Readlink       func(path string) (string, error)
+	Follow         func(path string) error // looks up what path leads to
 }
 
 const (
@@ -75,11 +77,6 @@ const (
 
 var errTimeout = errors.New("no answer in time")
 
-// Run checks the configured setup, prints the findings and returns the exit code.
-func Run(out io.Writer) int {
-	return run(out, system())
-}
-
 // Check returns the findings of a full check, which can take several seconds. A config
 // that can't be loaded is a finding too.
 func Check() []Finding { return findings(system()) }
@@ -91,8 +88,6 @@ func (p Probes) text(mac, linux string) string {
 	}
 	return mac
 }
-
-func run(out io.Writer, p Probes) int { return report(out, findings(p)) }
 
 func findings(p Probes) []Finding {
 	cfg, err := ask(p.Timeout, config.Load)
@@ -118,8 +113,8 @@ func configProblem(err error, p Probes) Finding {
 	return f
 }
 
-// report prints the findings and returns 1 if any of them failed, otherwise 0.
-func report(out io.Writer, findings []Finding) int {
+// Report prints the findings and returns the exit code: 1 if any of them failed, otherwise 0.
+func Report(out io.Writer, findings []Finding) int {
 	count := map[Level]int{}
 	for _, f := range findings {
 		count[f.Level]++
@@ -191,18 +186,12 @@ func (c *checker) dataDir(cfg *config.Config) {
 // connected returns the volume path is on. It returns false if that is unknown, or if path
 // is in a folder that an unplugged drive left behind, which it reports at the given level.
 func (c *checker) connected(subject, path string, unplugged Level) (Volume, bool) {
-	vol, err := ask(c.Timeout, func() (Volume, error) { return c.Volume(path) })
+	vol, left, err := c.leftover(path)
 	if err != nil {
 		c.problem(subject, path, err, fullDiskAccess, Fail)
 		return vol, false
 	}
-	// The resolved path, because the internal disk also appears in /Volumes, as a link.
-	at, err := ask(c.Timeout, func() (Location, error) { return c.Resolve(path) })
-	if err != nil {
-		c.problem(subject, path, err, fullDiskAccess, Fail)
-		return vol, false
-	}
-	if c.forDrives(at.Path) && !c.forDrives(c.text(vol.MountPoint, vol.MountPoint+"/")) {
+	if left {
 		fix := c.text(leftover, "If a drive or share belongs there, mount it, then run doctor again.")
 		if c.Linux && unplugged == Fail {
 			fix += " If this folder is meant to be on the system's own disk, use one outside /mnt, /media and /run/media."
@@ -214,13 +203,32 @@ func (c *checker) connected(subject, path string, unplugged Level) (Volume, bool
 	return vol, true
 }
 
+// leftover returns the volume path is on, and whether path is where a drive belongs that is not connected.
+func (c *checker) leftover(path string) (Volume, bool, error) {
+	vol, err := ask(c.Timeout, func() (Volume, error) { return c.Volume(path) })
+	if err != nil || c.onDrive(vol) {
+		return vol, false, err
+	}
+	// The resolved path, because the internal disk also appears in /Volumes, as a link.
+	at, err := ask(c.Timeout, func() (Location, error) { return c.Resolve(path) })
+	return vol, err == nil && c.forDrives(at.Path), err
+}
+
+// onDrive reports whether vol is mounted in a folder for drives.
+func (c *checker) onDrive(vol Volume) bool {
+	return c.forDrives(c.text(vol.MountPoint, vol.MountPoint+"/"))
+}
+
 // forDrives reports whether path is in a folder where drives are usually mounted.
 func (c *checker) forDrives(path string) bool {
-	folders := []string{"/Volumes/"}
+	return slices.ContainsFunc(c.driveFolders(), func(folder string) bool { return strings.HasPrefix(path, folder) })
+}
+
+func (c *checker) driveFolders() []string {
 	if c.Linux {
-		folders = []string{"/mnt/", "/media/", "/run/media/"}
+		return []string{"/mnt/", "/media/", "/run/media/"}
 	}
-	return slices.ContainsFunc(folders, func(folder string) bool { return strings.HasPrefix(path, folder) })
+	return []string{"/Volumes/"}
 }
 
 // moveLogs checks that the two copies of the move log would not be one file.
@@ -334,7 +342,7 @@ func (c *checker) destination(subject string, d config.Destination) {
 				message = "/ is the top folder of this system, not a drive of its own"
 			}
 			fix = "Set root in the config to the folder where a separate drive is mounted, such as /mnt/archive."
-		case c.forDrives(c.text(vol.MountPoint, vol.MountPoint+"/")):
+		case c.onDrive(vol):
 			fix = c.text("Set root in the config to the drive's own top folder, which is "+vol.MountPoint+".",
 				"Mount the drive there, or set root in the config to the top folder of the one it is on now, which is "+vol.MountPoint+".")
 		}

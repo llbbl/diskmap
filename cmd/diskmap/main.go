@@ -22,7 +22,6 @@ import (
 
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
-	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/mount"
@@ -40,7 +39,7 @@ const (
 	usageAudit       = "diskmap audit [--full] [--json] [move ID]"
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [--json] [old.db new.db]"
-	usageDoctor      = "diskmap doctor [--json]"
+	usageDoctor      = "diskmap doctor [--links [--all]] [--json]"
 	usageDuplicates  = "diskmap duplicates [--min-size SIZE] [--json] [folder...]"
 	usageFiles       = "diskmap files [--days N] [--all] [--json] [index]"
 	usageHistory     = "diskmap history [--json]"
@@ -48,7 +47,7 @@ const (
 	usageMoves       = "diskmap moves [--json]"
 	usagePin         = "diskmap pin <scan>"
 	usagePlan        = "diskmap plan [--all] [--save] [--json] [index]"
-	usagePresent     = "diskmap present [--all] [--json] [destination]"
+	usagePresent     = "diskmap present [--check] [--all] [--json] [destination]"
 	usagePrune       = "diskmap prune [--json | --remove code]"
 	usageReport      = "diskmap report [--all] [--json] [index]"
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
@@ -97,7 +96,7 @@ func main() {
 			}))
 		},
 		"present": func(args []string) error {
-			return withJSONError(os.Stdout, "present", args, stoppable(func(ctx context.Context) error { return printPresent(ctx, args, os.Stdout) }))
+			return withJSONError(os.Stdout, "present", args, stoppable(func(ctx context.Context) error { return printPresent(ctx, args, mount.Lookup, os.Stdout, os.Stderr) }))
 		},
 		"prune": func(args []string) error {
 			return withJSONError(os.Stdout, "prune", args, stoppable(func(ctx context.Context) error { return pruneHistory(ctx, args, os.Stdout) }))
@@ -157,32 +156,6 @@ func newFlags(name, usage string) *flag.FlagSet {
 		flags.PrintDefaults()
 	}
 	return flags
-}
-
-func checkSetup(args []string) error {
-	flags := newFlags("doctor", usageDoctor)
-	asJSON := jsonFlag(flags)
-	if err := flags.Parse(args); err != nil {
-		return usageError{err}
-	}
-	if flags.NArg() != 0 {
-		return usageError{errors.New("usage: " + usageDoctor)}
-	}
-	if *asJSON {
-		result, code := doctorJSON(doctor.Check())
-		if err := writeJSON(os.Stdout, result); err != nil {
-			return err
-		}
-		if code != 0 {
-			os.Exit(code)
-		}
-		return nil
-	}
-	// The findings already say what is wrong, so there is no error to print after them.
-	if code := doctor.Run(os.Stdout); code != 0 {
-		os.Exit(code)
-	}
-	return nil
 }
 
 func importGDU(ctx context.Context, args []string, out io.Writer) error {
@@ -311,13 +284,8 @@ func scanDestination(ctx context.Context, cfg *config.Config, name string, volum
 		return unusable(d.Problem)
 	}
 	recheck := func() error {
-		now := plan.Connect(name, conf, volume)
-		// The total size isn't compared, because that of a share can change during a long scan.
-		if now.Problem == "" && (now.VolumeUUID != d.VolumeUUID || now.Volume().Device != d.Volume().Device) {
-			now.Problem = plan.ProblemSwapped
-		}
-		if now.Problem != "" {
-			return unusable(now.Problem)
+		if problem := d.Recheck(volume); problem != "" {
+			return unusable(problem)
 		}
 		return nil
 	}

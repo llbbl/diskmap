@@ -64,6 +64,23 @@ nothing to do. `status` is `problems` if any level is `fail`, so look for `warn`
 The values of `level` are stable. `subject` and `message` are text for people and can change, with one exception: a finding with the
 subject `config` and the level `fail` always means that the config could not be loaded and nothing else was checked.
 
+`links` says where the symlinks listed in the current index lead now. It is null without `--links`, and if they could not be checked,
+such as without an index or with one that has no file types, from an import or an earlier diskmap. With `--links`, a finding then says why.
+
+| Field | Value |
+|---|---|
+| `index`, `finished_at` | As in `report`: the current index, and the end of its scan |
+| `total_count` | All symlinks in the index. Each is in one of the five results below |
+| `fine_count` | Something is at the target |
+| `changed_count` | Gone since the scan, or no longer a symlink |
+| `unreadable_count` | The symlink or its target could not be looked up. After 5 lookups without an answer, this includes all that are left, and a finding says so |
+| `target_not_connected` | Section: the target could not be reached, and is on a destination in the config, or in a folder where drives are mounted, that is not connected or gives no answer |
+| `broken` | Section: following the symlink ends at nothing, at a file where a folder should be, or in a loop |
+
+Each section has `total_count`, `truncated` and `rows`: the first 10, or all with `--all`. Each row has `link`, the path of the symlink, and `target`, its text, which can be a relative path.
+A symlink that reaches such a drive through another one is in `target_not_connected` too, but through two others it is in `broken`.
+Broken symlinks are a finding with the level `warn`, so they change neither `status` nor the exit code. They can also be broken only for now.
+
 ## report
 Rows are the same as in the text: the 10 largest of each section, or all with `--all`.
 
@@ -179,7 +196,7 @@ How many files have the same size as another one, from the current index alone. 
 
 ## present
 What the latest scan of each destination lists of the folders that the config mirrors to it. It comes from two indexes only. It is as old as these two scans,
-and no file was read, so it is not a verified copy. A removal always needs one, as `moves` and `audit` have it.
+and no file was read unless you add `--check`. Either way it is not a verified copy. A removal always needs one, as `moves` and `audit` have it.
 
 | Field | Value |
 |---|---|
@@ -197,7 +214,7 @@ Each destination has:
 
 Each mirror has `original` and `copy`, the two folders as in the config, and:
 
-- `problem`: null, or why nothing was compared: `no-destination-scan`, `destination-scan-unreadable`, `destination-changed` or `mirror-not-scanned`. All fields after it are then null
+- `problem`: null, or why nothing was compared: `no-destination-scan`, `destination-scan-unreadable`, `destination-changed`, `mirror-not-scanned`, or with `--check` also `destination-unavailable`. All fields after it are then null
 - `present`, `differing`, `only_internal`, `ambiguous` and `unknown`: sections. Every regular file in the mirrored folder that the internal scan lists is in one of them
 - `elsewhere`: a section with those files of `only_internal` whose name and size are also listed at another path in `copy`. That is only a hint. These files are already counted in `only_internal`. Empty files are left out
 - `not_regular_count`: symlinks and special files in the mirrored folder. They are never compared
@@ -233,6 +250,27 @@ Warnings: `no-destination-scan`, `destination-scan-unreadable` (an index can't b
 - `original_incomplete_folder_count` and `copy_incomplete_folder_count` are 0
 
 Files in a folder with a mirror of its own are only in that mirror, which can be of another destination. An index without file types, from an import or an earlier diskmap, is an error.
+
+### With --check
+`present --check` also reads the files of `differing` whose `reason` is `time`, at both places, and compares their SHA-256. It reads no others. In particular, the files of `present` are not read.
+Each destination must pass the same checks as for `scan --destination`, from start to end. If one doesn't, for example because it isn't connected, the others are still compared.
+The warning `destination-unavailable` says why, and its mirrors have that `problem`. If only one destination has mirrors to compare, the result is an error instead.
+`message` is longer then. How much there is to read, and on a terminal the progress, goes to standard error.
+
+`checked` is null without `--check` and for a mirror with a `problem`. Otherwise it is an object.
+`compared_by` is `contents` in there, and every file with the `reason` `time` is in one of its four sections:
+
+| Section | `outcome` | Meaning |
+|---|---|---|
+| `same_content` | `same-content` | Both files were read in full just now and have the same content, only with another time. That is only true of this moment. It is not a verified copy, and nothing is recorded |
+| `other_content` | `other-content` | Both were read in full, and the content differs too |
+| `changed_since_scan` | `changed-since-scan` | One of the files is gone, was replaced, for example by a link, or has another size or time than in its scan, so neither was read. Or one changed while it was read |
+| `unreadable` | `unreadable` | One of the files can't be read, or is in the cloud, where reading would download it |
+
+Each row has `original`, `size_bytes` and `modified_at` as above, `copy`: the path that was looked at, `copy_modified_at` from the scan of the destination, `outcome`, `side` and `message`.
+`side` is `original` or `copy`, the file with the problem that `message` describes. The original is looked at first, so the copy can have a problem too. In `same_content` and `other_content`, `side` is null and `message` is empty.
+
+`status` is `ok` here too, whatever was found.
 
 ## moves
 `moves` is a list of the copies made from plans, the newest first. Moves of `rust-targets` are not in it. Each has:
@@ -326,8 +364,9 @@ Without `--save`, nothing is written. With it, the plan file is the same as with
 | `index`, `finished_at`, `ages_until` | As in `report` |
 | `needed_bytes`, `reclaimable_bytes` | The sums over all destinations |
 | `destinations` | The destinations that folders would go to |
+| `already_there` | Old folders that are already at their target, not verified. They are not in the plan: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all |
 | `not_planned` | Old folders that a person has to decide on: `total_count`, `truncated` and `rows`, the first 10, or all with `--all` |
-| `undecided_count` | As in `report`: folders not judged. They are in neither list |
+| `undecided_count` | As in `report`: folders not judged. They are in none of these lists |
 | `saved_plan` | `{"path"}` of the plan file with `--save`, otherwise null |
 
 Each destination has `name`, `path`, `message` and:
@@ -347,6 +386,10 @@ Each entry has `original` and `copy` (where it would go), `files_only`, `message
 - `warnings`: a list of `{"code", "message"}`. The codes are `hard-linked-files` (files are hard links to each other, which not every drive can store) and `links-left-out`
   (links and special files directly in the folder would not be copied)
 
+Each row of `already_there` has `original` and `target` (where it is), `destination` (the name in the config), `files_only`, `length_bytes`, `allocated_bytes`, `file_count`, `age_days` and `warnings` as in an entry.
+Each file in it is there with the same size and a time at most 2 seconds off. Each folder is there too, and each link with the same target. If `files_only` is true, that is only so for the files directly in the folder,
+and `links-left-out` says if links or special files there were not compared. All this is no proof of a copy, so never remove an original because of it.
+
 Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_days` from the index, `message`, `last_use_unknown` as in `report`, and `reason`:
 
 | Reason | Meaning |
@@ -360,11 +403,22 @@ Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_d
 | `protected` | The same for something that the config protects, or its target is there |
 | `other` | Anything else, such as a change since the scan. Only `message` says what |
 
+`at_target` in such a row is null, or what is at the target if its reason is `target-taken`. It is also null for that reason if a comparison would not be clear, such as with a link in place of a folder. It has:
+
+- `compared_by`: `size-and-time`, because the contents were not compared
+- `file_count`: the files in the original folder, which is the sum of the next three
+- `there_count`: those that are there with the same size and time
+- `differing_count`: those with another size or time there, or with something else in their place
+- `new_count`: those that are not there
+- `differing_link_count`: links that point elsewhere there, or have something else in their place
+- `missing_link_or_folder_count`: links and folders that are not there
+- `only_there_count`: items at the target that the original folder doesn't have. Always 0 if `files_only` is true
+
 Warnings: `scan-end-unknown` and `rules-changed` as in `report`, and one for each `problem`: `not-enough-room`, or `drive-unavailable` for all others.
 
 `status` is `ok` for every plan that could be made. Don't conclude from it that the plan can be saved. A plan without entries, with a `problem` or with `rules-changed` can't be,
 but there are other reasons too, such as an index without a scan ID. Only `--save` tells for sure.
-An empty plan doesn't mean that there is nothing old. See `not_planned` and `undecided_count`.
+An empty plan doesn't mean that there is nothing old. See `already_there`, `not_planned` and `undecided_count`.
 If saving fails, `data` is null, also for the plan itself.
 
 ## apply

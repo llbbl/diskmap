@@ -91,6 +91,18 @@ func (p *printer) plan(made *plan.Plan) {
 		p.destination(made, d)
 	}
 
+	if title := made.SeenTitle(); title != "" {
+		p.line(0, "\n%s", title)
+		p.line(2, "%s", made.SeenNote())
+	}
+	for _, e := range made.Seen {
+		p.WriteString("  " + text.Clean(e.Line(p.home)) + "\n")
+		at := e.SeenAt()
+		p.WriteString("              " + text.Clean(at[0]) + "\n") // unwrapped, so that a path stays whole
+		for _, line := range at[1:] {
+			p.line(14, "%s", text.Clean(line))
+		}
+	}
 	if title := made.UndecidedTitle(); title != "" {
 		p.line(0, "\n%s", title)
 	}

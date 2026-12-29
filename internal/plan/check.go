@@ -39,7 +39,7 @@ func (r Refused) Error() string { return strings.Join(r, "\n") }
 
 // Read reads a saved plan, but checks only its form.
 func Read(ctx context.Context, path string) (*File, error) {
-	f, err := wait(ctx, func() (*File, error) { return read(path) })
+	f, err := Wait(ctx, func() (*File, error) { return read(path) })
 	if err != nil && ctx.Err() == nil {
 		return nil, fmt.Errorf("%s can't be used as a plan: %w", path, err)
 	}
@@ -135,7 +135,7 @@ func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 	if path, err := filepath.Abs(old.Index); err != nil || path != old.Index {
 		return nil, Refused{"The path of its index was changed to " + old.Index + ". " + makeNew}
 	}
-	req.Index, req.File = old.Index, nil
+	req.Index, req.File, req.checking = old.Index, nil, true
 	made, err := Make(ctx, req)
 	switch {
 	case ctx.Err() != nil:
