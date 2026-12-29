@@ -61,6 +61,7 @@ type layout struct {
 func (m *model) layout() layout {
 	l := layout{head: []string{m.tabs(), m.selected()}, focus: -1}
 	var hints string
+	var estimates bool
 	switch {
 	case m.leaving:
 		l.body, hints = m.leavingBody(), "esc stay in diskmap  ctrl+c close the viewer now"
@@ -70,6 +71,7 @@ func (m *model) layout() layout {
 		l.body, hints = m.wrap(helpText), "? close  ↑↓ scroll"
 	case m.page == browsePage:
 		l.body, l.focus, hints = m.browse()
+		estimates = true
 	case m.page == reportsPage:
 		l.body, l.focus, hints = m.reports()
 	case m.page == historyPage:
@@ -91,6 +93,9 @@ func (m *model) layout() layout {
 		}
 	}
 	l.foot = append(l.foot, faint.Render(hints))
+	if estimates {
+		l.foot = append(m.estimateLines(m.height-1-len(l.foot)), l.foot...)
+	}
 
 	// On a tiny screen the hints go last, after the header.
 	if m.height < len(l.head)+len(l.foot)+1 {
@@ -263,7 +268,7 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 	if t.by == index.ByName {
 		order = "name"
 	}
-	hints = "? help  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  q quit"
+	hints = "? help  ↑↓ move  → open  ← back  i details  e estimate  s sort (by " + order + ")  q quit"
 	if m.back != homePage {
 		from := map[page]string{reportsPage: "reports", historyPage: "comparison"}[m.back]
 		if m.back == reportsPage && m.preview != nil {
@@ -271,7 +276,7 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 		} else if m.back == reportsPage && m.files != nil {
 			from = "large files"
 		}
-		hints = "esc " + from + "  ↑↓ move  → open  ← back  enter details  s sort (by " + order + ")  ? help"
+		hints = "esc " + from + "  → open  ← back  i details  e estimate  s sort (by " + order + ")  ? help"
 	}
 	if t.goal != nil {
 		hints = "Looking for the row… Any key here stops that."
@@ -293,6 +298,45 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 		lines = append(lines, line)
 	}
 	return lines, at, hints
+}
+
+// estimateLines is about the selected folder. If it doesn't fit into room lines, the reasons are cut first, because the
+// caution matters more.
+func (m *model) estimateLines(room int) []string {
+	if m.open == nil || m.open.estimate == nil {
+		return nil
+	}
+	e := m.open.estimate
+	switch {
+	case !e.done:
+		return cut(m.wrap("Estimating what removing this folder would free…"), min(3, room))
+	case e.err != nil:
+		return cut(m.wrap("Can't estimate this folder. e tries again. "+errText(e.err)), min(3, room))
+	}
+	first := m.wrap(fmt.Sprintf("Would free about %s if removed. %s allocated, %s in size.", size(e.Reclaimable), size(e.Allocated), size(e.Apparent)))
+	var why []string
+	if s := e.Unsure(); s != "" {
+		why = m.wrap(s)
+	}
+	caution := m.wrap(text.Caveat)
+	most := min(room, max(m.height/4, len(first)+min(1, len(why))+len(caution)))
+	if rest := most - len(first) - len(caution); rest >= 0 {
+		why = cut(why, rest)
+	}
+	return cut(slices.Concat(first, why, caution), most)
+}
+
+// cut keeps the first most lines, and marks that there were more.
+func cut(lines []string, most int) []string {
+	if len(lines) <= most {
+		return lines
+	}
+	if most <= 0 {
+		return nil
+	}
+	lines = lines[:most]
+	lines[most-1] += "…"
+	return lines
 }
 
 // entry puts the name last, so a long one can't push the numbers off the screen.
@@ -682,6 +726,7 @@ Browse
   ← h backspace        close a folder, or go to the one it is in
   enter                show the details of a file, or load more
   i                    show the details of a file or folder
+  e                    estimate what removing the folder would free
   s                    sort by size or name
 Reports
   ↑ ↓ j k              move, and show the evidence of a row

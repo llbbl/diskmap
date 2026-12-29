@@ -60,6 +60,8 @@ type tree struct {
 	note    bool // the selection is the line below sel's children, such as "Enter loads more"
 	inspect bool
 	goal    *goal // where the user wants to go, until it is reached or another key is pressed
+
+	estimate *estimate // for sel, nil until the user asks for it
 }
 
 func newTree(path string, r *index.Reader) *tree {
@@ -88,6 +90,7 @@ type pageMsg struct {
 }
 
 func (t *tree) load(n *node, offset, limit int) tea.Cmd {
+	t.dropEstimate() // the reader has one connection, so the page would wait for it
 	if n.cancel != nil {
 		n.cancel()
 	}
@@ -200,6 +203,56 @@ func (t *tree) resort(n *node) (cmds []tea.Cmd) {
 		cmds = append(cmds, t.resort(k)...)
 	}
 	return append(cmds, t.load(n, 0, max(pageSize, len(n.kids))))
+}
+
+// estimate is what removing a folder would free.
+type estimate struct {
+	node   *node
+	cancel context.CancelFunc
+	done   bool
+	index.Reclaim
+	err error
+}
+
+type estimatedMsg struct {
+	estimate *estimate
+	reclaim  index.Reclaim
+	err      error
+}
+
+// startEstimate asks about the selected folder, unless its estimate is running or shown already.
+func (t *tree) startEstimate() tea.Cmd {
+	if t.estimate != nil && t.estimate.err == nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e, dir, reader := &estimate{node: t.sel, cancel: cancel}, t.sel.Dir, t.reader
+	t.estimate = e
+	return func() tea.Msg {
+		reclaim, err := reader.Reclaim(ctx, []int64{dir}, nil)
+		return estimatedMsg{e, reclaim, err}
+	}
+}
+
+func (t *tree) dropEstimate() {
+	if t.estimate != nil {
+		t.estimate.cancel()
+		t.estimate = nil
+	}
+}
+
+func (m *model) estimated(msg estimatedMsg) {
+	if e := msg.estimate; m.open != nil && m.open.estimate == e {
+		e.cancel()
+		e.done, e.Reclaim, e.err = true, msg.reclaim, msg.err
+	}
+}
+
+// checkEstimate drops the estimate once its folder is no longer the selected row in Browse, or the user quits.
+func (m *model) checkEstimate() {
+	if t := m.open; t != nil && t.estimate != nil && (m.leaving || m.page != browsePage || t.sel != t.estimate.node || t.note) {
+		t.dropEstimate()
+	}
 }
 
 // row is a line in Browse: a node, or the note below a folder's children.
@@ -378,6 +431,10 @@ func (m *model) browseKey(key string) tea.Cmd {
 	case "i":
 		if !rows[at].note {
 			t.inspect, m.scroll = true, 0
+		}
+	case "e":
+		if folder {
+			return t.startEstimate()
 		}
 	case "s":
 		if t.by == index.BySize {
