@@ -18,6 +18,7 @@ Check the setup first. `doctor` only reads and changes nothing:
 
 ```sh
 go install ./cmd/diskmap   # needs Go 1.27
+diskmap version            # works without a config
 diskmap doctor
 ```
 
