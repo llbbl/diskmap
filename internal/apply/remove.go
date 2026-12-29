@@ -213,7 +213,7 @@ func (r *run) halfway(ctx context.Context, m moves.Move) error {
 	if err != nil {
 		why = fmt.Sprintf("can't be compared now: %v", err)
 	}
-	r.notes = append(r.notes, fmt.Sprintf("the removal of the originals in %q was interrupted, and their copy in %q %s. "+
+	r.notes = append(r.notes, fmt.Sprintf(NoteHalfRemoved+"%q was interrupted, and their copy in %q %s. "+
 		"Some originals can be gone already, so keep what is left in both places", m.Source, m.Destination, why))
 	return nil
 }

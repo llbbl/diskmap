@@ -40,6 +40,12 @@ const (
 	codeUnprotected = "protection-unchecked"
 	codeRecord      = "record-problem"
 	codeDrive       = "drive-unavailable"
+	codeRoom        = "not-enough-room"
+	codeHalfRemoved = "copy-incomplete"
+	codeStaged      = "staged-copy"
+	codeOverBudget  = "over-budget"
+	codeLeftovers   = "scan-leftovers"
+	codePlans       = "plans-unchecked"
 )
 
 // envelope is everything that a command prints with --json. The types in this file are never
@@ -85,6 +91,11 @@ func jsonTime(t time.Time) *time.Time {
 type usageError struct{ error }
 
 func (e usageError) Unwrap() error { return e.error }
+
+// stoppedError marks an error after a request to stop whose text was made safe to print, which lost its cause.
+type stoppedError struct{ error }
+
+func (stoppedError) Unwrap() error { return context.Canceled }
 
 // shownError marks an error of a command that has already printed an envelope.
 type shownError struct{ error }

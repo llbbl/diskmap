@@ -22,11 +22,12 @@ func printPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	flags := newFlags("plan", usagePlan)
 	all := flags.Bool("all", false, "show every folder that is left for you to decide, not only the first ones")
 	save := flags.Bool("save", false, "also write the plan to a file in data_dir")
+	asJSON := jsonFlag(flags)
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	if flags.NArg() > 1 {
-		return errors.New("usage: " + usagePlan)
+		return usageError{errors.New("usage: " + usagePlan)}
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -49,19 +50,30 @@ func printPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	case err != nil:
 		return err
 	}
-	p := printer{home: home, all: *all}
-	p.plan(made)
-	if _, err := io.WriteString(out, p.String()); err != nil {
-		return err
+	// Text comes before the save, because it is still of use if that fails.
+	if !*asJSON {
+		p := printer{home: home, all: *all}
+		p.plan(made)
+		if _, err := io.WriteString(out, p.String()); err != nil {
+			return err
+		}
 	}
-	if !*save {
-		return nil
+	saved := ""
+	if *save {
+		if saved, err = made.Save(ctx, cfg.DataDir); err != nil {
+			err = errors.New(plan.NotSaved + text.Clean(err.Error()))
+			if ctx.Err() != nil {
+				err = stoppedError{err}
+			}
+			return err
+		}
 	}
-	saved, err := made.Save(ctx, cfg.DataDir)
-	if err != nil {
-		return errors.New(plan.NotSaved + text.Clean(err.Error()))
+	if *asJSON {
+		return writeJSON(out, planJSON(made, *all, saved))
 	}
-	_, err = io.WriteString(out, plan.Saved+text.Clean(saved)+"\n")
+	if *save {
+		_, err = io.WriteString(out, plan.Saved+text.Clean(saved)+"\n")
+	}
 	return err
 }
 

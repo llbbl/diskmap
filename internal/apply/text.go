@@ -64,14 +64,17 @@ func (c Checked) Approval(file *plan.File) (lines []Line, code string) {
 	return append(lines, Line{Text: "The code changes when the file changes."}), file.Code
 }
 
-// Removals lists what RemovalCode covers, which doesn't depend on how the rest of the check went. If there is a code, the
-// last line says when it changes. It looks up drives, which can take long. volume is nil for mount.Lookup.
-func (c Checked) Removals(home string, volume func(root string) (mount.Volume, error)) []Line {
+// NoteHalfRemoved starts the note about a copy that isn't all there or can't be compared, although its originals can be gone.
+const NoteHalfRemoved = "the removal of the originals in "
+
+// DriveNotes returns a function that says why the copy of a move can't be reached, or "" if it can or its originals are
+// already removed. It looks up each drive once, which can take long. volume is nil for mount.Lookup.
+func DriveNotes(volume func(root string) (mount.Volume, error)) func(moves.Move) string {
 	if volume == nil {
 		volume = mount.Lookup
 	}
 	volumes := map[string]mount.Volume{} // by root, because a drive that is gone can take long to answer
-	away := func(m moves.Move) string {
+	return func(m moves.Move) string {
 		if m.State == moves.Done {
 			return ""
 		}
@@ -90,9 +93,14 @@ func (c Checked) Removals(home string, volume func(root string) (mount.Volume, e
 		}
 		return ""
 	}
+}
+
+// Removals lists what RemovalCode covers, which doesn't depend on how the rest of the check went. If there is a code, the
+// last line says when it changes. It looks up drives, which can take long. volume is nil for mount.Lookup.
+func (c Checked) Removals(home string, volume func(root string) (mount.Volume, error)) []Line {
 	list := slices.Clone(c.Removable)
 	slices.Reverse(list) // the oldest first, as in the output of a run
-	lines := ListCopied(home, "Recorded as copied. A removal deletes the originals that still match their copy", list, away)
+	lines := ListCopied(home, "Recorded as copied. A removal deletes the originals that still match their copy", list, DriveNotes(volume))
 	if c.RemovalCode == "" {
 		return lines
 	}

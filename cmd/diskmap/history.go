@@ -75,6 +75,8 @@ func (p *printer) history(scans []history.Scan, used, budget int64, incomplete e
 	}
 }
 
+const sizeIncomplete = "The total size is incomplete: "
+
 // historyProblems says what could not be read. The messages can hold any character.
 func historyProblems(scans []history.Scan, incomplete error) []string {
 	var problems []string
@@ -87,7 +89,7 @@ func historyProblems(scans []history.Scan, incomplete error) []string {
 		}
 	}
 	if incomplete != nil {
-		problems = append(problems, "The total size is incomplete: "+incomplete.Error())
+		problems = append(problems, sizeIncomplete+incomplete.Error())
 	}
 	return problems
 }

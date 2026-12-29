@@ -72,7 +72,7 @@ func cause(err error) string {
 // lookUp returns what it found out before an error too.
 func lookUp(path string) (guarded, error) {
 	p := &planner{protected: map[fileID]keep{}}
-	err := p.protectAll([]string{path}, "protects", true)
+	err := p.protectAll([]string{path}, WhyProtected, true)
 	g := guarded{reserved: p.reserved, ways: p.ways}
 	if err != nil {
 		return g, err

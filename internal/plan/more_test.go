@@ -1167,3 +1167,12 @@ func TestProtection_GoesOnByName(t *testing.T) {
 		}
 	}
 }
+
+func TestProtection_NamesThePathInAnError(t *testing.T) {
+	before := lstat
+	defer func() { lstat = before }()
+	lstat = func(string, *unix.Stat_t) error { return errors.New("boom") }
+	if _, err := lookUp("/mnt/archive/a"); err == nil || !strings.HasPrefix(err.Error(), "/mnt/archive/a, which the config protects: ") {
+		t.Errorf("err = %v", err)
+	}
+}

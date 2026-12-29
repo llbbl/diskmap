@@ -46,7 +46,7 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 		at, isDir = next, kindOf(&st) == unix.S_IFDIR
 	}
 	if below == "" && (e.Kind == Folder || !isDir) {
-		return fmt.Errorf("something is already at its target %s", e.Destination)
+		return fmt.Errorf(WhyTargetTaken+"%s", e.Destination)
 	}
 	if !isDir {
 		return fmt.Errorf("%s, on the way to its target, is not a folder", at)
@@ -70,7 +70,7 @@ func checkTarget(ctx context.Context, d *Destination, e Entry) error {
 		// The filesystem itself knows best which names it treats as the same.
 		var st unix.Stat_t
 		if err := lstat(filepath.Join(at, name), &st); err == nil {
-			return fmt.Errorf("something is already at its target %s", filepath.Join(at, name))
+			return fmt.Errorf(WhyTargetTaken+"%s", filepath.Join(at, name))
 		} else if !walk.Gone(err) {
 			return fmt.Errorf("its target can't be checked: %w", err)
 		}
