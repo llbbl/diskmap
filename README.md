@@ -27,6 +27,8 @@ diskmap doctor
   answered still gives 0. Read the summary line too.
 - To make sure a drive is always the same one, copy the UUID that `doctor` prints into `volume_uuid` for
   that destination. Some network shares don't report one.
+- `diskmap doctor --links` also lists broken symlinks among those in the current index. It never changes them.
+  Following a symlink can mount a share that is set up to mount on demand, wake a disk or make the system fetch the listing of a cloud folder.
 
 Move Cargo `target/` folders to an external drive and leave a symlink in their place:
 
@@ -94,18 +96,21 @@ diskmap scan --destination nas
 - `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `dev`, `plan` and `classify` refuse it. `diskmap history`
   shows it as `destination nas`, the viewer can browse it, and `diskmap diff` compares it if you name it.
 
-Then see which files of your mirrored folders are listed there. This only reads the two indexes, so the drive or share can be away:
+Then see which files of your mirrored folders are listed there. Without `--check`, this only reads the two indexes, so the drive or share can be away:
 
 ```sh
 diskmap present          # every destination, the first 10 files of each kind
 diskmap present nas      # only this one
 diskmap present --all    # every file
+diskmap present --check  # also read the files that differ only by time, and compare them
 ```
 
 - For each folder in `[destinations.<name>.mirror]`, it compares the current index with the latest scan of the destination by path, size
   and time. It counts what is listed at the destination, what is different there, what isn't there and what can't be told.
-- The result is as old as the two scans and isn't a verified copy. No contents are compared, so don't delete
+- The result is as old as the two scans and isn't a verified copy, so don't delete
   anything because of it.
+- `--check` reads the files with the same size and another time in full at both places, so the destination must be connected and it can take long.
+  It says which have the same content now. That is recorded nowhere and is not a verified copy. Files listed with the same size and time are not read.
 - A mirrored folder inside another one is compared only with its own mirror, as in a plan.
 - The scan must be of the volume in `volume_uuid`, or without that, of the `root` in the config. With a matching UUID, a `root` inside or above the scanned one is not accepted either. Otherwise nothing is compared.
 - A file with the same name and size at another path is only a hint that it was moved by hand.
@@ -263,6 +268,20 @@ Large old files: 1 file, 10 GiB
   compared, so a mirror that is written in another case or leads through a link isn't recognized. `diskmap plan` moves
   folders, not single files.
 
+### Files with the same size
+Files with the same contents have the same size. This counts the files that could be duplicates. It only reads the current index and opens no file:
+
+```sh
+diskmap duplicates                       # files of 1 MiB or more
+diskmap duplicates --min-size "100 MB"   # only larger ones
+diskmap duplicates ~/Documents ~/Music   # only below these folders, compared with each other
+```
+
+- The same size alone doesn't make a file a duplicate, so don't delete anything because of it.
+- A file with several hard links counts once. Empty files have a count of their own. Symlinks and files without a recorded time are left out,
+  and so is what the scan could not read.
+- Scans of destinations aren't used. It needs a scan made by this version or a later one, as `present` does.
+
 ### Plan
 Preview which unused user data could go to archive storage. This never moves, changes or removes your files:
 
@@ -277,7 +296,12 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
 - Only unused user data from the report whose last use is known is planned. Each folder is checked again on the disk, without
   opening a file. One that changed, now belongs to a project, holds something in `scan.exclude` or something
   [protected](#protect-files-and-projects), is partly in the cloud,
-  or has something at its target already is listed for you to decide, with the reason.
+  or has something at its target already is listed for you to decide, with the reason. The
+  exception is a folder that is at its target in full.
+- If something is at the target, it is compared by names, sizes and times, never by contents. A folder that is there in full is
+  listed as "Already at the destination, not verified" and left out of the plan. Otherwise you see how many files are there,
+  differ or are new. That takes one lookup for each file, which can be slow on a network share. It proves no copy, so
+  keep the originals. If diskmap made the copy itself, `diskmap moves` says whether it was verified.
 - A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
   Destinations of the same total size are counted together, because they could share their space.
 - If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
@@ -373,7 +397,7 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
   also after a scan or import. Nothing is deleted on its own.
-- For scripts, `report`, `files`, `dev`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
+- For scripts, `report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
   `apply` and `prune` do so only for the check and the preview.
 
 Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
@@ -485,7 +509,7 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
   doesn't take the command away from the tool's other folders.
 
 ## Linux
-- These work: `scan`, `classify`, `report`, `files`, `dev`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
+- These work: `scan`, `classify`, `report`, `files`, `dev`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
   ext4, xfs or btrfs drive.
 - `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
 - `scan --destination` is refused, because diskmap can't check which drive or share is mounted. So `present` has nothing to compare with.

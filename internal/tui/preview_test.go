@@ -214,6 +214,25 @@ func TestPreview_SaysTheSameAsTheCommand(t *testing.T) {
 	}
 }
 
+func TestPreview_ShowsWhatIsAlreadyThere(t *testing.T) {
+	a, _, _ := setupPlan(t, "Documents/old", "Music/album")
+	a.press("p")
+	a.send(tea.WindowSizeMsg{Width: 600, Height: 60})
+	a.hides("Already at the destination")
+	home := os.Getenv("HOME")
+	e := moves.Entry{ID: "seen", Source: home + "/Music/album", Destination: "/mnt/nas/album\x1b", DestinationName: "nas", Kind: moves.Folder, Files: 3, Warnings: []string{moves.WarnLeftOut}, Dir: a.preview.plan.Undecided[0].Dir, Indexed: home + "/Music/album"}
+	a.preview.plan.Seen, a.preview.plan.Undecided = []moves.Entry{e}, nil
+	a.shows("Already at the destination, not verified: 1 folder\n", a.preview.plan.SeenNote(), e.Line(home)+"  (1 warning)")
+	a.hides("Warning: links")
+	a.seekRow("~/Music/album")
+	a.shows(`at /mnt/nas/album\x1b on nas, 3 files`, "Warning: "+moves.WarnLeftOut+".")
+	a.hides("space leave out")
+	a.press("enter")
+	if a.page != browsePage || a.open.sel.path() != home+"/Music/album" {
+		t.Errorf("page %d, selected %s", a.page, a.open.sel.path())
+	}
+}
+
 func TestPreview_NothingToMove(t *testing.T) {
 	a, _, _ := setupPlan(t)
 	a.press("p")

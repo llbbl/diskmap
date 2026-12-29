@@ -188,6 +188,26 @@ func sources(ctx context.Context, r *index.Reader, from string) (found []source,
 	return found, nil
 }
 
+// Folders returns the IDs of the folder at path, one for each root with contents of it, or none if the scan has
+// nothing of it. A name can be in another case than the scan lists it.
+func Folders(ctx context.Context, r *index.Reader, path string) (ids []int64, err error) {
+	found, err := sources(ctx, r, path)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range found {
+		if s.missing != "" {
+			if in, err := entries(ctx, r, s.dir); err != nil {
+				return nil, err
+			} else if len(in) == 0 {
+				continue
+			}
+		}
+		ids = append(ids, s.dir)
+	}
+	return ids, nil
+}
+
 // source returns the mirrored folder, or nil if the internal scan has nothing of it.
 func (c *comparer) source(ctx context.Context) (*folder, error) {
 	found, err := sources(ctx, c.internal, c.mirror.From)
@@ -217,6 +237,7 @@ func (c *comparer) target(ctx context.Context, rel string) (place, error) {
 	if len(roots) != 1 {
 		return place{}, fmt.Errorf("the scan of the destination has %d roots instead of one", len(roots))
 	}
+	c.mirror.copyRoot = roots[0].Name
 	at := place{dir: roots[0].Dir, path: roots[0].Name, missing: roots[0].Missing}
 	if rel == "." {
 		return at, nil
@@ -375,21 +396,19 @@ func (c *comparer) file(dir string, e index.Entry, there *listing) {
 		state, reason = judge(e, *found)
 	}
 	row.State, row.Reason = state, reason
-	add := func(s *Section) {
-		s.Files++
-		s.Bytes += e.Size
-		if c.limit > 0 && len(s.Rows) >= c.limit {
-			return
-		}
+	full := func() Row {
 		row.Original = filepath.Join(dir, e.Name)
 		if found != nil {
 			row.Copy = filepath.Join(there.path, found.Name)
 		}
-		s.Rows = append(s.Rows, row)
+		return row
 	}
-	add(c.mirror.Sections[state])
+	c.mirror.Sections[state].add(c.limit, e.Size, full)
 	if state == OnlyInternal && e.Size > 0 && len(c.at(e)) > 0 {
-		add(&c.mirror.Elsewhere)
+		c.mirror.Elsewhere.add(c.limit, e.Size, full)
+	}
+	if reason == Time && c.mirror.keep {
+		c.mirror.pairs = append(c.mirror.pairs, pair{dir, there.path, e.Name, found.Name, e.Size, e.Mtime.Unix(), found.Mtime.Unix()})
 	}
 }
 

@@ -38,6 +38,7 @@ type jsonMirror struct {
 	NestedMirrorCount  *int64           `json:"nested_mirror_count"`
 	OriginalIncomplete *int64           `json:"original_incomplete_folder_count"`
 	CopyIncomplete     *int64           `json:"copy_incomplete_folder_count"`
+	Checked            *jsonChecked     `json:"checked"` // null without --check
 }
 
 type jsonFileSection struct {
@@ -45,6 +46,24 @@ type jsonFileSection struct {
 	SizeBytes  int64 `json:"size_bytes"`
 	Truncated  bool  `json:"truncated"`
 	Rows       []any `json:"rows"`
+}
+
+// jsonChecked has the files that differ by present.Time again, by what reading them showed.
+type jsonChecked struct {
+	ComparedBy   string           `json:"compared_by"`
+	SameContent  *jsonFileSection `json:"same_content"`
+	OtherContent *jsonFileSection `json:"other_content"`
+	Changed      *jsonFileSection `json:"changed_since_scan"`
+	Unreadable   *jsonFileSection `json:"unreadable"`
+}
+
+type jsonCheckedRow struct {
+	jsonOriginalFile
+	Copy           jsonPath        `json:"copy"`
+	CopyModifiedAt *time.Time      `json:"copy_modified_at"`
+	Outcome        present.Outcome `json:"outcome"`
+	Side           *present.Side   `json:"side"`
+	Message        string          `json:"message"`
 }
 
 type jsonOriginalFile struct {
@@ -70,8 +89,12 @@ type jsonElsewhere struct {
 }
 
 // presentJSON has the same rows as printer.present.
-func presentJSON(path string, r *present.Result) envelope {
-	data := jsonPresent{newJSONPath(path), jsonTime(r.Internal.FinishedAt), bySizeAndTime, present.Note, []jsonPresentDestination{}}
+func presentJSON(path string, r *present.Result, checked bool) envelope {
+	message := present.Note
+	if checked {
+		message += " " + present.CheckNote
+	}
+	data := jsonPresent{newJSONPath(path), jsonTime(r.Internal.FinishedAt), bySizeAndTime, message, []jsonPresentDestination{}}
 	var warnings []jsonMessage
 	for _, d := range r.Destinations {
 		result := jsonPresentDestination{Name: d.Name, jsonPath: newJSONPath(d.Root), FinishedAt: jsonTime(d.Scan.FinishedAt),
@@ -111,6 +134,14 @@ func mirrorJSON(m present.Mirror) jsonMirror {
 	result.Elsewhere = section(m.Elsewhere, func(row present.Row) any {
 		return jsonElsewhere{originalJSON(row), newJSONPath(row.Copy), jsonTime(row.CopyModified), row.Candidates}
 	})
+	if m.Checked != nil {
+		outcome := func(o present.Outcome) *jsonFileSection {
+			return section(*m.Checked[o], func(row present.Row) any {
+				return jsonCheckedRow{originalJSON(row), newJSONPath(row.Copy), jsonTime(row.CopyModified), o, orNull(row.Side), row.Why}
+			})
+		}
+		result.Checked = &jsonChecked{byContents, outcome(present.SameContent), outcome(present.OtherContent), outcome(present.Stale), outcome(present.Unread)}
+	}
 	result.NotRegularCount, result.NestedMirrorCount = &m.Others, &m.Nested
 	result.OriginalIncomplete, result.CopyIncomplete = &m.Gaps, &m.CopyGaps
 	return result

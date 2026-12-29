@@ -170,12 +170,17 @@ func (c *copying) progress(p apply.Progress) {
 		c.clear()
 		_, _ = fmt.Fprintf(c.out, "  Removed in %s\n", time.Since(c.since).Round(time.Second))
 	default:
-		if !c.live || time.Since(c.last) < 100*time.Millisecond {
-			return
-		}
-		c.last = time.Now()
-		_, _ = io.WriteString(c.out, "\r\x1b[K  "+p.Read())
+		c.show(p.Read)
 	}
+}
+
+// show replaces the live line, if there is one and it isn't too new.
+func (c *copying) show(line func() string) {
+	if !c.live || time.Since(c.last) < 100*time.Millisecond {
+		return
+	}
+	c.last = time.Now()
+	_, _ = io.WriteString(c.out, "\r\x1b[K  "+line())
 }
 
 func (c *copying) clear() {

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/mount"
+	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/present"
 )
 
@@ -128,11 +132,19 @@ func everyPresent(t *testing.T) (internal, nas string) {
 	return internal, nas
 }
 
+// notLookedUp fails the test, because only --check may look at a destination.
+func notLookedUp(t *testing.T) volumeLookup {
+	return func(root string) (mount.Volume, error) {
+		t.Errorf("looked at %s", root)
+		return mount.Volume{}, os.ErrNotExist
+	}
+}
+
 func presented(t *testing.T, args ...string) string {
 	t.Helper()
-	var out strings.Builder
-	if err := printPresent(t.Context(), args, &out); err != nil {
-		t.Fatal(err)
+	var out, status strings.Builder
+	if err := printPresent(t.Context(), args, notLookedUp(t), &out, &status); err != nil || status.Len() > 0 {
+		t.Fatal(err, status.String())
 	}
 	return out.String()
 }
@@ -250,12 +262,12 @@ func TestPresent_JSON(t *testing.T) {
 		section("unknown", 4, 450, original("undated", 300, "null")+`,"state":"unknown","reason":"undated","copy":`+copied("undated", "300", "22:13:20")+`}`,
 			row("closed0/f", 40, "unknown", `"unreadable"`, none), row("closed0/g", 50, "unknown", `"unreadable"`, none), row("way/f", 60, "unknown", `"behind-link"`, none)) +
 		section("elsewhere", 5, 45010, candidates...) +
-		`"not_regular_count":7,"nested_mirror_count":1,"original_incomplete_folder_count":8,"copy_incomplete_folder_count":9},` +
+		`"not_regular_count":7,"nested_mirror_count":1,"original_incomplete_folder_count":8,"copy_incomplete_folder_count":9,"checked":null},` +
 		`{"original":{"path":"/homes/me/docs/work"},"copy":{"path":"/mnt/archive/work"},"problem":null,` + section("present", 0, 0) + section("differing", 0, 0) +
 		section("only_internal", 1, 70, row("work/f", 70, "only-internal", "null", none)) + section("ambiguous", 0, 0) + section("unknown", 0, 0) + section("elsewhere", 0, 0) +
-		`"not_regular_count":0,"nested_mirror_count":0,"original_incomplete_folder_count":0,"copy_incomplete_folder_count":0},` +
+		`"not_regular_count":0,"nested_mirror_count":0,"original_incomplete_folder_count":0,"copy_incomplete_folder_count":0,"checked":null},` +
 		`{"original":{"path":"/homes/me/music"},"copy":{"path":"/mnt/archive/music"},"problem":"mirror-not-scanned","present":null,"differing":null,"only_internal":null,` +
-		`"ambiguous":null,"unknown":null,"elsewhere":null,"not_regular_count":null,"nested_mirror_count":null,"original_incomplete_folder_count":null,"copy_incomplete_folder_count":null}]}]},"warnings":[` +
+		`"ambiguous":null,"unknown":null,"elsewhere":null,"not_regular_count":null,"nested_mirror_count":null,"original_incomplete_folder_count":null,"copy_incomplete_folder_count":null,"checked":null}]}]},"warnings":[` +
 		`{"code":"destination-scan-older","message":"The scan of destination nas is older than the internal scan, so it lacks what was copied there since."},` +
 		`{"code":"internal-incomplete","message":"The internal scan lacks contents of 8 folders in /homes/me/docs, which it could not read or left out. They are not in these numbers."},` +
 		`{"code":"destination-incomplete","message":"The scan of destination nas lacks contents of 9 folders in /mnt/archive/docs or on the way to it, which it could not read or left out. Files that belong there are unknown."},` +
@@ -330,7 +342,7 @@ func TestPresent_Errors(t *testing.T) {
 		"nothing to compare":                           {"external"},
 		"there is no current index":                    nil,
 	} {
-		err := printPresent(t.Context(), args, io.Discard)
+		err := printPresent(t.Context(), args, notLookedUp(t), io.Discard, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err = %v", args, err)
 		}
@@ -342,7 +354,7 @@ func TestPresent_Errors(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var out strings.Builder
-	if err := printPresent(ctx, nil, &out); !errors.Is(err, context.Canceled) || out.Len() > 0 {
+	if err := printPresent(ctx, nil, notLookedUp(t), &out, io.Discard); !errors.Is(err, context.Canceled) || out.Len() > 0 {
 		t.Errorf("err = %v, printed %q", err, out.String())
 	}
 }
@@ -350,11 +362,183 @@ func TestPresent_Errors(t *testing.T) {
 // The output must never read as if a file could go.
 func TestPresent_SuggestsNoRemoval(t *testing.T) {
 	everyPresent(t)
-	for _, out := range []string{presented(t), presented(t, "--json"), present.Note} {
+	outputs := []string{presented(t), presented(t, "--json"), present.Note, present.CheckNote}
+	base, _, _, _ := checkable(t)
+	for _, args := range [][]string{{"--check"}, {"--check", "--json"}} {
+		var out, status strings.Builder
+		if err := printPresent(t.Context(), args, onBase(base), &out, &status); err != nil {
+			t.Fatal(err)
+		}
+		outputs = append(outputs, strings.ReplaceAll(out.String()+status.String(), base, ""))
+	}
+	for _, out := range outputs {
 		for _, word := range []string{"safe", "delete", "remove", "backed up", "backup"} {
 			if strings.Contains(strings.ToLower(out), word) {
 				t.Errorf("%q is in\n%s", word, out)
 			}
 		}
+	}
+}
+
+// checkable has files with most outcomes of --check. The one that is listed as present doesn't exist. The config, home folder
+// and destination are all below base.
+func checkable(t *testing.T) (base, data, internal, nas string) {
+	t.Helper()
+	inUTC(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = base + "/data"
+	if err := os.Mkdir(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	budgeted(t, data, "budget = 0\n"+strings.NewReplacer("/homes/me", base+"/home", "/mnt/", base+"/").Replace(presentConfig))
+	t.Setenv("HOME", base+"/home")
+	const at = scanEnd - 86400
+	write := func(path, content string) {
+		t.Helper()
+		path = filepath.Join(base, path)
+		when := time.Unix(at, 0)
+		if strings.HasPrefix(path, base+"/archive/") {
+			when = when.Add(time.Hour)
+		}
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o600), os.Chtimes(path, when, when)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var files, copied []listedFile
+	for _, name := range []string{"altered", "gone", "moved"} {
+		write("home/docs/"+name, "12345")
+		write("archive/docs/"+name, "12345")
+		files = append(files, listedFile{"docs/" + name, 5, at, 0})
+		copied = append(copied, listedFile{"docs/" + name, 5, at + 3600, 0})
+	}
+	write("archive/docs/altered", "12x45")
+	write("home/docs/larger", "12345")
+	write("archive/docs/larger", "123456")
+	internal = listing(t, data, base+"/home", index.Scan{FinishedAt: scanEnd}, nil, append(files, listedFile{"docs/larger", 5, at, 0}, listedFile{"docs/listed", 7, at, 0})...)
+	nas = listing(t, data, base+"/archive", index.Scan{FinishedAt: scanEnd, Destination: "nas", VolumeUUID: "U-1"}, nil, append(copied, listedFile{"docs/larger", 6, at, 0}, listedFile{"docs/listed", 7, at, 0})...)
+	if err := os.Remove(base + "/archive/docs/gone"); err != nil {
+		t.Fatal(err)
+	}
+	return base, data, internal, nas
+}
+
+func onBase(base string) volumeLookup {
+	return func(string) (mount.Volume, error) {
+		var st unix.Stat_t
+		err := unix.Stat(base, &st)
+		return mount.Volume{Mounted: true, UUID: "U-1", Device: uint64(st.Dev), Free: 100 << 30, Total: 200 << 30}, err
+	}
+}
+
+func TestPresentCheck_Text(t *testing.T) {
+	base, data, internal, nas := checkable(t)
+	indexes, files := contents(t, data), tree(t, base)
+	var out, status strings.Builder
+	if err := printPresent(t.Context(), []string{"--check", "nas"}, onBase(base), &out, &status); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, status.String(), "Reading 3 files at both places, 30 B in all.\n")
+	equal(t, out.String(), "Internal index "+internal+`
+  Scanned 2023-11-14 22:13
+This is a listing, as old as the two scans, and not a verified copy.
+Only files listed with the same size and another time were read, at both places.
+Those listed with the same size and time were not read. The same content now is
+not a verified copy.
+
+Destination nas at `+base+`/archive
+  Index `+nas+`
+  Scanned 2023-11-14 22:13, volume UUID U-1
+  Warning: The internal scan doesn't cover `+base+`/home/docs/work, so nothing in it was compared.
+  Warning: The internal scan doesn't cover `+base+`/home/music, so nothing in it was compared.
+
+  ~/docs -> `+base+`/archive/docs
+    Listed at the destination, same size and time: 1 file, 7 B
+         7 B  ~/docs/listed
+    Listed differently at the destination: 4 files, 20 B
+         5 B  ~/docs/altered
+              Modified 2023-11-13 22:13:20 here, 2023-11-13 23:13:20 there.
+         5 B  ~/docs/gone
+              Modified 2023-11-13 22:13:20 here, 2023-11-13 23:13:20 there.
+         5 B  ~/docs/larger
+              5 bytes here, 6 there.
+         5 B  ~/docs/moved
+              Modified 2023-11-13 22:13:20 here, 2023-11-13 23:13:20 there.
+    Of those, checked because only the time differs: 3 files, 15 B
+    Read now, same content with another time: 1 file, 5 B
+         5 B  ~/docs/moved
+              Modified 2023-11-13 22:13:20 here, 2023-11-13 23:13:20 there.
+    Read now, other content: 1 file, 5 B
+         5 B  ~/docs/altered
+              Modified 2023-11-13 22:13:20 here, 2023-11-13 23:13:20 there.
+    Changed since the scans or just now, so not compared: 1 file, 5 B
+         5 B  ~/docs/gone
+              There: "gone" is no longer there.
+    Not readable now, so not compared: none
+    Nothing listed at that path: none
+    Ambiguous, because several names there or here differ only in case or
+    Unicode form: none
+    Unknown: none
+
+  ~/docs/work -> `+base+`/archive/work
+    Not compared
+
+  ~/music -> `+base+`/archive/music
+    Not compared
+`)
+	if !maps.Equal(indexes, contents(t, data)) || !maps.Equal(files, tree(t, base)) {
+		t.Error("the check changed something")
+	}
+}
+
+func TestPresentCheck_JSON(t *testing.T) {
+	base, _, _, _ := checkable(t)
+	var out, status strings.Builder
+	if err := printPresent(t.Context(), []string{"--check", "--json", "nas"}, onBase(base), &out, &status); err != nil {
+		t.Fatal(err)
+	}
+	section := func(name, rows string) string {
+		count := strings.Count(rows, `"original"`)
+		return fmt.Sprintf(`"%s":{"total_count":%d,"size_bytes":%d,"truncated":false,"rows":[%s]}`, name, count, 5*count, rows)
+	}
+	row := func(name, outcome, side, message string) string {
+		return fmt.Sprintf(`{"original":{"path":%s},"size_bytes":5,"modified_at":"2023-11-13T22:13:20Z","copy":{"path":%s},"copy_modified_at":"2023-11-13T23:13:20Z","outcome":%q,"side":%s,"message":%q}`,
+			quoted(t, base+"/home/docs/"+name), quoted(t, base+"/archive/docs/"+name), outcome, side, message)
+	}
+	has(t, out.String(), `"compared_by":"size-and-time","message":"`+present.Note+" "+present.CheckNote+`"`,
+		`"present":{"total_count":1,"size_bytes":7,"truncated":false,"rows":[{`,
+		`"copy_incomplete_folder_count":0,"checked":{"compared_by":"contents",`+strings.Join([]string{
+			section("same_content", row("moved", "same-content", "null", "")),
+			section("other_content", row("altered", "other-content", "null", "")),
+			section("changed_since_scan", row("gone", "changed-since-scan", `"copy"`, `"gone" is no longer there`)),
+			section("unreadable", "")}, ",")+`}}`,
+		`"copy_incomplete_folder_count":null,"checked":null}`)
+	equal(t, status.String(), "Reading 3 files at both places, 30 B in all.\n")
+}
+
+// A check without the destination must not fall back to what the indexes say.
+func TestPresentCheck_NotConnected(t *testing.T) {
+	base, _, _, _ := checkable(t)
+	var out, status strings.Builder
+	want := "destination nas at " + base + "/archive can't be checked: " + plan.ProblemNotConnected
+	if err := printPresent(t.Context(), []string{"--check"}, missing, &out, &status); err == nil || err.Error() != want || out.Len()+status.Len() > 0 {
+		t.Errorf("err = %v, printed %q and %q", err, out.String(), status.String())
+	}
+	// The real lookup finds a plain folder there.
+	stdout, stderr, code := diskmap(t, "present", "--check", "--json", "nas")
+	if has(t, stdout, `"status":"error","data":null`, "can't be checked: "); code != 1 || strings.Contains(stderr, "Reading") {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestPresentCheck_Stops(t *testing.T) {
+	base, _, _, _ := checkable(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	var out strings.Builder
+	status := after{text: "Reading", cancel: cancel}
+	if err := printPresent(ctx, []string{"--check"}, onBase(base), &out, &status); !errors.Is(err, context.Canceled) || out.Len() > 0 {
+		t.Errorf("err = %v, printed %q", err, out.String())
 	}
 }

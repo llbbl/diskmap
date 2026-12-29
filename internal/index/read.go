@@ -367,6 +367,14 @@ const childrenQuery = `
 // before version 5 don't.
 func (r *Reader) HasModes() bool { return r.mode != "0" && r.summary.Source != "gdu" }
 
+// CheckModes returns an error that says what to do, unless HasModes.
+func (r *Reader) CheckModes() error {
+	if r.HasModes() {
+		return nil
+	}
+	return errors.New("the current index doesn't say which entries are regular files, because an import or an earlier diskmap made it. Make a new one with \"diskmap scan\"")
+}
+
 // Replaced reports whether another file is at the path now, such as a classified copy. It is
 // false if that can't be told.
 func (r *Reader) Replaced() bool {

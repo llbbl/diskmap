@@ -628,3 +628,44 @@ func TestEachIn_ListsAFolder(t *testing.T) {
 		t.Error("the modes are not found")
 	}
 }
+
+func TestEachSameSize_OnlyRegularFilesThatShareTheirSize(t *testing.T) {
+	const reg = unix.S_IFREG
+	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}, {2, 1, "a", 1}, {3, 2, "deeper", 1}, {4, 1, "b", 1}}, []File{
+		{Dir: 4, Name: "z", Size: 9, Mtime: 7, Dev: 1, Ino: 5, Mode: reg}, {Dir: 3, Name: "y\xff", Size: 9, Mtime: 7, Dev: 1, Ino: 5, Mode: reg},
+		{Dir: 1, Name: "x", Size: 9, Mtime: 7, Dev: 1, Ino: 4, Mode: reg}, {Dir: 2, Name: "w", Size: 9, Mtime: 7, Mode: reg},
+		{Dir: 4, Name: "b", Size: 20, Mtime: 7, Dev: 2, Ino: 1<<64 - 1, Mode: reg}, {Dir: 4, Name: "a", Size: 20, Mtime: 7, Dev: 2, Ino: 1<<64 - 1, Mode: reg},
+		{Dir: 1, Name: "single", Size: 30, Mtime: 7, Mode: reg}, {Dir: 1, Name: "link", Size: 30, Mtime: 7, Mode: unix.S_IFLNK},
+		{Dir: 1, Name: "undated", Size: 30, Mode: reg}, {Dir: 1, Name: "socket", Size: 30, Mtime: 7, Mode: unix.S_IFSOCK},
+		{Dir: 1, Name: "small1", Size: 8, Mtime: 7, Mode: reg}, {Dir: 1, Name: "small2", Size: 8, Mtime: 7, Mode: reg},
+		{Dir: 1, Name: "empty1", Ino: 8, Mode: reg}, {Dir: 3, Name: "empty2", Ino: 8, Mode: reg}, {Dir: 3, Name: "empty3", Mode: reg}, {Dir: 3, Name: "empty4", Mode: reg},
+		{Dir: 1, Name: "device", Mode: unix.S_IFCHR},
+	})
+	r := openIndex(t, path)
+	b, a := Sized{4, 20, "b", 2, 1<<64 - 1}, Sized{4, 20, "a", 2, 1<<64 - 1}
+	w, x, y, z := Sized{2, 9, "w", 0, 0}, Sized{1, 9, "x", 1, 4}, Sized{3, 9, "y\xff", 1, 5}, Sized{4, 9, "z", 1, 5}
+	for _, tc := range []struct {
+		folders []int64
+		empty   int64
+		want    []Sized
+	}{
+		{nil, 3, []Sized{a, b, w, x, y, z}},
+		{[]int64{1}, 3, []Sized{a, b, w, x, y, z}},
+		{[]int64{2}, 3, []Sized{w, y}},
+		{[]int64{2, 3}, 3, []Sized{w, y}},
+		{[]int64{4}, 0, []Sized{a, b}},
+		{[]int64{3, 4}, 3, []Sized{a, b, y, z}},
+	} {
+		var got []Sized
+		err := r.EachSameSize(t.Context(), tc.folders, 9, func(f Sized) error {
+			got = append(got, f)
+			return nil
+		})
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%v: %v, %v, want %v", tc.folders, got, err, tc.want)
+		}
+		if n, err := r.EmptyFiles(t.Context(), tc.folders); err != nil || n != tc.empty {
+			t.Errorf("%v: %d empty files, %v, want %d", tc.folders, n, err, tc.empty)
+		}
+	}
+}

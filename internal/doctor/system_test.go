@@ -75,7 +75,7 @@ func TestRun_ChangesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			before := snapshot(t, base)
 			var out bytes.Buffer
-			run(&out, tc.probes)
+			Report(&out, findings(tc.probes))
 			if after := snapshot(t, base); !maps.Equal(before, after) {
 				t.Errorf("the run changed the tree\nbefore: %v\nafter:  %v", before, after)
 			}

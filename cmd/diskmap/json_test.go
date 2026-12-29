@@ -200,14 +200,14 @@ func TestJSON_Doctor(t *testing.T) {
 			rows + `,{"level":"fail","subject":"data_dir","message":"is not set","fix":"Set data_dir."}`},
 	} {
 		var out strings.Builder
-		result, code := doctorJSON(tc.findings)
+		result, code := doctorJSON(tc.findings, nil)
 		if err := writeJSON(&out, result); err != nil {
 			t.Fatal(err)
 		}
 		if code != tc.code {
 			t.Errorf("%s: exit code %d, want %d", tc.status, code, tc.code)
 		}
-		want := `{"schema":1,"command":"doctor","status":"` + tc.status + `","data":{"findings":[` + tc.rows + `]},"warnings":[],"error":null}` + "\n"
+		want := `{"schema":1,"command":"doctor","status":"` + tc.status + `","data":{"findings":[` + tc.rows + `],"links":null},"warnings":[],"error":null}` + "\n"
 		if out.String() != want {
 			t.Errorf("printed\n%swant\n%s", &out, want)
 		}
@@ -225,7 +225,7 @@ func TestJSON_DoctorFindsAProblem(t *testing.T) {
 		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)
 	}
 	want = `{"schema":1,"command":"doctor","status":"problems","data":{"findings":[{"level":"fail","subject":"config","message":` +
-		quoted(t, "there is no config file at "+path) + `,"fix":"` + fix + `"}]},"warnings":[],"error":null}` + "\n"
+		quoted(t, "there is no config file at "+path) + `,"fix":"` + fix + `"}],"links":null},"warnings":[],"error":null}` + "\n"
 	out, stderr, code := diskmap(t, "doctor", "--json")
 	if out != want || stderr != "" || code != 1 {
 		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)
@@ -422,6 +422,8 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"plan", "| `several-mirrors` |", whyOf(plan.WhySeveralMirrors + "a, b"), "several-mirrors"},
 		{"plan", "| `same-volume` |", whyOf(plan.WhySameVolume + "nas"), "same-volume"},
 		{"plan", "| `target-taken` |", whyOf(plan.WhyTargetTaken + "/mnt/nas/a"), "target-taken"},
+		{"plan", "| `already_there` |", bySizeAndTime, "size-and-time"},
+		{"plan", "- `compared_by`: ", bySizeAndTime, "size-and-time"},
 		{"plan", "| `excluded` |", whyOf("it contains /home/me/a" + plan.WhyExcluded), "excluded"},
 		{"plan", "| `protected` |", whyOf("it contains /home/me/a" + plan.WhyProtected), "protected"},
 		{"plan", "| `other` |", whyOf("a new reason"), "other"},
@@ -436,7 +438,17 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"apply", "Warnings, ", codeRecord, "record-problem"},
 		{"apply", "Warnings, ", codeStaged, "staged-copy"},
 		{"apply", "Warnings, ", codeHalfRemoved, "copy-incomplete"},
+		{"duplicates", "| `compared_by` |", bySize, "size"},
 		{"present", "| `compared_by` |", bySizeAndTime, "size-and-time"},
+		{"present", "`compared_by` is ", byContents, "contents"},
+		{"present", "- `problem`: ", string(present.Away), "destination-unavailable"},
+		{"present", "The warning ", string(present.Away), "destination-unavailable"},
+		{"present", "| `same_content` |", string(present.SameContent), "same-content"},
+		{"present", "| `other_content` |", string(present.OtherContent), "other-content"},
+		{"present", "| `changed_since_scan` |", string(present.Stale), "changed-since-scan"},
+		{"present", "| `unreadable` |", string(present.Unread), "unreadable"},
+		{"present", "`side` is ", string(present.Original), "original"},
+		{"present", "`side` is ", string(present.Copy), "copy"},
 		{"present", "- `problem`: ", string(present.NoScan), "no-destination-scan"},
 		{"present", "- `problem`: ", string(present.Unreadable), "destination-scan-unreadable"},
 		{"present", "- `problem`: ", string(present.Changed), "destination-changed"},
