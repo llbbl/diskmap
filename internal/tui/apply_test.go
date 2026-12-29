@@ -36,6 +36,10 @@ func setupApply(t *testing.T, names ...string) (a *app, dir string) {
 		t.Error("ran a copy")
 		return apply.Result{}, nil
 	}
+	a.remover = func(context.Context, apply.Request, string) (apply.Removal, error) {
+		t.Error("ran a removal")
+		return apply.Removal{}, nil
+	}
 	dir = dataDir + "/plans"
 	for i, name := range names {
 		savePlan(t, dir+"/"+name, i)
@@ -183,7 +187,7 @@ func TestApply_SaysTheSameAsTheCommand(t *testing.T) {
 		t.Errorf("code %q", code)
 	}
 	a.showsLines(want)
-	a.shows("Approval code: "+file.Code, "Removal code: 0123456789ab", "The drive with this copy isn't", "That is done with diskmap apply")
+	a.shows("Approval code: "+file.Code, "Removal code: 0123456789ab", "The drive with this copy isn't", "Press D to delete the originals")
 }
 
 func TestApply_Refused(t *testing.T) {
@@ -392,10 +396,33 @@ The plan still holds. Approval code: 65b35741b622
 The code changes when the file changes.
 
 Recorded as copied. A removal deletes the originals that still match their
-esc back  ↑↓ scroll  c copy  r check again  ? help  q quit`
+esc back  ↑↓ scroll  c copy  D delete originals  r check again  ? help  q quit`
 	if page != want {
 		t.Errorf("shows\n%s\nwant\n%s", page, want)
 	}
+	a.press("end")
+	a.showsPage(`
+The plan still holds. Approval code: 65b35741b622
+The code changes when the file changes.
+
+Recorded as copied. A removal deletes the originals that still match their
+copy:
+     5.0 MiB  ~/Documents/there
+              to /mnt/archive/there
+
+For each entry, a removal reads all of the copy again first, and each original
+right before it deletes it. That takes about as long as the copy did. What
+doesn't match stays.
+After removal the archive has the only copy. Local Time Machine snapshots can
+hold the space for about a day.
+
+Removal code: 0123456789ab
+The code changes when another entry is copied.
+
+Press c to copy, which keeps the originals. Press D to delete the originals of
+what was copied. Nothing starts before you confirm it. The codes are only for
+diskmap apply.
+esc back  ↑↓ scroll  c copy  D delete originals  r check again  ? help  q quit`)
 }
 
 func hostileMoves() []record.Move {
@@ -479,7 +506,7 @@ func TestApply_LostDriveHoldsNothingUp(t *testing.T) {
 }
 
 func TestApply_SaysWhatItsCodesAreFor(t *testing.T) {
-	const approve, remove = "Press c to copy", "--remove <code> deletes"
+	const approve, remove = "Press c to copy", "Press D to delete the originals"
 	for name, tc := range map[string]struct {
 		change func(res *apply.Checked) error
 		flags  []string

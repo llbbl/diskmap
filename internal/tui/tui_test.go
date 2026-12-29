@@ -26,6 +26,7 @@ import (
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
 	moves "github.com/llbbl/diskmap/internal/plan"
+	"github.com/llbbl/diskmap/internal/transfer"
 )
 
 const (
@@ -735,18 +736,32 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 			a.checkHostile()
 			a.applying.check.lines = problem(apply.Explain(context.Background(), "", moves.Refused{hostile}))
 		},
-		"code field":          func() { a.checkHostile(); a.applying.check.field = &codeField{typed: hostile, wrong: true} },
-		"copy starts":         func() { a.copyHostile(copyProgress{}) },
+		"copy question":       func() { a.checkHostile(); a.press("c") },
+		"copy starts":         func() { a.copyHostile(runProgress{}) },
 		"copying":             func() { a.copyHostile(hostileProgress(apply.Copying)) },
 		"copying, other page": func() { a.copyHostile(hostileProgress(apply.Copying)); a.press("6") },
-		"copy stops":          func() { a.copyHostile(hostileProgress(apply.Reading)); a.copying.stopping = true },
+		"copy stops":          func() { a.copyHostile(hostileProgress(apply.Reading)); a.run.stopping = true },
 		"copy, asking":        func() { a.copyHostile(hostileProgress(apply.Copying)); a.asking = true },
 		"copy, leaving":       func() { a.copyHostile(hostileProgress(apply.Started)); a.leaving = true },
 		"copy ended": func() {
-			a.copyHostile(copyProgress{})
+			a.copyHostile(runProgress{})
 			left := hostileProgress(apply.Started).Entry
 			lines, err := apply.Result{Notes: []string{hostile}, Before: hostileMoves(), Left: []moves.Entry{left}}.Lines(context.Background(), "/", errors.New(hostile))
-			a.copying.finished, a.copying.lines = true, append(lines, problem(err)...)
+			a.run.finished, a.run.lines = true, append(lines, problem(err)...)
+		},
+		"removal question":      func() { a.checkHostile(); a.press("D") },
+		"removal question, end": func() { a.checkHostile(); a.press("D", "end") },
+		"removal starts":        func() { a.removeHostile(runProgress{}) },
+		"removing":              func() { a.removeHostile(hostileProgress(apply.Removing)) },
+		"removing, other page":  func() { a.removeHostile(hostileProgress(apply.Reading)); a.press("6") },
+		"removal stops":         func() { a.removeHostile(hostileProgress(apply.Removed)); a.run.stopping = true },
+		"removal, asking":       func() { a.removeHostile(hostileProgress(apply.Removing)); a.asking = true },
+		"removal, leaving":      func() { a.removeHostile(hostileProgress(apply.Started)); a.leaving = true },
+		"removal ended": func() {
+			a.removeHostile(runProgress{})
+			all := []apply.Originals{{Move: hostileMoves()[0], Removed: transfer.Removed{Files: 1, Stayed: []string{hostile}}, Begun: true, Err: errors.New(hostile)}}
+			lines, err := apply.Removal{Before: hostileMoves(), Gone: all, Left: all}.Lines(context.Background(), "/", errors.New(hostile))
+			a.run.finished, a.run.lines = true, append(lines, problem(err)...)
 		},
 		"notice": func() { a.press("1"); a.notice = clean(strings.Repeat(hostile, 20)) },
 		"help":   func() { a.press("1", "?") },
@@ -755,7 +770,7 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			a.job, a.asking, a.leaving, a.help, a.form = nil, false, false, false, form{}
 			a.dropComparison()
-			a.mark, a.applying, a.copying = nil, nil, nil
+			a.mark, a.applying, a.run = nil, nil, nil
 			a.page, a.open.inspect = homePage, false
 			a.send(tea.WindowSizeMsg{Width: 200, Height: 60})
 			enter()
