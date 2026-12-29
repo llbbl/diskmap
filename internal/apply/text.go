@@ -26,8 +26,13 @@ type Line struct {
 	Whole  bool // not to be wrapped, so that its paths can be copied
 }
 
-// NewRequest reads the plan at path as it is now. The text of its error is safe to print.
+var errNoLastUse = errors.New("apply is not available on this system, because it has no last-use dates to plan from. Nothing was copied or removed")
+
+// NewRequest reads the plan at path as it is now, or refuses if lastUsed is nil. The text of its error is safe to print.
 func NewRequest(ctx context.Context, path string, lastUsed report.LastUsed, volume func(root string) (mount.Volume, error)) (Request, error) {
+	if lastUsed == nil {
+		return Request{}, errNoLastUse
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Request{}, err
