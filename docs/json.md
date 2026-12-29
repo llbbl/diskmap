@@ -64,6 +64,23 @@ nothing to do. `status` is `problems` if any level is `fail`, so look for `warn`
 The values of `level` are stable. `subject` and `message` are text for people and can change, with one exception: a finding with the
 subject `config` and the level `fail` always means that the config could not be loaded and nothing else was checked.
 
+`links` says where the symlinks listed in the current index lead now. It is null without `--links`, and if they could not be checked,
+such as without an index or with one that has no file types, from an import or an earlier diskmap. With `--links`, a finding then says why.
+
+| Field | Value |
+|---|---|
+| `index`, `finished_at` | As in `report`: the current index, and the end of its scan |
+| `total_count` | All symlinks in the index. Each is in one of the five results below |
+| `fine_count` | Something is at the target |
+| `changed_count` | Gone since the scan, or no longer a symlink |
+| `unreadable_count` | The symlink or its target could not be looked up. After 5 lookups without an answer, this includes all that are left, and a finding says so |
+| `target_not_connected` | Section: the target could not be reached, and is on a destination in the config, or in a folder where drives are mounted, that is not connected or gives no answer |
+| `broken` | Section: following the symlink ends at nothing, at a file where a folder should be, or in a loop |
+
+Each section has `total_count`, `truncated` and `rows`: the first 10, or all with `--all`. Each row has `link`, the path of the symlink, and `target`, its text, which can be a relative path.
+A symlink that reaches such a drive through another one is in `target_not_connected` too, but through two others it is in `broken`.
+Broken symlinks are a finding with the level `warn`, so they change neither `status` nor the exit code. They can also be broken only for now.
+
 ## report
 Rows are the same as in the text: the 10 largest of each section, or all with `--all`.
 

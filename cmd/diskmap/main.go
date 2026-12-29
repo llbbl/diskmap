@@ -22,7 +22,6 @@ import (
 
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
-	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/mount"
@@ -40,7 +39,7 @@ const (
 	usageAudit       = "diskmap audit [--full] [--json] [move ID]"
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [--json] [old.db new.db]"
-	usageDoctor      = "diskmap doctor [--json]"
+	usageDoctor      = "diskmap doctor [--links [--all]] [--json]"
 	usageFiles       = "diskmap files [--days N] [--all] [--json] [index]"
 	usageHistory     = "diskmap history [--json]"
 	usageImport      = "diskmap import <gdu.json>"
@@ -152,32 +151,6 @@ func newFlags(name, usage string) *flag.FlagSet {
 		flags.PrintDefaults()
 	}
 	return flags
-}
-
-func checkSetup(args []string) error {
-	flags := newFlags("doctor", usageDoctor)
-	asJSON := jsonFlag(flags)
-	if err := flags.Parse(args); err != nil {
-		return usageError{err}
-	}
-	if flags.NArg() != 0 {
-		return usageError{errors.New("usage: " + usageDoctor)}
-	}
-	if *asJSON {
-		result, code := doctorJSON(doctor.Check())
-		if err := writeJSON(os.Stdout, result); err != nil {
-			return err
-		}
-		if code != 0 {
-			os.Exit(code)
-		}
-		return nil
-	}
-	// The findings already say what is wrong, so there is no error to print after them.
-	if code := doctor.Run(os.Stdout); code != 0 {
-		os.Exit(code)
-	}
-	return nil
 }
 
 func importGDU(ctx context.Context, args []string, out io.Writer) error {

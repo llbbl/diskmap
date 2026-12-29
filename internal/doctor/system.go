@@ -26,6 +26,11 @@ func system() Probes {
 		Resolve:        resolve,
 		SameFile:       sameFile,
 		FullDiskAccess: openPrivacyDatabase,
+		Readlink:       os.Readlink,
+		Follow: func(path string) error {
+			_, err := os.Stat(path)
+			return err
+		},
 	}
 }
 
