@@ -199,24 +199,28 @@ func (m *model) answer(key string) tea.Cmd {
 	case "esc":
 		c.asks, m.scroll = false, 0
 	default:
-		m.scrollBy(key)
+		if _, scrolls := move(key, 0, 1, 1); scrolls {
+			m.scrollBy(key)
+		} else {
+			c.asks, m.scroll = false, 0
+		}
 	}
 	return nil
 }
 
 func (m *model) questionView(c *planCheck) (lines []string, focus int, hints string) {
-	about := []apply.Line{{Text: "Press y to copy what is in the plan, as diskmap apply does. Esc goes back."}, {},
+	path := apply.Line{Text: "Saved plan " + clean(c.path), Whole: true}
+	about := []apply.Line{{Text: "Press y to copy what is in the plan, as diskmap apply does. Esc goes back."}, {}, path, {},
 		{Text: "Each folder is checked again right before its turn, and its copy is read back and compared. The originals stay."}}
 	hints = "y copy"
 	if c.removing {
-		about = append([]apply.Line{{Text: "Press y to delete these originals. This can't be undone. Esc goes back."}, {}}, c.removals...)
+		about = append([]apply.Line{{Text: "Press y to delete these originals. This can't be undone. Esc goes back."}, {}, path, {}}, c.removals...)
 		// The code and what follows it are only for the command.
 		if i := slices.Index(about, apply.Line{Text: "Removal code: " + c.removalCode}); i > 0 {
 			about = about[:i]
 		}
 		hints = "y delete"
 	}
-	lines = append(m.wrapLine(apply.Line{Text: "Saved plan " + clean(c.path), Whole: true}), "")
 	for _, l := range about {
 		lines = append(lines, m.wrapLine(l)...)
 	}

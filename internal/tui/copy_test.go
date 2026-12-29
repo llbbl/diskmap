@@ -163,8 +163,16 @@ func (a *app) onlyYStarts(open string, calls *int) {
 		}
 		a.leaving = false
 	}
+	// A key that neither answers nor scrolls takes the question back, so a word typed into the wrong window starts nothing.
+	for _, stray := range []string{map[string]string{"c": "D", "D": "c"}[open], "enter", "a", " "} {
+		a.backTo(check)
+		a.press(open, stray, "y")
+		if *calls != 0 {
+			a.t.Fatalf("y started it after %q", stray)
+		}
+	}
 	a.backTo(check)
-	a.press(open, map[string]string{"c": "D", "D": "c"}[open], "?", "?", "enter", "down", "y")
+	a.press(open, "?", "?", "down", "y")
 	if *calls != 1 {
 		a.t.Errorf("%d runs after y", *calls)
 	}
@@ -636,9 +644,9 @@ func TestCopy_At80Columns(t *testing.T) {
 	a.press("c")
 	path := a.applying.check.path
 	a.applying.check.path = "/data/plans/a.json"
-	page(`Saved plan /data/plans/a.json
+	page(`Press y to copy what is in the plan, as diskmap apply does. Esc goes back.
 
-Press y to copy what is in the plan, as diskmap apply does. Esc goes back.
+Saved plan /data/plans/a.json
 
 Each folder is checked again right before its turn, and its copy is read back
 and compared. The originals stay.

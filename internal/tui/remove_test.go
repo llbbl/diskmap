@@ -191,6 +191,7 @@ func TestRemove_QuestionListsWhatTheCheckDoes(t *testing.T) {
 	want, _, _ := strings.Cut(all, "\n\nRemoval code: ")
 	a.press("D")
 	_, list, _ := strings.Cut(a.text(), "Esc goes back.\n\n")
+	_, list, _ = strings.Cut(list, "\n\n") // the line with the plan's path
 	list, hints, _ := strings.Cut(list, "\n\n\n")
 	if list != want || strings.Contains(hints, "code") {
 		t.Errorf("lists\n%s\nwant\n%s", list, want)
@@ -519,9 +520,9 @@ func TestRemove_At80Columns(t *testing.T) {
 	a.send(tea.WindowSizeMsg{Width: 80, Height: 24})
 	a.press("r", "D")
 	a.applying.check.path = "/data/plans/a.json"
-	a.showsPage(`Saved plan /data/plans/a.json
+	a.showsPage(`Press y to delete these originals. This can't be undone. Esc goes back.
 
-Press y to delete these originals. This can't be undone. Esc goes back.
+Saved plan /data/plans/a.json
 
 Recorded as copied. A removal deletes the originals that still match their
 copy:
