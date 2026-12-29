@@ -94,14 +94,17 @@ volume_uuid = "some-uuid"
 	}
 }
 
-func TestLoad_ExampleConfig(t *testing.T) {
-	t.Setenv("DISKMAP_CONFIG", "../../config.example.toml")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cfg.RustTargets(); err != nil {
-		t.Error(err)
+var examples = []string{"../../config.example.toml", "../../config.linux.example.toml"}
+
+func TestLoad_ExampleConfigs(t *testing.T) {
+	for _, path := range examples {
+		cfg, err := LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cfg.RustTargets(); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
 	}
 }
 
@@ -165,10 +168,11 @@ func TestLoad_Rules(t *testing.T) {
 	}
 }
 
-func TestLoad_ExampleShowsTheDefaultRules(t *testing.T) {
-	t.Setenv("DISKMAP_CONFIG", "../../config.example.toml")
-	if cfg, err := Load(); err != nil || cfg.Rules != defaultRules() {
-		t.Errorf("rules = %+v, %v", cfg, err)
+func TestLoad_ExamplesShowTheDefaultRules(t *testing.T) {
+	for _, path := range examples {
+		if cfg, err := LoadFile(path); err != nil || cfg.Rules != defaultRules() {
+			t.Errorf("%s: rules = %+v, %v", path, cfg, err)
+		}
 	}
 }
 
