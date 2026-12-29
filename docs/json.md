@@ -205,7 +205,7 @@ and `copy_size_bytes` also if it isn't a regular file.
 `reason` is null in the other states. Names match if they differ only in case or Unicode form, and by their exact bytes if they are not valid UTF-8.
 
 Warnings: `no-destination-scan`, `destination-scan-unreadable` (an index can't be read that could be a newer scan of the destination, or the only one), `destination-scan-older` (it ended before the internal scan),
-`destination-changed` (the scan has another UUID than `volume_uuid` in the config, or without that, another root), `destination-incomplete` (`copy_incomplete_folder_count` isn't 0),
+`destination-changed` (the scan has another UUID than `volume_uuid` in the config, or without that, another root, or with the same UUID a root inside or above the configured one), `destination-incomplete` (`copy_incomplete_folder_count` isn't 0),
 `internal-incomplete` (`original_incomplete_folder_count` isn't 0) and `mirror-not-scanned` (the internal scan doesn't cover the mirrored folder).
 
 `status` is `ok` whatever was found, also if nothing could be compared. Nothing was missing from the listing only if all of this is so:

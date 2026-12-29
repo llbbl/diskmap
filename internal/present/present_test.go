@@ -297,6 +297,8 @@ func TestCompare_OnlyAScanOfTheSamePlaceCounts(t *testing.T) {
 		"moved, same UUID":            {"/mnt/moved", "U-1", "U-1", ""},
 		"moved, no UUID":              {"/mnt/moved", "", "U-1", "is of /mnt/archive, and its root in the config is /mnt/moved, so nothing was compared. If that path goes through a link, write the real path"},
 		"subfolder":                   {"/mnt/archive/old", "", "U-1", "its root in the config is /mnt/archive/old,"},
+		"same root in another case":   {"/MNT/Archive", "", "U-1", ""},
+		"moved beside, same UUID":     {"/mnt/archive 1/usb", "U-1", "U-1", ""},
 		"subfolder, same UUID":        {"/mnt/archive/old", "U-1", "U-1", "its root in the config is /mnt/archive/old,"},
 		"folder above, same UUID":     {"/mnt", "U-1", "U-1", "its root in the config is /mnt,"},
 		"other UUID":                  {"/mnt/archive", "U-2", "U-1", "the UUID U-1, and the config has U-2, so nothing was compared"},

@@ -107,7 +107,7 @@ diskmap present --all    # every file
 - The result is as old as the two scans and isn't a verified copy. No contents are compared, so don't delete
   anything because of it.
 - A mirrored folder inside another one is compared only with its own mirror, as in a plan.
-- The scan must be of the volume in `volume_uuid`, or without that, of the `root` in the config. Otherwise nothing is compared.
+- The scan must be of the volume in `volume_uuid`, or without that, of the `root` in the config. With a matching UUID, a `root` inside or above the scanned one is not accepted either. Otherwise nothing is compared.
 - A file with the same name and size at another path is only a hint that it was moved by hand.
 - It needs a scan made by this version or a later one, because older indexes and imports don't say what is a regular file.
 
