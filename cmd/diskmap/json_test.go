@@ -1,0 +1,319 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/llbbl/diskmap/internal/doctor"
+	"github.com/llbbl/diskmap/internal/history"
+	"github.com/llbbl/diskmap/internal/index"
+)
+
+const runsMain = "DISKMAP_TEST_RUNS_MAIN"
+
+// TestMain lets a test start this binary as diskmap, to see its real exit code and streams.
+func TestMain(m *testing.M) {
+	if os.Getenv(runsMain) != "" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// diskmap needs $DISKMAP_CONFIG to be set, so that it never reads a real config.
+func diskmap(t *testing.T, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	if !strings.HasPrefix(os.Getenv("DISKMAP_CONFIG"), filepath.Dir(t.TempDir())) {
+		t.Fatal("the config is not in a folder of this test")
+	}
+	var out, errs strings.Builder
+	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
+	cmd.Env = append(os.Environ(), runsMain+"=1")
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		t.Fatal(err)
+	}
+	return out.String(), errs.String(), cmd.ProcessState.ExitCode()
+}
+
+// decoded also checks that out is one line with one JSON object.
+func decoded(t *testing.T, out string) map[string]any {
+	t.Helper()
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil || strings.Index(out, "\n") != len(out)-1 {
+		t.Fatalf("err = %v, printed %q", err, out)
+	}
+	return got
+}
+
+func quoted(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestJSON_History(t *testing.T) {
+	data := t.TempDir()
+	budgeted(t, data, "budget = '1 KiB'")
+	first := indexed(t, data, 0, nil)
+	second := indexed(t, data, scanEnd, map[string]int64{"a": 10, "b": 3})
+	damaged := indexed(t, data, scanEnd, nil)
+	current := indexed(t, data, scanEnd+3600, map[string]int64{"a": 10})
+	pruned := filepath.Join(data, "index-20000101-000000.000.db")
+	if err := errors.Join(
+		os.WriteFile(damaged, []byte("damaged"), 0o600),
+		os.WriteFile(second+".pin", nil, 0o600),
+		os.WriteFile(pruned+".summary.json", []byte(`{"format":1,"scan":{"roots":["/mnt/archive/<a>&b","/home/me"],"finished_at":"2000-01-01T02:00:00+02:00","files":4,"allocated":5000000000}}`), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	_, unreadable := index.Open(damaged)
+	if unreadable == nil {
+		t.Fatal("the damaged index can be read")
+	}
+	used := sizeOf(t, first) + sizeOf(t, second) + sizeOf(t, damaged) + sizeOf(t, current) + sizeOf(t, pruned+".summary.json")
+
+	// Without an end time, a scan is placed by the time in its name, which is now.
+	want := fmt.Sprintf(`{"schema":1,"command":"history","status":"ok","data":{"used_bytes":%d,"used_complete":true,"budget_bytes":1024,"scans":[`, used) +
+		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":false,"readable":false,"index_bytes":7,"roots":[],"finished_at":null,"file_count":null,"allocated_bytes":null},`, quoted(t, damaged)) +
+		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":null,"file_count":0,"allocated_bytes":0},`, quoted(t, first), sizeOf(t, first)) +
+		fmt.Sprintf(`{"path":%s,"current":true,"pinned":false,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":"2023-11-14T23:13:20Z","file_count":1,"allocated_bytes":10737418240},`, quoted(t, current), sizeOf(t, current)) +
+		fmt.Sprintf(`{"path":%s,"current":false,"pinned":true,"pruned":false,"readable":true,"index_bytes":%d,"roots":[{"path":"/homes/me"}],"finished_at":"2023-11-14T22:13:20Z","file_count":2,"allocated_bytes":13958643712},`, quoted(t, second), sizeOf(t, second)) +
+		fmt.Sprintf(`{"path":%s,"current":false,"pinned":false,"pruned":true,"readable":true,"index_bytes":0,"roots":[{"path":"/mnt/archive/<a>&b"},{"path":"/home/me"}],"finished_at":"2000-01-01T00:00:00Z","file_count":4,"allocated_bytes":5000000000}`, quoted(t, pruned)) +
+		fmt.Sprintf(`]},"warnings":[{"code":"note","message":%s},{"code":"note","message":"Scan history is over the budget. To see what could go, run: diskmap prune"}],"error":null}`, quoted(t, unreadable.Error())) + "\n"
+	out, stderr, code := diskmap(t, "history", "--json")
+	if out != want || stderr != "" || code != 0 {
+		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)
+	}
+	decoded(t, out)
+}
+
+func TestJSON_HistoryWithoutScans(t *testing.T) {
+	data := t.TempDir()
+	budgeted(t, data, "budget = 0")
+	const want = `{"schema":1,"command":"history","status":"ok","data":{"used_bytes":0,"used_complete":true,"budget_bytes":null,"scans":[]},"warnings":[],"error":null}` + "\n"
+	for _, flag := range []string{"--json", "-json", "--json=true"} {
+		if out, stderr, code := diskmap(t, "history", flag); out != want || stderr != "" || code != 0 {
+			t.Errorf("%s: exit code %d, stderr %q, printed\n%s", flag, code, stderr, out)
+		}
+	}
+	decoded(t, want)
+}
+
+func TestJSON_HistoryIncompleteSize(t *testing.T) {
+	var out strings.Builder
+	if err := writeJSON(&out, historyJSON(nil, 3072, 0, errors.New("open /mnt/archive: permission denied"))); err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"schema":1,"command":"history","status":"ok","data":{"used_bytes":3072,"used_complete":false,"budget_bytes":null,"scans":[]},` +
+		`"warnings":[{"code":"note","message":"The total size is incomplete: open /mnt/archive: permission denied"}],"error":null}` + "\n"
+	if out.String() != want {
+		t.Errorf("printed\n%swant\n%s", &out, want)
+	}
+	decoded(t, out.String())
+}
+
+func TestJSON_Times(t *testing.T) {
+	east := time.FixedZone("", 2*60*60)
+	for want, end := range map[string]time.Time{
+		`"2026-03-01T09:14:00Z"`: time.Date(2026, 3, 1, 11, 14, 0, 0, east),
+		`"9999-12-31T23:00:00Z"`: time.Date(10000, 1, 1, 1, 0, 0, 0, east),
+		"null":                   {},
+		"null ":                  time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC),
+		"null  ":                 time.Date(0, 1, 1, 1, 0, 0, 0, east),
+	} {
+		var out strings.Builder
+		scan := history.Scan{Summary: index.Summary{FinishedAt: end}}
+		if err := writeJSON(&out, historyJSON([]history.Scan{scan}, 0, 0, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), `"finished_at":`+strings.TrimSpace(want)+",") {
+			t.Errorf("%v: printed\n%s", end, &out)
+		}
+	}
+}
+
+// A time in milliseconds, read as seconds, is tens of thousands of years away.
+func TestJSON_HistoryWithATimeThatCantBeWritten(t *testing.T) {
+	data := t.TempDir()
+	budgeted(t, data, "")
+	good, far := indexed(t, data, scanEnd, nil), indexed(t, data, scanEnd*1000, nil)
+	if out, stderr, code := diskmap(t, "history"); !strings.Contains(out, "2 scans") || stderr != "" || code != 0 {
+		t.Errorf("exit code %d, stderr %q, printed\n%s", code, stderr, out)
+	}
+	out, stderr, code := diskmap(t, "history", "--json")
+	got := decoded(t, out)
+	if got["status"] != "ok" || stderr != "" || code != 0 {
+		t.Fatalf("exit code %d, stderr %q, printed\n%s", code, stderr, out)
+	}
+	ends := map[any]any{}
+	for _, scan := range got["data"].(map[string]any)["scans"].([]any) {
+		ends[scan.(map[string]any)["path"]] = scan.(map[string]any)["finished_at"]
+	}
+	if want := map[any]any{good: "2023-11-14T22:13:20Z", far: nil}; !maps.Equal(ends, want) {
+		t.Errorf("got %v, want %v", ends, want)
+	}
+}
+
+func TestJSON_Doctor(t *testing.T) {
+	fine := []doctor.Finding{{Level: doctor.OK, Subject: "config", Message: "read from /home/me/config.toml"},
+		{Level: doctor.Warn, Subject: "protect", Message: "nothing is at /home/me/taxes", Fix: "Correct the path."},
+		{Level: doctor.Unknown, Subject: "destinations.archive", Message: "/mnt/archive did not answer"}}
+	const rows = `{"level":"ok","subject":"config","message":"read from /home/me/config.toml","fix":""},` +
+		`{"level":"warn","subject":"protect","message":"nothing is at /home/me/taxes","fix":"Correct the path."},` +
+		`{"level":"unknown","subject":"destinations.archive","message":"/mnt/archive did not answer","fix":""}`
+	for _, tc := range []struct {
+		findings     []doctor.Finding
+		code         int
+		status, rows string
+	}{
+		{nil, 0, "ok", ""},
+		{fine, 0, "ok", rows},
+		{append(fine[:3:3], doctor.Finding{Level: doctor.Fail, Subject: "data_dir", Message: "is not set", Fix: "Set data_dir."}), 1, "problems",
+			rows + `,{"level":"fail","subject":"data_dir","message":"is not set","fix":"Set data_dir."}`},
+	} {
+		var out strings.Builder
+		result, code := doctorJSON(tc.findings)
+		if err := writeJSON(&out, result); err != nil {
+			t.Fatal(err)
+		}
+		if code != tc.code {
+			t.Errorf("%s: exit code %d, want %d", tc.status, code, tc.code)
+		}
+		want := `{"schema":1,"command":"doctor","status":"` + tc.status + `","data":{"findings":[` + tc.rows + `]},"warnings":[],"error":null}` + "\n"
+		if out.String() != want {
+			t.Errorf("printed\n%swant\n%s", &out, want)
+		}
+		decoded(t, out.String())
+	}
+}
+
+// A missing config is a finding, and doctor stops there, before it looks at the system.
+func TestJSON_DoctorFindsAProblem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	const fix = "Copy config.example.toml to that path and edit it."
+	want := "fail     config: there is no config file at " + path + "\n         " + fix + "\n\n0 ok, 0 warn, 1 fail, 0 unknown\n"
+	if out, stderr, code := diskmap(t, "doctor"); out != want || stderr != "" || code != 1 {
+		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)
+	}
+	want = `{"schema":1,"command":"doctor","status":"problems","data":{"findings":[{"level":"fail","subject":"config","message":` +
+		quoted(t, "there is no config file at "+path) + `,"fix":"` + fix + `"}]},"warnings":[],"error":null}` + "\n"
+	out, stderr, code := diskmap(t, "doctor", "--json")
+	if out != want || stderr != "" || code != 1 {
+		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)
+	}
+	decoded(t, out)
+}
+
+func TestJSON_Errors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "archive")
+	budgeted(t, missing, "")
+	for _, tc := range []struct{ command, args, code, message string }{
+		{"history", "--json", "failed", "data_dir " + missing + " does not exist; drive not mounted?"},
+		{"history", "--json extra", "usage", "usage: " + usageHistory},
+		{"history", "--wrong --json", "usage", "flag provided but not defined: -wrong"},
+		{"doctor", "--json extra", "usage", "usage: " + usageDoctor},
+		{"doctor", "--wrong --json", "usage", "flag provided but not defined: -wrong"},
+	} {
+		args := append([]string{tc.command}, strings.Fields(tc.args)...)
+		want := `{"schema":1,"command":"` + tc.command + `","status":"error","data":null,"warnings":[],"error":{"code":"` + tc.code + `","message":` + quoted(t, tc.message) + "}}\n"
+		out, stderr, code := diskmap(t, args...)
+		if out != want || code != 1 || !strings.HasSuffix(stderr, "diskmap: "+tc.message+"\n") {
+			t.Errorf("%v: exit code %d, stderr %q, printed\n%swant\n%s", args, code, stderr, out, want)
+		}
+		decoded(t, out)
+
+		args = strings.Fields(tc.command + " " + strings.ReplaceAll(tc.args, "--json", ""))
+		if out, text, code := diskmap(t, args...); out != "" || code != 1 || text != stderr {
+			t.Errorf("%v: exit code %d, printed %q, stderr %q, and with --json %q", args, code, out, text, stderr)
+		}
+	}
+	if out, stderr, code := diskmap(t, "history", "--json", "-h"); out != "" || code != 0 || !strings.HasPrefix(stderr, "usage: "+usageHistory+"\n") {
+		t.Errorf("exit code %d, printed %q, stderr %q", code, out, stderr)
+	}
+}
+
+func TestJSON_OtherCommandsRejectTheFlag(t *testing.T) {
+	t.Setenv("DISKMAP_CONFIG", filepath.Join(t.TempDir(), "none.toml"))
+	for _, command := range []string{"apply", "audit", "classify", "diff", "files", "import", "moves", "pin", "plan", "prune",
+		"report", "rust-targets", "scan", "tui", "unpin"} {
+		out, stderr, code := diskmap(t, command, "--json")
+		if out != "" || code != 1 || !strings.HasSuffix(stderr, "\ndiskmap: flag provided but not defined: -json\n") {
+			t.Errorf("%s: exit code %d, printed %q, stderr %q", command, code, out, stderr)
+		}
+	}
+}
+
+type brokenPipe struct{}
+
+func (brokenPipe) Write([]byte) (int, error) { return 0, syscall.EPIPE }
+
+func TestJSON_FailedWriteIsAnError(t *testing.T) {
+	budgeted(t, t.TempDir(), "")
+	args := []string{"--json"}
+	if err := withJSONError(brokenPipe{}, "history", args, listHistory(args, brokenPipe{})); !errors.Is(err, syscall.EPIPE) {
+		t.Errorf("err = %v", err)
+	}
+	if err := withJSONError(brokenPipe{}, "history", args, usageError{flag.ErrHelp}); !errors.Is(err, flag.ErrHelp) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestJSON_NamesThatAreNotUTF8(t *testing.T) {
+	const name = "/mnt/archive/caf\xe9"
+	var out strings.Builder
+	scan := history.Scan{Snapshot: index.Snapshot{Path: name}, Summary: index.Summary{Roots: []string{name, "/mnt/archive/café"}}}
+	if err := writeJSON(&out, historyJSON([]history.Scan{scan}, 0, 0, nil)); err != nil {
+		t.Fatal(err)
+	}
+	const field = `{"path":"/mnt/archive/caf` + "\ufffd" + `","path_base64":"L21udC9hcmNoaXZlL2NhZuk="`
+	if got := out.String(); !strings.Contains(got, `"scans":[`+field+`,"current"`) || !strings.Contains(got, `"roots":[`+field+`},{"path":"/mnt/archive/café"}]`) {
+		t.Errorf("printed\n%s", got)
+	}
+	decoded(t, out.String())
+}
+
+func TestJSON_FileNameThatIsNotUTF8(t *testing.T) {
+	data := t.TempDir()
+	budgeted(t, data, "")
+	path := filepath.Join(data, "index-\xff.db")
+	if err := os.WriteFile(path, []byte("damaged"), 0o600); errors.Is(err, syscall.EILSEQ) {
+		t.Skip("this file system only takes names that are valid UTF-8")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := diskmap(t, "history", "--json")
+	scan := decoded(t, out)["data"].(map[string]any)["scans"].([]any)[0].(map[string]any)
+	raw, err := base64.StdEncoding.DecodeString(scan["path_base64"].(string))
+	if err != nil || string(raw) != path || scan["path"] != filepath.Join(data, "index-\ufffd.db") || stderr != "" || code != 0 {
+		t.Errorf("err = %v, exit code %d, stderr %q, printed\n%s", err, code, stderr, out)
+	}
+}
+
+func TestHistory_TextOfWarnings(t *testing.T) {
+	scan := history.Scan{Snapshot: index.Snapshot{Path: "/mnt/archive/index-a.db"}, Size: 7, Err: errors.New("bad\x1b index"), Pinned: true, PinErr: errors.New("bad pin")}
+	p := printer{home: "/home/me"}
+	p.history([]history.Scan{scan}, 7, 0, errors.New("no access"))
+	const want = "Scan history: 1 scan, at least 7 B, no budget\n" +
+		"  Ended  Files  Used  Change  Index  Name\n" +
+		"  -      -      -             7 B    index-a.db  pinned, can't be read\n" +
+		"\nWarning: bad\\x1b index\nWarning: bad pin\nWarning: The total size is incomplete: no access\n"
+	if p.String() != want {
+		t.Errorf("printed\n%swant\n%s", p.String(), want)
+	}
+}

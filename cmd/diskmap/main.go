@@ -35,9 +35,9 @@ const (
 	usageAudit       = "diskmap audit [--full] [move ID]"
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [old.db new.db]"
-	usageDoctor      = "diskmap doctor"
+	usageDoctor      = "diskmap doctor [--json]"
 	usageFiles       = "diskmap files [--days N] [--all] [index]"
-	usageHistory     = "diskmap history"
+	usageHistory     = "diskmap history [--json]"
 	usageImport      = "diskmap import <gdu.json>"
 	usageMoves       = "diskmap moves"
 	usagePin         = "diskmap pin <scan>"
@@ -66,11 +66,13 @@ func main() {
 		"diff": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return printDiff(ctx, args, os.Stdout) })
 		},
-		"doctor": checkSetup,
+		"doctor": func(args []string) error { return withJSONError(os.Stdout, "doctor", args, checkSetup(args)) },
 		"files": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return printFiles(ctx, args, report.Spotlight(), os.Stdout) })
 		},
-		"history": func(args []string) error { return listHistory(args, os.Stdout) },
+		"history": func(args []string) error {
+			return withJSONError(os.Stdout, "history", args, listHistory(args, os.Stdout))
+		},
 		"import": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return importGDU(ctx, args, os.Stdout) })
 		},
@@ -140,11 +142,22 @@ func newFlags(name, usage string) *flag.FlagSet {
 
 func checkSetup(args []string) error {
 	flags := newFlags("doctor", usageDoctor)
+	asJSON := jsonFlag(flags)
 	if err := flags.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: " + usageDoctor)
+		return usageError{errors.New("usage: " + usageDoctor)}
+	}
+	if *asJSON {
+		result, code := doctorJSON(doctor.Check())
+		if err := writeJSON(os.Stdout, result); err != nil {
+			return err
+		}
+		if code != 0 {
+			os.Exit(code)
+		}
+		return nil
 	}
 	// The findings already say what is wrong, so there is no error to print after them.
 	if code := doctor.Run(os.Stdout); code != 0 {
@@ -355,7 +368,7 @@ func openViewer(args []string) error {
 		return errors.New("usage: " + usageTUI)
 	}
 	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) || os.Getenv("TERM") == "" || os.Getenv("TERM") == "dumb" {
-		return errors.New("the viewer needs an interactive terminal. Without one, use \"" + usageDoctor + "\", \"" + usageScan + "\" or \"" + usageImport + "\"")
+		return errors.New("the viewer needs an interactive terminal. Without one, use \"diskmap doctor\", \"" + usageScan + "\" or \"" + usageImport + "\"")
 	}
 	return tui.Run(os.Stdout)
 }
