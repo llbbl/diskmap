@@ -1,6 +1,7 @@
 package present
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -83,9 +84,9 @@ func check(ctx context.Context, req CheckRequest) (*Result, error) {
 	for i := range result.Destinations {
 		d := &result.Destinations[i]
 		if drive := drives[d.Name]; drive != nil {
-			// A config without a UUID takes any drive at the root, but the scan says which one it listed.
-			if scanned := d.Scan.VolumeUUID; drive.Problem == "" && scanned != "" && !strings.EqualFold(scanned, drive.VolumeUUID) {
-				drive.Problem = plan.ProblemOtherVolume + drive.VolumeUUID
+			// A config without a UUID takes any drive at the root, but the scan says which one it listed. A scan that Compare already refused keeps its own message.
+			if scanned := d.Scan.VolumeUUID; drive.Problem == "" && d.Mirrors[0].Problem != Changed && scanned != "" && !strings.EqualFold(scanned, drive.VolumeUUID) {
+				drive.Problem = plan.ProblemOtherVolume + cmp.Or(drive.VolumeUUID, "unknown")
 			}
 			if drive.Problem != "" && len(drives) == 1 {
 				return nil, unusable(drive, drive.Problem)

@@ -373,3 +373,21 @@ func TestCheck_AnotherDriveThanTheScanned(t *testing.T) {
 		t.Errorf("the scanned drive in another case: %q", got)
 	}
 }
+
+// A drive that was replaced, with the config updated, needs a new scan, and the message must say so.
+func TestCheck_ScanOfTheDriveBefore(t *testing.T) {
+	d := newDisk(t)
+	d.put("f", "12345", "12345")
+	d.scan()
+	conf := d.req.Config.Destinations["nas"]
+	conf.VolumeUUID = "U-2"
+	d.req.Config.Destinations["nas"] = conf
+	d.req.Volume = func(root string) (mount.Volume, error) {
+		v, err := volumeAt(root)
+		v.UUID = "U-2"
+		return v, err
+	}
+	if m := d.check(); m.Problem != Changed || m.Checked != nil || d.read != 0 {
+		t.Errorf("read %d bytes, found %+v", d.read, m)
+	}
+}
