@@ -76,3 +76,16 @@ func text(c []int8) string {
 	}
 	return string(b)
 }
+
+// Below always returns none on macOS, even for a path that is missing, because it doesn't look for mounts here. So none
+// doesn't mean that there are none, and a caller must compare devices itself.
+func Below(string) ([]Point, error) { return nil, nil }
+
+func pathOf(f *os.File) (string, error) {
+	var buf [1024]byte // MAXPATHLEN, which F_GETPATH requires
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_GETPATH, uintptr(unsafe.Pointer(&buf[0])))
+	if errno != 0 {
+		return "", errno
+	}
+	return string(buf[:bytes.IndexByte(buf[:], 0)]), nil
+}

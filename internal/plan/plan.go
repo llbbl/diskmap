@@ -481,6 +481,8 @@ func (d *Destination) update(v mount.Volume, err error) {
 		d.Problem = "it can't be checked: " + err.Error()
 	case !v.Mounted:
 		d.Problem = "only a plain folder is there, not a connected drive or share"
+	case v.UUIDUnknown:
+		d.Problem = "this system can't tell which drive it is, because it can't read the UUIDs of drives"
 	case d.expected != "" && v.UUID == "":
 		d.Problem = "it reports no UUID, so it can't be compared with volume_uuid"
 	case d.expected != "" && !strings.EqualFold(d.expected, v.UUID):

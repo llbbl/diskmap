@@ -665,3 +665,38 @@ func TestRemove_OtherEntryIsCopiedLater(t *testing.T) {
 		t.Error("the removal code didn't change with another copy")
 	}
 }
+
+// Two empty UUIDs are only equal for a drive that reports none, not if the system can't read them.
+func TestUnknownUUID_IsNotTheSameDrive(t *testing.T) {
+	t.Parallel()
+	const want = "can't tell which drive"
+	w := newWorld(t, plan.Folder)
+	w.noUUID()
+	must1(w.run(t.Context()))
+	w.volume.UUIDUnknown = true
+
+	res, err := w.remove(t.Context())
+	w.fails(err, want)
+	if len(res.Gone) != 0 || len(res.Left) != 1 || res.Left[0].Begun || !exists(w.old+"/film") {
+		t.Errorf("%+v", res)
+	}
+	audited := must1(w.audit(t.Context(), nil))
+	if len(audited.Away) != 1 {
+		t.Fatalf("%+v", audited)
+	}
+	w.fails(audited.Away[0].Err, want)
+	removable := func() string {
+		return fmt.Sprint(Checked{Removable: []moves.Move{audited.Moves[0].Move}}.Removals(w.home, w.lookup))
+	}
+	if lines := removable(); !strings.Contains(lines, want) || strings.Contains(lines, "The drive with this copy isn't") {
+		t.Error(lines)
+	}
+
+	w.volume.UUIDUnknown = false
+	if lines := removable(); strings.Contains(lines, want) || strings.Contains(lines, "The drive with this copy isn't") {
+		t.Error(lines)
+	}
+	if res, err := w.remove(t.Context()); err != nil || len(res.Gone) != 1 || exists(w.old+"/film") {
+		t.Errorf("%+v, %v", res, err)
+	}
+}
