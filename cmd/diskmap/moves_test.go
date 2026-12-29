@@ -62,7 +62,7 @@ func TestMoves(t *testing.T) {
 	}
 	out, err := printed()
 	lines := strings.Split(out, "\n")
-	if err != nil || len(lines) != 3 ||
+	if err != nil || len(lines) != 4 || lines[2] != "To compare the copies with this record, run: diskmap audit" ||
 		!strings.HasSuffix(lines[0], "  failed       200 MiB  "+second+"  ~/music (only the files directly in it) to /drive/music") ||
 		!strings.HasSuffix(lines[1], `  copying      200 MiB  `+first+`  ~/old\x1b[2J\n\u202e\xff to /drive/old\x1b\n`) {
 		t.Errorf("err = %v, printed\n%s", err, out)

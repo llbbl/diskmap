@@ -277,6 +277,11 @@ checked and diskmap left the original as it was, `removing` that a removal of th
 record is kept twice, as `moves.db` in `data_dir` and next to the config file, which must be different folders on file systems that
 support locks. Moves of `rust-targets` are not in it.
 
+`diskmap audit [--full] [move ID]` compares the copies with that record and changes nothing. It looks at names, kinds, sizes, times
+and link targets, and with `--full` it also reads every file, which can take as long as the copy did. The exit code is 1 if it
+found a problem. A drive that isn't connected is listed as not checked, which alone still gives 0. Extended attributes, which include
+resource forks on macOS, aren't in the record, so matching contents say nothing about them.
+
 ### Remove the originals
 After that, the archive has the only copy, so look at the copies first. Without a flag, `diskmap apply <plan>` lists what is
 recorded as copied and prints the removal code, which is another one than for the copy. A removal deletes the originals that

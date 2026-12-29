@@ -42,11 +42,19 @@ func listMoves(args []string, out io.Writer) error {
 		_, _ = fmt.Fprintf(&p, "%s  %-8s  %10s  %s  %s to %s\n", time.Unix(0, m.At[moves.Copying]).Format("2006-01-02 15:04"),
 			m.State, text.Size(m.Bytes), text.Clean(m.ID), text.Clean(source), text.Clean(m.Destination))
 	}
-	if len(list.Moves) == 0 && len(list.Notes) > 0 {
-		p.line(0, "The file that could be read has no moves.")
-	} else if len(list.Moves) == 0 {
-		p.line(0, "Nothing was moved yet. Moves of rust-targets are not in this list.")
+	if len(list.Moves) == 0 {
+		p.noMoves(list.Notes)
+	} else {
+		p.line(0, "To compare the copies with this record, run: diskmap audit")
 	}
 	_, err = io.WriteString(out, p.String())
 	return err
+}
+
+func (p *printer) noMoves(notes []string) {
+	if len(notes) > 0 {
+		p.line(0, "The file that could be read has no moves.")
+	} else {
+		p.line(0, "Nothing was moved yet. Moves of rust-targets are not in this list.")
+	}
 }

@@ -58,7 +58,7 @@ func (a Audited) found() string {
 	for _, c := range []struct {
 		name  string
 		paths []string
-	}{{"missing", a.Missing}, {"changed", a.Changed}, {"elsewhere", a.Elsewhere}} {
+	}{{"missing", a.Missing}, {"changed", a.Changed}, {"elsewhere", a.Elsewhere}, {"retimed", a.Retimed}} {
 		if len(c.paths) > 0 {
 			s += fmt.Sprint(", ", c.name, " ", c.paths)
 		}
@@ -170,17 +170,21 @@ func TestAudit_Files(t *testing.T) {
 	}
 }
 
-// moved records and copies a folder with files of one byte. It returns the ID of the move and where the copy is.
+// moved records and copies a folder with these files, and makes those that are missing with one byte. It returns the ID
+// of the move and where the copy is.
 func (w *world) moved(target, uuid string, files ...string) (id, copy string) {
 	w.t.Helper()
-	source, copy := w.home+"/x", w.drive+"/"+target
+	source, copy, bytes := w.home+"/x", w.drive+"/"+target, int64(0)
 	for _, f := range files {
-		w.file(source+"/"+f, 1, 700)
+		if !exists(source + "/" + f) {
+			w.file(source+"/"+f, 1, 700)
+		}
+		bytes += must1(os.Lstat(source + "/" + f)).Size()
 	}
 	must(w.t, os.MkdirAll(filepath.Dir(copy), 0o755))
 	r := must1(moves.Open(w.data, w.base+"/conf/config.toml"))
 	m := moves.Move{Plan: "p", Entry: "x", Source: source, DestinationName: "nas", Root: w.drive, Destination: copy,
-		VolumeUUID: uuid, Kind: plan.Folder, Files: int64(len(files)), Bytes: int64(len(files))}
+		VolumeUUID: uuid, Kind: plan.Folder, Files: int64(len(files)), Bytes: bytes}
 	m.ID = must1(r.Begin(m))
 	var st unix.Stat_t
 	must(w.t, unix.Lstat(w.drive, &st))
@@ -389,7 +393,7 @@ func TestAudit_DriveAway(t *testing.T) {
 				}
 			})
 			must(t, err)
-			if len(res.Away) != 1 || lookups != 1 {
+			if len(res.Away) != 1 || res.Away[0].Left || lookups != 1 {
 				t.Fatalf("%d lookups, %+v", lookups, res.Away)
 			}
 			w.fails(res.Away[0].Err, tc.want)
@@ -433,7 +437,7 @@ func TestAudit_DriveLeavesMeanwhile(t *testing.T) {
 				must(t, os.Rename(w.drive, w.drive+"2"), os.Mkdir(w.drive, 0o755))
 			}}, req)
 			must(t, err)
-			if len(res.Away) != 1 || res.Away[0].Moves != tc.away || len(res.Moves) != 2 {
+			if len(res.Away) != 1 || !res.Away[0].Left || res.Away[0].Moves != tc.away || len(res.Moves) != 2 {
 				t.Fatalf("%+v", res)
 			}
 			w.fails(res.Away[0].Err, "another folder or drive came to")
@@ -581,4 +585,179 @@ func TestAudit_OneMove(t *testing.T) {
 	}
 	_, err = w.audit(t.Context(), func(req *AuditRequest) { req.Move = "OTHER" })
 	w.fails(err, `no move "OTHER"`)
+}
+
+func TestAudit_Full(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		kind        plan.Kind
+		change      func(t *testing.T, copy string)
+		quick, full string
+		rewritten   int
+	}{
+		"nothing": {plan.Folder, func(*testing.T, string) {}, "intact 2", "intact 2", 0},
+		"other contents": {plan.Folder, func(t *testing.T, copy string) { rewrite(t, copy+"/a") },
+			"intact 2", "intact 1, changed [a]", 1},
+		"other time": {plan.Folder, func(t *testing.T, copy string) { later(t, copy+"/a", time.Hour) },
+			"intact 1, changed [a]", "intact 2, retimed [a]", 0},
+		"other time and contents": {plan.Folder, func(t *testing.T, copy string) {
+			rewrite(t, copy+"/a")
+			later(t, copy+"/a", time.Hour)
+		}, "intact 1, changed [a]", "intact 1, changed [a]", 1},
+		"other size": {plan.Folder, func(t *testing.T, copy string) { must(t, os.Truncate(copy+"/a", 2)) },
+			"intact 1, changed [a]", "intact 1, changed [a]", 0},
+		"folder in place of a file": {plan.Folder, func(t *testing.T, copy string) {
+			must(t, os.Remove(copy+"/a"), os.Mkdir(copy+"/a", 0o755))
+		}, "intact 1, changed [a]", "intact 1, changed [a]", 0},
+		"unreadable": {plan.Folder, func(t *testing.T, copy string) { must(t, os.Chmod(copy+"/a", 0)) },
+			"intact 2", "intact 1, unreadable a", 0},
+		"link with another time": {plan.Folder, func(t *testing.T, copy string) {
+			at := []unix.Timespec{{Sec: 1}, {Sec: 1}}
+			must(t, unix.UtimesNanoAt(unix.AT_FDCWD, copy+"/link", at, unix.AT_SYMLINK_NOFOLLOW))
+		}, "intact 2, changed [link]", "intact 2, retimed [link]", 0},
+		"link to another file": {plan.Folder, func(t *testing.T, copy string) { relink(t, copy+"/link", "sub/b") },
+			"intact 2, elsewhere [link]", "intact 2, elsewhere [link]", 0},
+		"behind a link": {plan.Folder, func(t *testing.T, copy string) {
+			must(t, os.Rename(copy+"/sub", copy+"/moved"), os.Symlink("moved", copy+"/sub"))
+		}, "intact 1, changed [sub sub/b]", "intact 1, changed [sub sub/b]", 0},
+		"Finder file": {plan.Files, func(t *testing.T, copy string) { rewrite(t, copy+"/.DS_Store") }, "intact 3", "intact 2", 0},
+		"Finder file with another time": {plan.Files, func(t *testing.T, copy string) { later(t, copy+"/.DS_Store", time.Hour) },
+			"intact 2", "intact 3", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := copied(t, tc.kind)
+			_, target := w.entry(0)
+			tc.change(t, target)
+			if got := w.audited().found(); got != tc.quick {
+				t.Errorf("quick: got %q, want %q", got, tc.quick)
+			}
+			res, err := w.audit(t.Context(), func(req *AuditRequest) { req.Full = true })
+			must(t, err)
+			a := res.Moves[0]
+			if a.found() != tc.full || len(a.Rewritten) != tc.rewritten || a.Unproven {
+				t.Errorf("full: want %q, got %q, %+v", tc.full, a.found(), a)
+			}
+			for _, u := range a.Unreadable {
+				if !errors.Is(u.Err, os.ErrPermission) {
+					t.Error(u.Err)
+				}
+			}
+		})
+	}
+}
+
+func TestAudit_FullStopsInTheMiddleOfAFile(t *testing.T) {
+	t.Parallel()
+	w := copied(t, plan.Folder)
+	w.file(w.home+"/x/clip", 8<<20, 700)
+	id, _ := w.moved("x", "U-1", "clip")
+	full := func(at int) (AuditResult, int, error) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		d := &during{Context: ctx, at: at, do: cancel}
+		res, err := w.audit(d, func(req *AuditRequest) { req.Move, req.Full = id, true })
+		return res, d.calls, err
+	}
+	if res, calls, err := full(0); err != nil || calls < 100 || res.Moves[0].found() != "intact 1" {
+		t.Fatalf("%d calls, %v, %+v", calls, err, res)
+	}
+	if res, calls, err := full(50); !errors.Is(err, context.Canceled) || calls > 55 || len(res.Moves) != 0 {
+		t.Errorf("%d calls, %v, %+v", calls, err, res)
+	}
+}
+
+func TestAudit_ChangedWhileRead(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(t *testing.T, path string){
+		"replaced": func(t *testing.T, path string) {
+			must(t, os.WriteFile(path+"2", []byte("q"), 0o600), os.Rename(path+"2", path))
+		},
+		"replaced by one with the same size and time": swap,
+		"start overwritten": func(t *testing.T, path string) {
+			f := must1(os.OpenFile(path, os.O_WRONLY, 0))
+			_, err := f.WriteAt([]byte("q"), 0)
+			must(t, err, f.Close())
+		},
+		"gone": func(t *testing.T, path string) { must(t, os.Remove(path)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := copied(t, plan.Folder)
+			w.file(w.home+"/x/clip", 8<<20, 700)
+			id, copy := w.moved("x", "U-1", "clip")
+			d := &during{Context: t.Context(), at: 50, do: func() { change(t, copy+"/clip") }}
+			res, err := Audit(d, AuditRequest{DataDir: w.data, Config: w.base + "/conf/config.toml", Volume: w.lookup, Move: id, Full: true})
+			must(t, err)
+			if a := res.Moves[0]; a.found() != "intact 0, unreadable clip" || !a.Wrong() || d.calls < 100 {
+				t.Errorf("%d calls, %+v", d.calls, a)
+			}
+		})
+	}
+}
+
+// It replaces what the parallel tests use too, so it isn't parallel.
+func TestAudit_ReadsWhatIsStored(t *testing.T) {
+	w := copied(t, plan.Folder)
+	_, target := w.entry(0)
+	var read []string
+	real := transferNoCache
+	replace(t, &transferNoCache, func(f *os.File) error {
+		read = append(read, strings.TrimPrefix(f.Name(), target+"/"))
+		return real(f)
+	})
+	for full, want := range map[bool][]string{false: nil, true: {"a", "sub/b"}} {
+		read = nil
+		_, err := w.audit(t.Context(), func(req *AuditRequest) { req.Full = full })
+		if must(t, err); !slices.Equal(read, want) {
+			t.Errorf("full %t: read %q without the cache, want %q", full, read, want)
+		}
+	}
+}
+
+func TestAudit_MatchingContentsProveTheDrive(t *testing.T) {
+	t.Parallel()
+	w := copied(t, plan.Folder)
+	w.volume.UUID = ""
+	id, copy := w.moved("x", "", "a", "b", "c")
+	later(t, copy+"/a", time.Hour)
+	later(t, copy+"/b", time.Hour)
+	must(t, os.Remove(copy+"/c"))
+	if a := w.one(id); !a.Unproven {
+		t.Errorf("quick: %+v", a)
+	}
+	res, err := w.audit(t.Context(), func(req *AuditRequest) { req.Move, req.Full = id, true })
+	must(t, err)
+	if a := res.Moves[0]; a.found() != "intact 2, missing [c], retimed [a b]" || a.Unproven {
+		t.Errorf("full: %+v", a)
+	}
+}
+
+func TestAudited_Wrong(t *testing.T) {
+	t.Parallel()
+	verified := moves.Move{State: moves.Verified}
+	for name, tc := range map[string]struct {
+		a    Audited
+		want bool
+	}{
+		"missing":             {Audited{Move: verified, Missing: []string{"a"}}, true},
+		"changed":             {Audited{Move: verified, Changed: []string{"a"}}, true},
+		"rewritten":           {Audited{Move: verified, Changed: []string{"a"}, Rewritten: map[string]bool{"a": true}}, true},
+		"elsewhere":           {Audited{Move: verified, Elsewhere: []string{"a"}}, true},
+		"unreadable":          {Audited{Move: verified, Unreadable: []Unreadable{{"a", os.ErrPermission}}}, true},
+		"staging":             {Audited{Move: verified, Staging: "/mnt/archive/staging"}, true},
+		"list can't be read":  {Audited{Move: verified, NoList: os.ErrPermission}, true},
+		"copying":             {Audited{Move: moves.Move{State: moves.Copying}}, true},
+		"removing":            {Audited{Move: moves.Move{State: moves.Removing}}, true},
+		"intact":              {Audited{Move: verified, Intact: 1}, false},
+		"done":                {Audited{Move: moves.Move{State: moves.Done}}, false},
+		"failed":              {Audited{Move: moves.Move{State: moves.Failed}}, false},
+		"retimed":             {Audited{Move: verified, Retimed: []string{"a"}}, false},
+		"never had a list":    {Audited{Move: moves.Move{State: moves.Failed}, NoList: errNoList}, false},
+		"away from the start": {Audited{Move: verified, Away: true}, false},
+	} {
+		if got := tc.a.Wrong(); got != tc.want {
+			t.Errorf("%s: got %t", name, got)
+		}
+	}
 }

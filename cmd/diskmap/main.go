@@ -32,6 +32,7 @@ import (
 
 const (
 	usageApply       = "diskmap apply <plan> [--approve code | --remove code]"
+	usageAudit       = "diskmap audit [--full] [move ID]"
 	usageClassify    = "diskmap classify [index]"
 	usageDiff        = "diskmap diff [--all] [old.db new.db]"
 	usageDoctor      = "diskmap doctor"
@@ -51,6 +52,9 @@ func main() {
 			return stoppable(func(ctx context.Context) error {
 				return applyPlan(ctx, args, report.Spotlight(), mount.Lookup, os.Stdout)
 			})
+		},
+		"audit": func(args []string) error {
+			return stoppable(func(ctx context.Context) error { return auditMoves(ctx, args, mount.Lookup, os.Stdout) })
 		},
 		"classify": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return classifyIndex(ctx, args, os.Stdout) })
@@ -87,6 +91,7 @@ func main() {
 	if run == nil {
 		fmt.Fprintln(os.Stderr, "usage: "+strings.Join([]string{
 			usageApply,
+			usageAudit,
 			usageClassify,
 			usageDiff,
 			usageDoctor,
