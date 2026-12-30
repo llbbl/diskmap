@@ -37,6 +37,7 @@ import (
 const (
 	usageApply       = "diskmap apply <plan> [--json | --approve code | --remove code]"
 	usageAudit       = "diskmap audit [--full] [--json] [move ID]"
+	usageBack        = "diskmap back [--json] <move ID>"
 	usageClassify    = "diskmap classify [index]"
 	usageDev         = "diskmap dev [--all] [--json] [index]"
 	usageDiff        = "diskmap diff [--all] [--json] [old.db new.db]"
@@ -69,6 +70,9 @@ func main() {
 		},
 		"audit": func(args []string) error {
 			return withJSONError(os.Stdout, "audit", args, stoppable(func(ctx context.Context) error { return auditMoves(ctx, args, mount.Lookup, os.Stdout) }))
+		},
+		"back": func(args []string) error {
+			return withJSONError(os.Stdout, "back", args, stoppable(func(ctx context.Context) error { return checkBack(ctx, args, mount.Lookup, os.Stdout) }))
 		},
 		"classify": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return classifyIndex(ctx, args, os.Stdout) })
@@ -130,6 +134,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: "+strings.Join([]string{
 			usageApply,
 			usageAudit,
+			usageBack,
 			usageClassify,
 			usageDev,
 			usageDiff,

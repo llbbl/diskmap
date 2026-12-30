@@ -1,6 +1,6 @@
 # JSON output
 
-`diskmap report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply`, `prune` and `timemachine` take `--json`, for use in scripts. It goes before other arguments:
+`diskmap report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `back`, `doctor`, `plan`, `apply`, `prune` and `timemachine` take `--json`, for use in scripts. It goes before other arguments:
 
 ```sh
 diskmap history --json | jq '.data.used_bytes'
@@ -360,7 +360,7 @@ Each row has `original`, `size_bytes` and `modified_at` as above, `copy`: the pa
 ## moves
 `moves` is a list of the copies made from plans, the newest first. Moves of `rust-targets` are not in it. Each has:
 
-- `id`, for `diskmap audit`, and `started_at`: when the copy began
+- `id`, for `diskmap audit` and `diskmap back`, and `started_at`: when the copy began
 - `original` and `copy`: a `{"path"}` each, of the folder that was copied and of its copy
 - `files_only`: only the files directly in the folder were copied, not the folders in it
 - `size_bytes`: the length of its files and links, not what they take up on the disk. A file with several names (hard links) in the folder counts once for each name,
@@ -441,6 +441,44 @@ Each finding has `kind`, `level` (`fail` for a problem, otherwise `warn`), `mess
 
 `original_count` is null in the other kinds, and `change` is null in their rows. A path can be in more than one finding.
 A `.DS_Store` file that is missing, or has another size, time or contents, is not reported, because Finder changes these as it likes.
+
+## back
+`diskmap back --json <move ID>` only checks whether the copy of one move could go back to its original place. Copying back isn't available yet.
+The copy is compared like in an `audit` without `--full`, so an `ok` doesn't mean that its contents are intact.
+
+`status` is `ok` if nothing is in the way. It is `problems` if there are `refusals`, and the exit code is then 1. For an ID that isn't in the record it is `error`.
+
+`data` has `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`, and:
+
+- `file_count`: the regular files of the move
+- `refusals`: everything that is in the way, a list of `{"code", "message"}`
+- `mount_point`: where the volume of the original place is mounted, and `free_bytes`: what is free there. Both are null if that wasn't looked up,
+  and `mount_point` also if it is unknown
+- `not_kept`: what the archive couldn't keep and wouldn't come back, such as names of extended attributes, `ACL` or `flags 0x2`. What the
+  record has itself, such as permissions, isn't in it
+
+| Code | Meaning |
+|---|---|
+| `not-copied` | The state is `copying` or `failed`, so there is no finished copy. Nothing else was checked then |
+| `record-unusable` | The list of files of this move can't be read or was changed, or the two files with the record contradict each other about any move |
+| `drive-unavailable` | The drive with the copy isn't connected or was replaced by another one, or the system can't tell which drive is there |
+| `copy-missing` | None of the recorded files is at the place of the copy |
+| `copy-differs` | Something in the copy is missing, changed or unreadable, also if only a time is different. `diskmap audit` lists it |
+| `parent-missing` | The folder that the originals were in isn't there, or a link or a file is in its place. It can be on a drive that isn't connected, so diskmap never makes it |
+| `top-of-volume` | With `files_only`, the original folder is the top folder of a volume. The copy would first be made next to it, which is on another volume |
+| `original-place-taken` | Something is at the original place, also if its name differs only in case or Unicode form. With `files_only`, a `.DS_Store` doesn't count |
+| `original-place-read-only` | You can't write to the folder that the originals were in, or with `files_only` to the one that holds it |
+| `original-place-unchecked` | The original place can't be looked at, or it is in the cloud, and looking into it would download it. If it is in the cloud, nothing else was checked |
+| `not-enough-room` | It surely doesn't fit. Without this code, there can still be too little room, because files can take more than their length |
+| `protected` | The config protects the original place or the folder that the copy would first be made in, or that can't be checked |
+
+Warnings don't change `status`:
+
+| Code | Meaning |
+|---|---|
+| `original-volume-differs` | The folder that the originals were in is on a volume with another device number than when they were copied. An empty folder can be left in place of a drive that isn't connected, and a copy back would go to the wrong disk. The number can also change after a restart, and the two can't be told apart. So a script should stop here and let a person look |
+| `finder-file-stays` | With `files_only`, a `.DS_Store` is there already, so the archived one would not be copied back |
+| `record-problem` | As in `moves` |
 
 ## plan
 Without `--save`, nothing is written. With it, the plan file is the same as without `--json`. This output is not a plan file, and `apply` refuses it.

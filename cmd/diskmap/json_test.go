@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/llbbl/diskmap/internal/apply"
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/doctor"
@@ -411,6 +412,21 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"audit", "| `unreadable` |", findUnreadable, "unreadable"},
 		{"audit", "| `original-changed` |", findOriginalChanged, "original-changed"},
 		{"audit", "| `original-unreadable` |", findOriginalUnreadable, "original-unreadable"},
+		{"back", "| `not-copied` |", apply.BackNotCopied, "not-copied"},
+		{"back", "| `record-unusable` |", apply.BackRecord, "record-unusable"},
+		{"back", "| `drive-unavailable` |", apply.BackDrive, "drive-unavailable"},
+		{"back", "| `copy-missing` |", apply.BackNoCopy, "copy-missing"},
+		{"back", "| `copy-differs` |", apply.BackDiffers, "copy-differs"},
+		{"back", "| `parent-missing` |", apply.BackNoParent, "parent-missing"},
+		{"back", "| `top-of-volume` |", apply.BackTop, "top-of-volume"},
+		{"back", "| `original-place-read-only` |", apply.BackReadOnly, "original-place-read-only"},
+		{"back", "| `original-volume-differs` |", apply.BackVolume, "original-volume-differs"},
+		{"back", "| `finder-file-stays` |", apply.BackFinder, "finder-file-stays"},
+		{"back", "| `original-place-taken` |", apply.BackTaken, "original-place-taken"},
+		{"back", "| `original-place-unchecked` |", apply.BackUnchecked, "original-place-unchecked"},
+		{"back", "| `not-enough-room` |", apply.BackNoRoom, "not-enough-room"},
+		{"back", "| `protected` |", apply.BackProtected, "protected"},
+		{"back", "| `record-problem` |", codeRecord, "record-problem"},
 		{"plan", "- `problem`: ", problemOf(plan.ProblemNotConnected), "not-connected"},
 		{"plan", "- `problem`: ", problemOf(plan.ProblemUnchecked + "timed out"), "check-failed"},
 		{"plan", "- `problem`: ", problemOf(plan.ProblemNotMounted), "not-mounted"},

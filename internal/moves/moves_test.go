@@ -482,7 +482,7 @@ func TestOpen_Contradiction(t *testing.T) {
 				if err != nil || len(list.Moves) != 2 || len(list.Notes) == 0 {
 					t.Errorf("read %+v, %v", list, err)
 				}
-				if !strings.Contains(strings.Join(list.Notes, ""), "contradict") {
+				if !list.Contradicting || !strings.Contains(strings.Join(list.Notes, ""), "contradict") {
 					t.Errorf("notes %q", list.Notes)
 				}
 				if strings.Contains(strings.Join(list.Notes, ""), "about 2 moves") {
