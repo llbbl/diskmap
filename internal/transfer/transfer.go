@@ -42,6 +42,8 @@ type Job struct {
 	Discarding func() error
 	// Removing is the same for Remove, once all originals and copies are proven, but it must not be nil.
 	Removing func() error
+	// Left, unless nil, gets the reason why Discard leaves a folder at the target that could be from Publish.
+	Left func(reason error)
 	// Hook, unless nil, gets each step with the path it is about. It is for tests, which change something then.
 	Hook func(step, path string)
 }
@@ -396,6 +398,8 @@ type staged struct {
 	mode        uint32          // of the source
 	known       map[string]item // by path
 	found       map[string]bool // what walk came across
+	held        identity        // of the last holder in the marker
+	size, whole int64           // of the marker, and without a last line that was cut off
 }
 
 // step is an open folder and where it was found.
@@ -463,6 +467,7 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 		return nil, fmt.Errorf("the marker is damaged at %q", mode)
 	}
 	s.marked, s.mode = true, uint32(bits)
+	s.size, s.whole = int64(len(text)), int64(strings.LastIndexByte(text, '\n')+1)
 	s.known[marker] = item{moves.Regular, id}
 	s.known[partial], s.known[data] = item{kind: moves.Folder}, item{kind: moves.Folder}
 	for line := range strings.Lines(list) {
@@ -530,6 +535,15 @@ func readMarker(dir *os.File, name string) (string, identity, error) {
 func (s *staged) read(line string) error {
 	kind, rest, _ := strings.Cut(line, " ")
 	var id identity
+	if kind == "holder" {
+		if _, err := fmt.Sscanf(rest, "%d %d", &id.ino, &id.born); err != nil {
+			return err
+		} else if holderLine(id) != line+"\n" {
+			return errors.New("it has something else in it")
+		}
+		s.held = id
+		return nil
+	}
 	if kind == "made" {
 		var quoted string
 		if _, err := fmt.Sscanf(rest, "%d %d %q", &id.ino, &id.born, &quoted); err != nil {
@@ -812,11 +826,19 @@ func Discard(j Job) (err error) {
 		if err := j.unpublished(s); err != nil {
 			return err
 		}
+		if _, err := j.dropHolder(s, false); err != nil {
+			return err
+		}
 	}
 	if err := discarding(); err != nil {
 		return err
 	}
 	if s.found[data] {
+		if left, err := j.dropHolder(s, true); err != nil {
+			return err
+		} else if left != nil && j.Left != nil {
+			j.Left(left)
+		}
 		if err := s.still(s.dir, data, data); err != nil {
 			return err
 		}
@@ -884,7 +906,8 @@ func (j Job) unpublished(s *staged) error {
 	return nil
 }
 
-// Publish moves the checked copy to its target without replacing anything. Copy must have succeeded.
+// Publish moves the checked copy to its target without replacing anything but its own empty folder there, which it
+// only needs without an exclusive rename. Copy must have succeeded.
 // If Publish fails or is interrupted, it can be repeated: it goes on where it stopped. It returns nil
 // only if everything is at the target, except for a regular .DS_Store that is gone. The marker stays until
 // Discard. A folder must hold nothing else when it is published, but a repeated call accepts other files
@@ -915,14 +938,11 @@ func Publish(j Job) (err error) {
 	if err != nil {
 		return err
 	}
-	waiting := s.found[data]                   // or else it is at the target
-	if waiting && j.Limits.NoExclusiveRename { // before follow makes the folders on the way
-		if j.Kind == plan.Files {
+	waiting := s.found[data] // or else it is at the target
+	if j.Kind == plan.Files {
+		if waiting && j.Limits.NoExclusiveRename { // before follow makes the folders on the way
 			return errSingleFiles
 		}
-		return errors.New("the destination can't rename without the risk of replacing something, and diskmap has no other way yet to put a folder in place there")
-	}
-	if j.Kind == plan.Files {
 		to, err := j.follow(root, way, waiting)
 		if err != nil {
 			return err
@@ -1028,7 +1048,16 @@ func (j Job) reaches(way []string, to *os.File) error {
 func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) error {
 	name, way := way[len(way)-1], way[:len(way)-1]
 	if waiting {
-		if err := free(to, name); err != nil {
+		var holder *os.File
+		if j.Limits.NoExclusiveRename {
+			var err error
+			if holder, err = s.holder(to, name); err != nil {
+				return err
+			}
+		}
+		if holder != nil {
+			defer shut(holder)
+		} else if err := free(to, name); err != nil {
 			return err
 		}
 		j.hook("publish", name)
@@ -1042,7 +1071,11 @@ func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) e
 		if err := s.still(s.dir, data, data); err != nil {
 			return err
 		}
-		if err := move(s.dir, data, to, name); err != nil {
+		if j.Limits.NoExclusiveRename {
+			if err := j.replaceHolder(s, to, way, name, holder); err != nil {
+				return err
+			}
+		} else if err := move(s.dir, data, to, name); err != nil {
 			return err
 		}
 		j.hook("published", name)
