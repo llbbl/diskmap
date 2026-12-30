@@ -160,6 +160,10 @@ func (p *printer) checkedDuplicates(c *duplicates.Checked, problems []string) {
 	} else {
 		p.WriteString("\n")
 		p.line(0, "Same content: %s in %s. The extra copies are %s long.", text.Count(c.Groups.Files, "file"), text.Count(c.Groups.Count, "group"), text.Size(c.Groups.Extra))
+		p.line(0, "They take up to %s. %s", text.Size(c.Space.UpTo), text.Caveat)
+		for _, cause := range c.Space.Causes {
+			p.line(0, "Unsure: %s.", cause)
+		}
 	}
 	for _, g := range c.Groups.Rows {
 		names := ""
@@ -170,7 +174,7 @@ func (p *printer) checkedDuplicates(c *duplicates.Checked, problems []string) {
 		for _, file := range g.Copies {
 			p.names("      ", 8, file)
 		}
-		p.more(6, g.Files-int64(len(g.Copies)), "file")
+		p.more(6, g.More(), "file")
 	}
 	p.more(2, c.Groups.Count-int64(len(c.Groups.Rows)), "group")
 	p.WriteString("\nNot compared\n")
@@ -186,7 +190,7 @@ func (p *printer) checkedDuplicates(c *duplicates.Checked, problems []string) {
 	}
 }
 
-// names shows a file after start, and its hard links indented below it.
+// names shows a file after start, with its hard links and clones indented below it.
 func (p *printer) names(start string, indent int, file duplicates.Copy) {
 	space := strings.Repeat(" ", indent)
 	for i, n := range file.Names {
@@ -199,6 +203,9 @@ func (p *printer) names(start string, indent int, file duplicates.Copy) {
 		}
 	}
 	p.more(indent, file.Count-int64(len(file.Names)), "hard link")
+	for _, clone := range file.Clones {
+		p.names(space+"same blocks (clone): ", indent+2, clone)
+	}
 }
 
 // total reports whether there are any files.

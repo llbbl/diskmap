@@ -288,7 +288,8 @@ diskmap duplicates --check --all         # every file, not only the first 10 of 
 - `--check` reads the files in full, which can take long, but a file with several hard links only once. It first says how much there is to read. After Ctrl-C it shows no result, so use `--max-read` to
   read only a part.
 - Files in a group had the same content when they were read. That is recorded nowhere and is not a verified copy, and diskmap doesn't say which
-  file to keep. The length of the extra copies is not what they take up, because clones share their space.
+  file to keep. The length of the extra copies is not what they take up, because clones share their space. That is a figure of its own:
+  the most they take up, without the smallest copy of each group. It can be too high on Linux, where clones aren't known.
 - Files that changed since the scan, can't be read or are only in the cloud are listed apart. Nothing is downloaded.
 - A file with several hard links counts once. Empty files have a count of their own. Symlinks and files without a recorded time are left out,
   and so is what the scan could not read.

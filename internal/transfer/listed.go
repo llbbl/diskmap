@@ -147,6 +147,19 @@ func (r *Reading) ID() (dev, ino uint64) {
 	return id.dev, id.ino
 }
 
+// Space returns what the open file takes up, and the number that it shares with its clones on the same device,
+// or 0 if that is unknown. Each clone takes up all of the shared space by this count.
+func (r *Reading) Space() (allocated int64, clone uint64) {
+	st := &r.n.st
+	allocated = st.Blocks * 512
+	block := max(1, int64(st.Blksize))
+	// Another amount than the size needs can hide a resource fork, which clones with the same number don't have to share.
+	if allocated == (st.Size+block-1)/block*block {
+		clone = cloneID(r.file)
+	}
+	return allocated, clone
+}
+
 // Close closes the file, which was only read.
 func (r *Reading) Close() {
 	shut(r.file)
