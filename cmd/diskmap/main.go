@@ -57,6 +57,7 @@ const (
 	usageTimeMachine = "diskmap timemachine [--suggest [--min-size SIZE] [--all]] [--json] [path...]"
 	usageTUI         = "diskmap tui"
 	usageUnpin       = "diskmap unpin <scan>"
+	usageVersion     = "diskmap version"
 )
 
 func main() {
@@ -116,8 +117,10 @@ func main() {
 		"timemachine": func(args []string) error {
 			return withJSONError(os.Stdout, "timemachine", args, stoppable(func(ctx context.Context) error { return printBackups(ctx, args, timeMachine(), os.Stdout) }))
 		},
-		"tui":   openViewer,
-		"unpin": func(args []string) error { return pinScan(args, false, os.Stdout) },
+		"tui":       openViewer,
+		"unpin":     func(args []string) error { return pinScan(args, false, os.Stdout) },
+		"version":   func(args []string) error { return printVersion(args, os.Stdout) },
+		"--version": func(args []string) error { return printVersion(args, os.Stdout) },
 	}
 	var run func([]string) error
 	if len(os.Args) > 1 {
@@ -147,6 +150,7 @@ func main() {
 			usageTimeMachine,
 			usageTUI,
 			usageUnpin,
+			usageVersion,
 		}, "\n       "))
 		os.Exit(2)
 	}
