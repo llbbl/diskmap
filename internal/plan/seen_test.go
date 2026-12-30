@@ -146,15 +146,15 @@ func TestMake_ComparesWhatIsAtTheTarget(t *testing.T) {
 			if after := snapshot(t, w.drive); !maps.Equal(before, after) {
 				t.Errorf("before %v\nafter  %v", before, after)
 			}
-			if len(p.Entries) != 0 || len(p.Destinations) != 0 {
+			if len(p.Entries) != 0 || len(p.Targets()) != 0 || p.Needed() != 0 {
 				t.Fatalf("entries %q", w.moves(p))
 			}
 			if tc.want == "seen" {
 				if len(p.Seen) != 1 || len(p.Undecided) != 0 || p.Seen[0].Source != w.old || p.Seen[0].Destination != there || p.Seen[0].Files != 3 {
 					t.Errorf("seen %+v, undecided %q", p.Seen, w.why(p))
 				}
-				if _, err := p.Save(t.Context(), w.data); err == nil || err.Error() != "there is nothing to move" {
-					t.Errorf("Save: %v", err)
+				if e := p.Seen[0]; !e.Adopt || len(p.Destinations) != 1 {
+					t.Errorf("entry %+v, destinations %+v", e, p.Destinations)
 				}
 				return
 			}
@@ -407,12 +407,12 @@ func TestPlan_SeenText(t *testing.T) {
 	if got := p.SeenTitle(); got != "Already at the destination, not verified: 1 folder" {
 		t.Errorf("title %q", got)
 	}
-	const note = "This check did not compare the contents, so this folder is left out of the plan. Keep the originals. If diskmap made the copy itself, diskmap moves says whether it was verified."
+	const note = "In a run of a saved plan, this folder will be read and recorded, not copied. This check did not compare the contents, so keep the originals. If diskmap made the copy itself, diskmap moves says whether it was verified."
 	if got := p.SeenNote(); got != note {
 		t.Errorf("note %q", got)
 	}
 	p.Seen = append(p.Seen, e)
-	if got := p.SeenNote(); got != strings.Replace(note, "this folder is", "these folders are", 1) {
+	if got := p.SeenNote(); got != strings.Replace(note, "this folder", "these folders", 1) {
 		t.Errorf("note for two %q", got)
 	}
 	e.Warnings = []string{WarnLeftOut}

@@ -83,3 +83,6 @@ func setCreated(*os.File, unix.Timespec) error { return nil }
 
 // hasACL is false, because an ACL is an attribute here.
 func hasACL(*os.File) (bool, error) { return false, nil }
+
+// cloneID is always 0, for unknown. Linux has no such number for a file.
+func cloneID(*os.File) uint64 { return 0 }

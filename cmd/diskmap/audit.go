@@ -114,7 +114,7 @@ func (p *printer) audited(a apply.Audited, full bool) {
 	whole("move " + m.ID + ", " + m.State.String())
 
 	if m.State == moves.Copying || a.Staging != "" {
-		p.line(indent, "%s", copyInterrupted(m.State))
+		p.line(indent, "%s", copyInterrupted(m))
 	}
 	if a.Staging != "" {
 		whole("Leftover: " + a.Staging)
@@ -127,6 +127,8 @@ func (p *printer) audited(a apply.Audited, full bool) {
 		p.line(indent, removalInterrupted)
 	case m.State == moves.Verified && a.Staging == "":
 		p.line(indent, "diskmap hasn't removed the originals yet.")
+	case m.State == moves.Failed && m.Adopted:
+		p.line(indent, "This is no longer recorded as a copy. diskmap changed nothing there.")
 	case m.State == moves.Failed:
 		p.line(indent, "The copy was given up, so none of it is expected there.")
 	}
@@ -182,8 +184,12 @@ const (
 		"drive, and what is missing may not be lost."
 )
 
-func copyInterrupted(s moves.State) string {
-	return "Copy interrupted (state " + s.String() + "), unless it is still running. Run diskmap apply on its plan; it finishes or cleans up."
+func copyInterrupted(m moves.Move) string {
+	if m.Adopted {
+		return "Recording interrupted (state " + m.State.String() + "), unless it is still running. diskmap wrote nothing to the destination. " +
+			"Run diskmap apply on its plan; it reads and compares both sides again."
+	}
+	return "Copy interrupted (state " + m.State.String() + "), unless it is still running. Run diskmap apply on its plan; it finishes or cleans up."
 }
 
 func are(n int64, noun string) string {

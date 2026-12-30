@@ -298,7 +298,7 @@ func TestClassification_OfEarlierRulesIsNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec("UPDATE classification SET version = 1")
+	_, err = db.Exec("UPDATE classification SET version = version - 1")
 	if err := errors.Join(err, db.Close()); err != nil {
 		t.Fatal(err)
 	}

@@ -16,17 +16,19 @@ import (
 	"github.com/llbbl/diskmap/internal/report"
 )
 
-// What the check of a saved plan can find.
+// What the check of a saved plan can find, and what a run does with an entry.
 const (
 	outcomeHolds       = "holds"
 	outcomeInterrupted = "only-interrupted"
 	outcomeCopied      = "copied-before"
 	outcomeRefused     = "no-longer-holds"
+
+	kindCopy  = "copy"
+	kindAdopt = "adopt"
 )
 
 type jsonPlan struct {
 	jsonPlanned
-	AlreadyThere   jsonSeen       `json:"already_there"`
 	NotPlanned     jsonNotPlanned `json:"not_planned"`
 	UndecidedCount int            `json:"undecided_count"`
 	SavedPlan      *jsonPath      `json:"saved_plan"`
@@ -38,6 +40,7 @@ type jsonPlanned struct {
 	NeededBytes      int64             `json:"needed_bytes"`
 	ReclaimableBytes int64             `json:"reclaimable_bytes"`
 	Destinations     []jsonDestination `json:"destinations"`
+	AlreadyThere     jsonSeen          `json:"already_there"`
 }
 
 type jsonDestination struct {
@@ -52,6 +55,7 @@ type jsonDestination struct {
 }
 
 type jsonEntry struct {
+	Kind           string        `json:"kind"`
 	Original       jsonPath      `json:"original"`
 	FilesOnly      bool          `json:"files_only"`
 	Copy           jsonPath      `json:"copy"`
@@ -72,6 +76,7 @@ type jsonSeen struct {
 }
 
 type jsonSeenRow struct {
+	Kind           string        `json:"kind"`
 	Original       jsonPath      `json:"original"`
 	FilesOnly      bool          `json:"files_only"`
 	Target         jsonPath      `json:"target"`
@@ -115,13 +120,10 @@ type jsonCandidate struct {
 // planJSON has the same rows as printer.plan. saved is empty if the plan was not saved.
 func planJSON(made *plan.Plan, all bool, saved string) envelope {
 	planned, warnings := plannedJSON(made)
-	data := jsonPlan{jsonPlanned: planned, AlreadyThere: jsonSeen{len(made.Seen), bySizeAndTime, made.SeenNote(), []jsonSeenRow{}}, NotPlanned: jsonNotPlanned{TotalCount: len(made.Undecided), Rows: []jsonCandidate{}}, UndecidedCount: made.Unjudged}
+	data := jsonPlan{jsonPlanned: planned, NotPlanned: jsonNotPlanned{TotalCount: len(made.Undecided), Rows: []jsonCandidate{}}, UndecidedCount: made.Unjudged}
 	if saved != "" {
 		path := newJSONPath(saved)
 		data.SavedPlan = &path
-	}
-	for _, e := range made.Seen {
-		data.AlreadyThere.Rows = append(data.AlreadyThere.Rows, jsonSeenRow{newJSONPath(e.Source), e.Kind == plan.Files, newJSONPath(e.Destination), e.DestinationName, e.Logical, e.Allocated, e.Files, e.IdleDays, warningsJSON(e)})
 	}
 	for i, c := range made.Undecided {
 		if i == topRows && !all {
@@ -138,14 +140,18 @@ func planJSON(made *plan.Plan, all bool, saved string) envelope {
 }
 
 func plannedJSON(made *plan.Plan) (data jsonPlanned, warnings []jsonMessage) {
-	data = jsonPlanned{jsonScanned{newJSONPath(made.Index), jsonTime(made.ScanEnded), jsonTime(made.AsOf)}, made.Needed(), plan.Allocated(made.Entries), []jsonDestination{}}
+	data = jsonPlanned{jsonScanned{newJSONPath(made.Index), jsonTime(made.ScanEnded), jsonTime(made.AsOf)}, made.Needed(), plan.Allocated(made.Entries), []jsonDestination{},
+		jsonSeen{len(made.Seen), bySizeAndTime, strings.TrimSpace(made.SeenNote() + " " + made.RecordNote), []jsonSeenRow{}}}
+	for _, e := range made.Seen {
+		data.AlreadyThere.Rows = append(data.AlreadyThere.Rows, jsonSeenRow{kindAdopt, newJSONPath(e.Source), e.Kind == plan.Files, newJSONPath(e.Destination), e.DestinationName, e.Logical, e.Allocated, e.Files, e.IdleDays, warningsJSON(e)})
+	}
 	if !made.AsOf.Equal(made.ScanEnded) {
 		warnings = append(warnings, jsonMessage{codeScanEnd, made.About})
 	}
 	if made.RulesChanged {
 		warnings = append(warnings, jsonMessage{codeRules, report.RulesNote + " " + classify.Command(made.Index)})
 	}
-	for _, d := range made.Destinations {
+	for _, d := range made.Targets() {
 		entries, status := made.To(d), strings.TrimPrefix(d.Status(), "Warning: ")
 		row := jsonDestination{d.Name, newJSONPath(d.Root), orNull(problemCode(d)), status, &d.Free, d.Need, plan.Allocated(entries), []jsonEntry{}}
 		if d.Problem != "" {
@@ -167,7 +173,7 @@ func plannedJSON(made *plan.Plan) (data jsonPlanned, warnings []jsonMessage) {
 }
 
 func entryJSON(e plan.Entry) jsonEntry {
-	return jsonEntry{newJSONPath(e.Source), e.Kind == plan.Files, newJSONPath(e.Destination), e.Logical, e.Allocated, e.Files, jsonTime(e.Newest), e.IdleDays, e.Reason, warningsJSON(e)}
+	return jsonEntry{kindCopy, newJSONPath(e.Source), e.Kind == plan.Files, newJSONPath(e.Destination), e.Logical, e.Allocated, e.Files, jsonTime(e.Newest), e.IdleDays, e.Reason, warningsJSON(e)}
 }
 
 func warningsJSON(e plan.Entry) []jsonMessage {

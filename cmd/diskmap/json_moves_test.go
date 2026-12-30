@@ -209,11 +209,11 @@ func TestJSON_Moves(t *testing.T) {
 	t.Setenv("TZ", "Asia/Tokyo") // for the program that diskmap starts
 	all := recorded(t)
 	rows := []string{
-		`"state":"done","original":{"path":"/home/me/old4"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy4"},"size_bytes":5242880`,
-		`"state":"removing","original":{"path":"/home/me/old3"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy3"},"size_bytes":4194304`,
-		`"state":"failed","original":{"path":"/home/me/old2"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy2"},"size_bytes":3145728`,
-		`"state":"verified","original":{"path":"/home/me/old1"},"files_only":true,"copy":{"path":"/mnt/archive/me/copy1"},"size_bytes":2097152`,
-		`"state":"copying","original":{"path":"/home/me/old0"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy0"},"size_bytes":1048576`,
+		`"state":"done","original":{"path":"/home/me/old4"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy4"},"size_bytes":5242880,"adopted":false`,
+		`"state":"removing","original":{"path":"/home/me/old3"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy3"},"size_bytes":4194304,"adopted":false`,
+		`"state":"failed","original":{"path":"/home/me/old2"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy2"},"size_bytes":3145728,"adopted":false`,
+		`"state":"verified","original":{"path":"/home/me/old1"},"files_only":true,"copy":{"path":"/mnt/archive/me/copy1"},"size_bytes":2097152,"adopted":false`,
+		`"state":"copying","original":{"path":"/home/me/old0"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy0"},"size_bytes":1048576,"adopted":false`,
 	}
 	for i, row := range rows {
 		rows[i] = `{"id":"` + all[i].ID + `",` + row + `,"started_at":"` + time.Unix(0, all[i].At[moves.Copying]).UTC().Format("2006-01-02T15:04:05Z") + `"}`
@@ -254,7 +254,7 @@ func TestJSON_AuditFindings(t *testing.T) {
 		`{"path":"/mnt/archive","left_during_audit":false,"move_count":2,"file_count":8,"maybe_only_copy_count":1,"message":"no drive is mounted"},` +
 		`{"path":"/mnt/other","left_during_audit":true,"move_count":3,"file_count":11,"maybe_only_copy_count":0,"message":"another drive came"}]`
 	move := func(id, state string, size int, there, matches, findings string) string {
-		return fmt.Sprintf(`{"id":%q,"state":%q,"original":{"path":"/home/me/%s"},"files_only":%t,"copy":{"path":"/mnt/archive/me/%s"},"size_bytes":%d,"drive_available":%s,"match_count":%s,"findings":[%s]}`,
+		return fmt.Sprintf(`{"id":%q,"state":%q,"original":{"path":"/home/me/%s"},"files_only":%t,"copy":{"path":"/mnt/archive/me/%s"},"size_bytes":%d,"adopted":false,"drive_available":%s,"match_count":%s,"findings":[%s]}`,
 			id, state, id, id == "B", id, size<<20, there, matches, findings)
 	}
 	about := func(kind, level, message string, count int, of string, rows ...string) string {
@@ -360,7 +360,7 @@ func TestJSON_Audit(t *testing.T) {
 	want := func(status, by, matches, findings string) string {
 		return `{"schema":1,"command":"audit","status":"` + status + `","data":{"compared_by":"` + by + `","unavailable_drives":[],"moves":[{"id":"` + id +
 			`","state":"verified","original":{"path":` + quoted(t, a.base+"/home/old") + `},"files_only":false,"copy":{"path":` + quoted(t, a.base+"/drive/old") +
-			`},"size_bytes":3072,"drive_available":true,"match_count":` + matches + `,"findings":[` + findings + `]}]},"warnings":[],"error":null}` + "\n"
+			`},"size_bytes":3072,"adopted":false,"drive_available":true,"match_count":` + matches + `,"findings":[` + findings + `]}]},"warnings":[],"error":null}` + "\n"
 	}
 	out, err := a.auditJSON(t.Context(), id)
 	if err != nil {

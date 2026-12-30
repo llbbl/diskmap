@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -208,6 +209,46 @@ func TestMake_Entry(t *testing.T) {
 	}
 	if d := p.Destinations; len(d) != 1 || d[0].VolumeUUID != "U-1" || d[0].Problem != "" || d[0].Short || d[0].Need != e.Needs {
 		t.Errorf("destinations %+v", d[0])
+	}
+}
+
+// Version 2 of the classification took them for user data.
+func TestMake_NoToolchains(t *testing.T) {
+	w := newWorld(t)
+	w.mirror(w.home+"/.rustup", w.drive+"/rustup")
+	w.mirror(w.home+"/sdk", w.drive+"/sdk")
+	w.file(w.home+"/.rustup/toolchains/1.79-example/lib/std", big, 800)
+	w.file(w.home+"/sdk/go1.22.1/bin/go", big, 800)
+	w.file(w.home+"/sdk/other/x", big, 800)
+	p := w.make()
+	if got := w.moves(p); got != "folder Documents/old > Docs/old, folder sdk/other > sdk/other" || len(p.Undecided) != 0 {
+		t.Errorf("entries %q, undecided %q", got, w.why(p))
+	}
+}
+
+func TestMake_NothingInToolHomes(t *testing.T) {
+	for _, days := range []int{1, 800} {
+		w := newWorld(t)
+		for home, version := range map[string]string{".rustup": "toolchains/1.79", ".nvm": "versions/node/v20", ".pyenv": "versions/3.12", ".rbenv": "versions/3.3", ".local/share/uv": "python/cpython-3.12"} {
+			home = w.home + "/" + home
+			w.mirror(home, w.drive+"/"+filepath.Base(home))
+			w.file(home+"/"+version+"/bin/x", big, days)
+			w.file(home+"/backup.tar", big, 800)
+			w.file(filepath.Dir(home+"/"+version)+"/loose", big, 800)
+			w.file(home+"/shims/x", big, 800)
+		}
+		// Files next to a tool in a folder that isn't its own are listed, as next to a cache.
+		w.mirror(w.home+"/sdk", w.drive+"/sdk")
+		w.mirror(w.home+"/.local/share", w.drive+"/share")
+		w.file(w.home+"/sdk/go1.22.1/bin/go", big, days)
+		w.file(w.home+"/sdk/loose", big, 800)
+		w.file(w.home+"/.local/share/loose", big, 800)
+		p := w.make()
+		moves := strings.Split(w.moves(p), ", ")
+		slices.Sort(moves)
+		if want := []string{"files .local/share > share", "files sdk > sdk", "folder Documents/old > Docs/old"}; !slices.Equal(moves, want) || len(p.Undecided) != 0 {
+			t.Errorf("%d days: entries %q, undecided %q", days, moves, w.why(p))
+		}
 	}
 }
 

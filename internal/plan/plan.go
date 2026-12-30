@@ -27,7 +27,8 @@ import (
 )
 
 const (
-	format = 2
+	format     = 3 // with an entry to adopt
+	copyFormat = 2 // without one, so that an earlier diskmap reads it too
 	// Margin is the free space that must be left on a destination.
 	Margin = 1 << 30
 )
@@ -45,28 +46,30 @@ type Request struct {
 	Freed map[uint64]int64
 
 	only     *Entry // the only one to look for, or nil for all
-	checking bool   // a saved plan, which can't have an entry whose target is taken, so nothing is compared
+	checking bool   // a saved plan, so only the targets of the entries in adopts are compared
+	adopts   map[string]bool
 }
 
 // Plan is what could be moved. The fields without a JSON name are only for the preview.
 type Plan struct {
-	Format       int            `json:"format"`
+	Format       int            `json:"format"` // only of a file, set by Save
 	ID           string         `json:"id"`
 	Created      time.Time      `json:"created"`
 	Index        string         `json:"index"`
 	ScanID       string         `json:"scan_id"` // empty if the index is too old to have one
 	ScanEnded    time.Time      `json:"scan_ended"`
 	Destinations []*Destination `json:"destinations"` // only those of entries
-	Entries      []Entry        `json:"entries"`
+	Entries      []Entry        `json:"entries"`      // to copy. A saved plan also has those of Seen, after them
 
 	// Seen has what is already at its target, by names, kinds, sizes and times. The contents were not compared, so
-	// this is a reason not to copy it, and never one to remove an original.
+	// this is a reason not to copy it, and never one to remove an original. Each has Adopt set.
 	Seen         []Entry     `json:"-"`
 	Undecided    []Candidate `json:"-"`
 	Unjudged     int         `json:"-"` // large folders with missing contents or times, which the report can't name
 	About        string      `json:"-"` // what the ages refer to
 	AsOf         time.Time   `json:"-"` // the time that they are counted up to
 	RulesChanged bool        `json:"-"` // the config has other rules than the index, which apply
+	RecordNote   string      `json:"-"` // what the record of moves means for Seen, or empty
 
 	lookup func(root string) (mount.Volume, error)
 	file   fs.FileInfo // of the index that the plan was made from
@@ -112,6 +115,7 @@ type Entry struct {
 	Contents        string    `json:"contents"` // a hash of the names, kinds, sizes and times of everything in it
 	Reason          string    `json:"reason"`
 	Warnings        []string  `json:"warnings"`
+	Adopt           bool      `json:"adopt,omitempty"` // it is at its target already, to be read there and recorded, not copied
 
 	IdleDays int64  `json:"-"`
 	Named    int64  `json:"-"` // like Logical, but with every name of a hard link, as in moves.Move
@@ -227,7 +231,7 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 		return nil, err
 	}
 	p := &planner{Request: req, report: r, protected: map[fileID]keep{}, routes: map[fileID][]route{}, known: map[string]*Destination{},
-		Plan: &Plan{Format: format, ID: rand.Text(), Created: time.Now(), Index: path, ScanID: r.Summary.ID, ScanEnded: r.Summary.FinishedAt,
+		Plan: &Plan{ID: rand.Text(), Created: time.Now(), Index: path, ScanID: r.Summary.ID, ScanEnded: r.Summary.FinishedAt,
 			Destinations: []*Destination{}, Entries: []Entry{}, About: r.About(), AsOf: r.AsOf, RulesChanged: r.RulesChanged,
 			Unjudged: r.Undecided, lookup: req.Volume, file: r.File(), freed: req.Freed}}
 	if err := p.loadConfig(); err != nil {
@@ -264,13 +268,8 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 
 // confirm keeps in Seen only what is on a volume that is still the right one.
 func (p *planner) confirm() {
-	looked := slices.Clone(p.Destinations) // by refresh
-	p.Seen = slices.DeleteFunc(p.Seen, func(e Entry) bool {
+	rest := slices.DeleteFunc(slices.Clone(p.Seen), func(e Entry) bool {
 		d := p.known[e.DestinationName]
-		if !slices.Contains(looked, d) {
-			looked = append(looked, d)
-			d.update(p.lookup(d.Root))
-		}
 		if d.Problem == "" {
 			return false
 		}
@@ -279,6 +278,9 @@ func (p *planner) confirm() {
 		p.Undecided = append(p.Undecided, Candidate{Row: row, Why: "its target can't be checked: " + d.Problem, Indexed: e.Indexed})
 		return true
 	})
+	if len(rest) < len(p.Seen) {
+		p.keep(slices.Concat(p.Entries, rest))
+	}
 }
 
 // loadConfig finds out which folders the paths in the config lead to.
@@ -414,7 +416,7 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 		e.Kind = Files
 	}
 	e.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(string(e.Kind)+"\x00"+e.Source+"\x00"+e.Destination)))[:16]
-	for _, other := range p.Entries {
+	for _, other := range p.All() {
 		if from.overlaps(other.from) {
 			return fmt.Errorf("it overlaps with %s", other.Source)
 		}
@@ -431,13 +433,14 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 			return fmt.Errorf(WhySameVolume+"%s", d.Name)
 		}
 		err := checkTarget(ctx, d, e)
-		if t, ok := errors.AsType[*takenError](err); ok && t.folder && !p.checking && p.checkWay(e) == nil {
+		if t, ok := errors.AsType[*takenError](err); ok && t.folder && (!p.checking || p.adopts[e.ID]) && p.checkWay(e) == nil {
 			c, failed := compare(ctx, d, e, found.in)
 			if failed != nil && !errors.Is(failed, errUnclear) {
 				return fmt.Errorf("its target can't be checked: %w", failed)
 			}
 			if c != nil && c.whole() {
-				p.Seen = append(p.Seen, e)
+				e.Adopt = true
+				p.include(d, e)
 				return nil
 			}
 			t.found = c
@@ -456,6 +459,10 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 func (p *Plan) include(d *Destination, e Entry) {
 	if !slices.Contains(p.Destinations, d) {
 		p.Destinations = append(p.Destinations, d)
+	}
+	if e.Adopt {
+		p.Seen = append(p.Seen, e)
+		return
 	}
 	d.Need = sum(d.Need, e.Needs)
 	p.Entries = append(p.Entries, e)
@@ -591,7 +598,8 @@ func (p *Plan) fit() {
 		need[d.volume.Total] = sum(need[d.volume.Total], d.Need)
 	}
 	for _, d := range p.Destinations {
-		d.Short = d.Problem == "" && need[d.volume.Total] > sum(d.Free, p.freed[d.volume.Total])-Margin
+		// A full drive is no reason against reading what is on it.
+		d.Short = d.Problem == "" && len(p.To(d)) > 0 && need[d.volume.Total] > sum(d.Free, p.freed[d.volume.Total])-Margin
 	}
 }
 
@@ -604,7 +612,7 @@ func (p *Plan) Without(leaveOut func(Entry) bool) *Plan {
 		own := *d
 		rest.Destinations[i] = &own
 	}
-	rest.keep(slices.DeleteFunc(slices.Clone(p.Entries), leaveOut))
+	rest.keep(slices.DeleteFunc(p.All(), leaveOut))
 	rest.fit()
 	return &rest
 }
