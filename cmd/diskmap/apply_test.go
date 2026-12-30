@@ -197,23 +197,29 @@ func copyable(t *testing.T, folders ...string) (base, path string, volume volume
 	base = planned(t, folders...)
 	real, realVolumes := planLstat, sameVolume
 	t.Cleanup(func() { planLstat, sameVolume = real, realVolumes })
+	volume = otherVolume(base)
+	if err := printPlan(t.Context(), []string{"--save"}, longAgo, volume, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	return base, list(t, base+"/data/plans")[0], volume
+}
+
+// otherVolume makes the drive in base seem to be another volume from now on.
+func otherVolume(base string) volumeLookup {
+	real := planLstat
 	sameVolume = func(uint64, uint64) bool { return false }
-	planLstat = func(at string, st *unix.Stat_t) error { // the drive seems to be another volume
+	planLstat = func(at string, st *unix.Stat_t) error {
 		err := real(at, st)
 		if config.Within(base+"/drive", at) {
 			st.Dev++
 		}
 		return err
 	}
-	volume = func(root string) (mount.Volume, error) {
+	return func(root string) (mount.Volume, error) {
 		var st unix.Stat_t
 		err := planLstat(root, &st)
 		return mount.Volume{Mounted: true, UUID: "U-1", Device: uint64(st.Dev), Free: 100 << 30, Total: 200 << 30}, err
 	}
-	if err := printPlan(t.Context(), []string{"--save"}, longAgo, volume, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	return base, list(t, base+"/data/plans")[0], volume
 }
 
 // interrupted records a copy of an entry that was stopped, and returns its staging folder.
