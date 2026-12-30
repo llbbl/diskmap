@@ -101,11 +101,12 @@ func same(a, b *node, files bool) error {
 
 // lister lists a folder without opening any file in it.
 type lister struct {
-	ctx   context.Context
-	files bool   // only the regular files directly in it
-	avoid fileID // a folder that must not be in it
-	dev   uint64
-	links map[fileID]int // names of each file or link
+	ctx    context.Context
+	files  bool   // only the regular files directly in it
+	avoid  fileID // a folder that must not be in it
+	dev    uint64
+	links  map[fileID]int // names of each file or link
+	shares                // only for match
 
 	top     *node
 	regular int
@@ -124,12 +125,17 @@ func list(ctx context.Context, dir *os.File, files bool, avoid fileID) (*lister,
 	if err := l.read(dir, l.top); err != nil {
 		return nil, err
 	}
+	return l, l.enclosed()
+}
+
+// enclosed returns an error if a file has a name that isn't in the list.
+func (l *lister) enclosed() (err error) {
 	l.top.each(func(n *node) {
 		if found := l.links[idOf(&n.st)]; err == nil && n.kind() != moves.Folder && uint64(n.st.Nlink) != uint64(found) {
 			err = fmt.Errorf("%q has another hard link outside of what is copied", n.path)
 		}
 	})
-	return l, err
+	return err
 }
 
 func (l *lister) read(dir *os.File, in *node) error {
@@ -729,6 +735,7 @@ type verifier struct {
 	*copier
 	to, from map[fileID]fileID // which copy belongs to which original, and the reverse
 	read     map[fileID]bool   // copies with several names that were read
+	foreign  bool              // another program made the copy, so it may not be on the drive yet
 }
 
 func (v *verifier) folder(want, got *node, dir *os.File) error {
@@ -784,12 +791,22 @@ func (v *verifier) item(want, got *node, dir *os.File) error {
 	}
 	switch want.kind() {
 	case moves.Folder:
-		return v.folder(want, got, f)
+		if err := v.folder(want, got, f); err != nil || !v.foreign {
+			return err
+		}
+		if err := flushOne(f, false); err != nil {
+			return fmt.Errorf("%q: flush: %w", want.path, err)
+		}
 	case moves.Regular:
 		if v.read[idOf(&got.st)] {
 			return nil
 		}
 		v.read[idOf(&got.st)] = got.st.Nlink > 1
+		if v.foreign {
+			if err := store(f, got.st.Size); err != nil {
+				return fmt.Errorf("%q: %w", want.path, err)
+			}
+		}
 		if err := noCache(f); err != nil {
 			return err
 		}

@@ -423,7 +423,7 @@ type Label struct {
 }
 
 // Labels returns the labels of those of the folders that have one, and none if the index is
-// not classified.
+// not classified. Toolchain and ToolData are no labels.
 func (r *Reader) Labels(ctx context.Context, dirs []int64) (map[int64]Label, error) {
 	labels := map[int64]Label{}
 	if r.classification == nil || len(dirs) == 0 {
@@ -442,8 +442,8 @@ func (r *Reader) Labels(ctx context.Context, dirs []int64) (map[int64]Label, err
 		labels[dir] = l
 		return err
 	}, `SELECT value, IFNULL(t.kind, ''), IFNULL(rule, ''), IFNULL(p.kind, ''), last_activity, IFNULL(unknown, '')
-		FROM json_each(?) LEFT JOIN dir_tags t ON t.dir_id = value LEFT JOIN projects p ON p.dir_id = value
-		WHERE t.dir_id IS NOT NULL OR p.dir_id IS NOT NULL`, string(ids)); err != nil {
+		FROM json_each(?) LEFT JOIN dir_tags t ON t.dir_id = value AND t.kind NOT IN (?, ?) LEFT JOIN projects p ON p.dir_id = value
+		WHERE t.dir_id IS NOT NULL OR p.dir_id IS NOT NULL`, string(ids), string(Toolchain), string(ToolData)); err != nil {
 		return nil, fmt.Errorf("read classification: %w", err)
 	}
 	return labels, nil

@@ -53,10 +53,11 @@ type jsonMove struct {
 	FilesOnly bool     `json:"files_only"`
 	Copy      jsonPath `json:"copy"`
 	SizeBytes int64    `json:"size_bytes"`
+	Adopted   bool     `json:"adopted"`
 }
 
 func moveJSON(m moves.Move) jsonMove {
-	return jsonMove{m.ID, m.State.String(), newJSONPath(m.Source), m.Kind == plan.Files, newJSONPath(m.Destination), m.Bytes}
+	return jsonMove{m.ID, m.State.String(), newJSONPath(m.Source), m.Kind == plan.Files, newJSONPath(m.Destination), m.Bytes, m.Adopted}
 }
 
 func movesJSON(list moves.List) envelope {
@@ -146,9 +147,9 @@ func findingsJSON(a apply.Audited) []jsonAuditFinding {
 	}
 	m := a.Move
 	if a.Staging != "" {
-		add(findCopyInterrupted, levelFail, copyInterrupted(m.State), 1, jsonAuditRow{jsonPath: newJSONPath(a.Staging)})
+		add(findCopyInterrupted, levelFail, copyInterrupted(m), 1, jsonAuditRow{jsonPath: newJSONPath(a.Staging)})
 	} else if m.State == moves.Copying {
-		add(findCopyInterrupted, levelFail, copyInterrupted(m.State), 0)
+		add(findCopyInterrupted, levelFail, copyInterrupted(m), 0)
 	}
 	if m.State == moves.Removing {
 		add(findRemovalInterrupted, levelFail, removalInterrupted, 0)

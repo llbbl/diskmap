@@ -1,10 +1,13 @@
 package doctor
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"syscall"
@@ -31,7 +34,21 @@ func system() Probes {
 			_, err := os.Stat(path)
 			return err
 		},
+		Excluded: func(ctx context.Context, paths []string) ([]byte, error) {
+			out, err := excludedCommand(ctx, paths).Output()
+			if err != nil {
+				return nil, fmt.Errorf("tmutil: %w", err)
+			}
+			return out, nil
+		},
 	}
+}
+
+// excludedCommand needs absolute paths, because the tool would take one with a leading "-" for an option.
+func excludedCommand(ctx context.Context, paths []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/usr/bin/tmutil", append([]string{"isexcluded", "-X"}, paths...)...)
+	cmd.WaitDelay = time.Second
+	return cmd
 }
 
 func list(dir string) error {
@@ -73,7 +90,12 @@ func resolve(path string) (Location, error) {
 	if err != nil {
 		return Location{}, err
 	}
-	return Location{Path: found, Device: uint64(info.Sys().(*syscall.Stat_t).Dev)}, nil
+	st := info.Sys().(*syscall.Stat_t)
+	at := Location{Path: found, Device: uint64(st.Dev), Inode: st.Ino}
+	if info.Mode().IsRegular() {
+		at.Links = uint64(st.Nlink)
+	}
+	return at, nil
 }
 
 func sameFile(a, b string) (bool, error) {

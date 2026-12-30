@@ -40,8 +40,9 @@ type Volume = mount.Volume
 
 // Location is a path after its links are resolved.
 type Location struct {
-	Path   string
-	Device uint64
+	Path          string
+	Device, Inode uint64
+	Links         uint64 // how many names a file has, 0 for anything else
 }
 
 // Probes holds every question doctor asks the system. None of them may change anything.
@@ -58,6 +59,7 @@ type Probes struct {
 	FullDiskAccess func() error
 	Readlink       func(path string) (string, error)
 	Follow         func(path string) error // looks up what path leads to
+	Excluded       AskExcluded
 }
 
 const (
@@ -351,6 +353,10 @@ func (c *checker) destination(subject string, d config.Destination) {
 	}
 	if !c.identity(subject, d, vol) {
 		return
+	}
+	if vol.NoRenameExcl {
+		c.add(Warn, subject, "diskmap apply can't copy to it yet, because the volume can't rename without the risk of replacing something. "+
+			"Scanning it, diskmap present and plans still work", "To copy with diskmap apply, use a destination without this warning.")
 	}
 	c.space(subject, vol)
 	privacy := filesAndFolders("Removable Volumes")

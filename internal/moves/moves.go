@@ -54,6 +54,7 @@ type Move struct {
 	Kind            plan.Kind
 	Files           int64 // regular files
 	Bytes           int64 // of files and links, for each name of a hard link
+	Adopted         bool  // the copy was there before and was only read, so nothing at the destination is diskmap's to change
 	State           State
 	At              [Done + 1]int64 // when each state began, in unix nanoseconds, 0 if it never did
 	// Manifest is a hash of the fields above State and of all files, zero before Verified.
@@ -245,7 +246,8 @@ func leads(b, a Move) bool {
 	return a == b
 }
 
-// repair brings each file up to date from the other. If they contradict each other, it changes nothing.
+// repair brings each file up to date from the other, and to the current version. If they contradict each other, it
+// changes nothing.
 func (r *Record) repair() error {
 	type step struct {
 		from, to  *database
@@ -281,6 +283,11 @@ func (r *Record) repair() error {
 	for _, m := range others {
 		steps = append(steps, step{b, a, Move{}, m})
 	}
+	for _, db := range r.dbs {
+		if err := db.upgrade(); err != nil {
+			return fmt.Errorf("bring %s to version %d: %w", db.path, schemaVersion, err)
+		}
+	}
 	for _, s := range steps {
 		var files iter.Seq2[File, error]
 		if s.old.At[Verified] == 0 && s.next.At[Verified] != 0 {
@@ -312,6 +319,9 @@ func manifest(m Move, files iter.Seq2[File, error]) (sum [sha256.Size]byte, err 
 	// Quoted text is never ambiguous, and %+q doesn't depend on the Unicode version of Go.
 	_, _ = fmt.Fprintf(h, "%+q %+q %+q %+q %+q %+q %+q %+q %+q %d %d\n",
 		m.ID, m.Plan, m.Entry, m.Source, m.DestinationName, m.Root, m.Destination, m.VolumeUUID, m.Kind, m.Files, m.Bytes)
+	if m.Adopted { // others have the hash that they always had
+		_, _ = fmt.Fprintln(h, "adopted")
+	}
 	var count, size int64
 	for f, err := range files {
 		if err != nil {
@@ -384,7 +394,8 @@ func (r *Record) write(old, next Move, files iter.Seq2[File, error]) error {
 	return r.broken
 }
 
-// Begin adds a move that is about to be copied and returns its new ID. It sets State and At itself.
+// Begin adds a move that is about to be copied, or an adopted one that is about to be verified, and returns its new ID.
+// It sets State and At itself.
 func (r *Record) Begin(m Move) (string, error) {
 	if err := r.ready(); err != nil {
 		return "", err
@@ -411,7 +422,7 @@ func (r *Record) advance(id string, to State, files []File) error {
 	if err := r.ready(); err != nil {
 		return err
 	}
-	old, err := scanMove(r.dbs[0].QueryRow(selectMoves+" WHERE id = ?", id))
+	old, err := scanMove(r.dbs[0].QueryRow(r.dbs[0].selectMoves()+" WHERE id = ?", id))
 	if err != nil {
 		return fmt.Errorf("find move %q: %w", id, err)
 	}
