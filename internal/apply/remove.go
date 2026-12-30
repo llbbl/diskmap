@@ -109,7 +109,7 @@ func Remove(ctx context.Context, req Request, code string) (res Removal, err err
 			continue
 		}
 		e := plan.Entry{ID: m.Entry, Source: m.Source, DestinationName: m.DestinationName, Destination: m.Destination, Kind: m.Kind,
-			Files: m.Files, Logical: m.Bytes}
+			Files: m.Files, Logical: m.Bytes, Adopt: m.Adopted}
 		r.report(e, Started, 0)
 		var failed error
 		if o.Removed, stop, failed = r.remove(ctx, m, r.reading(e, Removing), &o.Begun); failed == nil {

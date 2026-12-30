@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/llbbl/diskmap/internal/apply"
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
@@ -50,6 +51,7 @@ func printPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	case err != nil:
 		return err
 	}
+	made = apply.Unrecorded(made, cfg)
 	// Text comes before the save, because it is still of use if that fails.
 	if !*asJSON {
 		p := printer{home: home, all: *all}
@@ -87,7 +89,7 @@ func (p *printer) plan(made *plan.Plan) {
 	if len(made.Entries) == 0 {
 		p.line(0, "\n%s", plan.Nothing)
 	}
-	for _, d := range made.Destinations {
+	for _, d := range made.Targets() {
 		p.destination(made, d)
 	}
 
@@ -102,6 +104,9 @@ func (p *printer) plan(made *plan.Plan) {
 		for _, line := range at[1:] {
 			p.line(14, "%s", text.Clean(line))
 		}
+	}
+	if made.RecordNote != "" {
+		p.line(0, "\n%s", text.Clean(made.RecordNote))
 	}
 	if title := made.UndecidedTitle(); title != "" {
 		p.line(0, "\n%s", title)

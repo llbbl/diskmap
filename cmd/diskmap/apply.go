@@ -80,7 +80,11 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 		if code != "" && checked.Plan != nil {
 			p.plan(checked.Plan)
 		}
-		p.withCode(lines, code, "To copy the entries and keep the originals, run:", command+"--approve ")
+		use := "To copy the entries and keep the originals, run:"
+		if checked.Plan != nil && len(checked.Plan.Seen) > 0 {
+			use = "The originals stay. To " + checked.Work() + ", run:"
+		}
+		p.withCode(lines, code, use, command+"--approve ")
 	}
 	if lines := checked.Removals(req.Home, volume); len(lines) > 0 {
 		if p.Len() > 0 && !strings.HasSuffix(p.String(), "\n\n") {
@@ -155,9 +159,9 @@ func (c *copying) progress(p apply.Progress) {
 	switch p.Phase {
 	case apply.Started:
 		c.since = time.Now()
+		c.clear() // the entry before can have ended without Copied or Removed
 		var start printer
 		if c.removing {
-			c.clear() // the entry before can have ended without Removed
 			start.lines(p.Comparing(c.home))
 		} else {
 			start.lines(p.Copying(c.home))
@@ -165,7 +169,11 @@ func (c *copying) progress(p apply.Progress) {
 		_, _ = io.WriteString(c.out, start.String())
 	case apply.Copied:
 		c.clear()
-		_, _ = fmt.Fprintf(c.out, "  Copied and checked %s in %s\n", size, time.Since(c.since).Round(time.Second))
+		done := "Copied and checked"
+		if p.Entry.Adopt {
+			done = "Compared and recorded"
+		}
+		_, _ = fmt.Fprintf(c.out, "  %s %s in %s\n", done, size, time.Since(c.since).Round(time.Second))
 	case apply.Removed:
 		c.clear()
 		_, _ = fmt.Fprintf(c.out, "  Removed in %s\n", time.Since(c.since).Round(time.Second))

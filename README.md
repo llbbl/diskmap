@@ -312,7 +312,8 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
   or has something at its target already is listed for you to decide, with the reason. The
   exception is a folder that is at its target in full.
 - If something is at the target, it is compared by names, sizes and times, never by contents. A folder that is there in full is
-  listed as "Already at the destination, not verified" and left out of the plan. Otherwise you see how many files are there,
+  listed as "Already at the destination, not verified". A run of the saved plan doesn't copy it, but
+  [records it](#record-what-is-already-there). Otherwise you see how many files are there,
   differ or are new. That takes one lookup for each file, which can be slow on a network share. It proves no copy, so
   keep the originals. If diskmap made the copy itself, `diskmap moves` says whether it was verified.
 - A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
@@ -352,6 +353,8 @@ diskmap apply <plan> --remove <code>    # delete the originals of what was copie
   arrive. Permissions and owners are kept if the destination allows it.
 
 Saving a plan needs a scan made by this version or a later one, because older ones have no ID to tell them apart.
+This version still reads and finishes the plans that the last one saved. An earlier diskmap can't read a plan with a folder to
+[record](#record-what-is-already-there).
 
 `diskmap moves` lists the copies made from a plan, the newest first, and how far each one got. `verified` means that the copy was
 checked and diskmap left the original as it was, `removing` that a removal of the originals began, and `done` that it finished. The
@@ -367,6 +370,20 @@ It also looks for the originals, but never reads them. It names those that are g
 recorded either. Originals that are still there after a finished removal, or can't be looked at, are a problem too, and so are those
 that are gone before a removal while the drive with their copy isn't connected. If the copy is fine or its drive isn't connected,
 originals that changed since the copy are only listed.
+
+### Record what is already there
+A folder that is already at its destination can be recorded as a copy after both sides are read, and its originals are removed
+only by the usual [removal step](#remove-the-originals). `diskmap apply <plan> --approve <code>` does that after its copies:
+
+- Every file is read in full on both sides. Names, contents, sizes and link targets must be equal, and times up to 2 seconds,
+  also those of folders and links. What is at the destination is flushed to the drive and read back from there, and is never changed.
+- With any difference, such as a file less or more or a name in another case, that folder isn't recorded. diskmap changes nothing
+  on either side, the output says why, and the run goes on with the next one.
+- `diskmap moves` marks it as `adopted`.
+- If one side is a network share, it could lead back to the originals. So each file there must have a change time that shows that it is
+  another one, more than 2 seconds after its modification time and apart from that of the original. Not every share has such times,
+  and without them the folder isn't recorded.
+- A new plan leaves out what is recorded as a verified copy at the same place already, and says so.
 
 ### Remove the originals
 After that, the archive has the only copy, so look at the copies first. Without a flag, `diskmap apply <plan>` lists what is

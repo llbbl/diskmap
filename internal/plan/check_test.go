@@ -211,7 +211,8 @@ func TestCheck_RefusesEdits(t *testing.T) {
 		"no scan ID":          {func(p, _ object) { delete(p, "scan_id") }, "now has another scan"},
 		"contents":            {set("contents", "x"), "its files changed: some have another name"},
 		"newer format":        {func(p, _ object) { p["format"] = format + 1; p["new"] = 1 }, "from a newer diskmap"},
-		"older format":        {top("format", format-1), "it has format 1, and this diskmap reads format 2. Make a new plan"},
+		"older format":        {top("format", copyFormat-1), "it has format 1, and this diskmap reads formats 2 and 3. Make a new plan"},
+		"adopts in format 2":  {set("adopt", true), "it has format 2, which can't have an entry to record"},
 		"format of the wrong": {top("format", "1"), "format"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -350,13 +350,14 @@ Each row has `original`, `size_bytes` and `modified_at` as above, `copy`: the pa
 - `files_only`: only the files directly in the folder were copied, not the folders in it
 - `size_bytes`: the length of its files and links, not what they take up on the disk. A file with several names (hard links) in the folder counts once for each name,
   so this can be more than the `length_bytes` of the same folder in `plan`
+- `adopted`: true if the copy was there before, and diskmap only read and compared both sides and recorded it. Nothing was copied then
 - `state`: how far the move got, as it was recorded then
 
 | State | Meaning |
 |---|---|
-| `copying` | The copy began. It is still running or was interrupted |
-| `verified` | The copy was checked when it was made, and no removal of the originals was begun |
-| `failed` | The copy was given up |
+| `copying` | The copy began. It is still running or was interrupted. If `adopted`, only the recording was, and nothing was written there |
+| `verified` | The copy was checked when it was made or adopted, and no removal of the originals was begun |
+| `failed` | The copy was given up. If `adopted`, only the record was, and what is there stayed as it was |
 | `removing` | A removal of the originals began. It is still running or was interrupted, so some can be gone |
 | `done` | The removal of the originals finished |
 
@@ -394,7 +395,7 @@ Each unavailable drive has:
 - `move_count` and `file_count`: the finished copies that were not, or not fully, compared, and their files
 - `maybe_only_copy_count`: moves with originals that are gone or changed, so the only copy may be on this drive
 
-Each move has `id`, `state`, `original`, `copy`, `files_only` and `size_bytes` as in `moves`, and:
+Each move has `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`, and:
 
 - `drive_available`: if false, nothing is known about the copy, nor whether there are leftovers of it. If the drive left during the audit,
   what was found there before was dropped
@@ -408,7 +409,7 @@ Each finding has `kind`, `level` (`fail` for a problem, otherwise `warn`), `mess
 
 | Kind | Meaning |
 |---|---|
-| `copy-interrupted` | The copy is still running or was interrupted. A row is the folder with its leftovers. Missing files can still be in there, so keep it |
+| `copy-interrupted` | The copy, or the recording of an `adopted` one, is still running or was interrupted. A row is the folder with its leftovers. Missing files can still be in there, so keep it |
 | `removal-interrupted` | The removal of the originals is still running or was interrupted. Keep both places |
 | `original-still-there` | Originals that were recorded as removed. It has no rows |
 | `original-not-found` | Originals that are not at their place, of the `original_count` that the move had. It has no rows. They can be gone, behind a link or on a drive that isn't connected. The level is `fail` if the state is `verified` and the drive with the copy is unavailable |
@@ -434,7 +435,7 @@ Without `--save`, nothing is written. With it, the plan file is the same as with
 | `index`, `finished_at`, `ages_until` | As in `report` |
 | `needed_bytes`, `reclaimable_bytes` | The sums over all destinations |
 | `destinations` | The destinations that folders would go to |
-| `already_there` | Old folders that are already at their target, not verified. They are not in the plan: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all |
+| `already_there` | Old folders that are already at their target, not verified. A run of a saved plan reads and records them, and doesn't copy them: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all. Those with a verified copy there in the record of moves are left out, and `message` counts them |
 | `not_planned` | Old folders that a person has to decide on: `total_count`, `truncated` and `rows`, the first 10, or all with `--all` |
 | `undecided_count` | As in `report`: folders not judged. They are in none of these lists |
 | `saved_plan` | `{"path"}` of the plan file with `--save`, otherwise null |
@@ -449,16 +450,16 @@ Each destination has `name`, `path`, `message` and:
 - `reclaimable_bytes`: about what removing the originals later would free. It can turn out lower, as in `report`. A copy alone frees nothing
 - `entries`: the folders that would go there
 
-Each entry has `original` and `copy` (where it would go), `files_only`, `message`, `newest_file_at` and `age_days` as in the other commands, and:
+Each entry has `kind` (always `copy`), `original` and `copy` (where it would go), `files_only`, `message`, `newest_file_at` and `age_days` as in the other commands, and:
 
 - `file_count`, and `allocated_bytes`: what the files take up on the disk
 - `length_bytes`: the length of its files and links. A file with several names (hard links) counts once, unlike in the `size_bytes` of `moves` and `apply`, so the two differ for such a folder
 - `warnings`: a list of `{"code", "message"}`. The codes are `hard-linked-files` (files are hard links to each other, which not every drive can store) and `links-left-out`
   (links and special files directly in the folder would not be copied)
 
-Each row of `already_there` has `original` and `target` (where it is), `destination` (the name in the config), `files_only`, `length_bytes`, `allocated_bytes`, `file_count`, `age_days` and `warnings` as in an entry.
+Each row of `already_there` has `kind` (always `adopt`), `original` and `target` (where it is), `destination` (the name in the config), `files_only`, `length_bytes`, `allocated_bytes`, `file_count`, `age_days` and `warnings` as in an entry.
 Each file in it is there with the same size and a time at most 2 seconds off. Each folder is there too, and each link with the same target. If `files_only` is true, that is only so for the files directly in the folder,
-and `links-left-out` says if links or special files there were not compared. All this is no proof of a copy, so never remove an original because of it.
+and `links-left-out` says if links or special files there were not compared. All this is no proof of a copy, so never remove an original because of it. A run compares the contents, and refuses more: a folder or link with another time, for example.
 
 Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_days` from the index, `message`, `last_use_unknown` as in `report`, and `reason`:
 
@@ -486,7 +487,7 @@ Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_d
 
 Warnings: `scan-end-unknown` and `rules-changed` as in `report`, and one for each `problem`: `not-enough-room`, or `drive-unavailable` for all others.
 
-`status` is `ok` for every plan that could be made. Don't conclude from it that the plan can be saved. A plan without entries, with a `problem` or with `rules-changed` can't be,
+`status` is `ok` for every plan that could be made. Don't conclude from it that the plan can be saved. A plan without entries and `already_there`, with a `problem` or with `rules-changed` can't be,
 but there are other reasons too, such as an index without a scan ID. Only `--save` tells for sure.
 An empty plan doesn't mean that there is nothing old. See `already_there`, `not_planned` and `undecided_count`.
 If saving fails, `data` is null, also for the plan itself.
@@ -498,18 +499,18 @@ If saving fails, `data` is null, also for the plan itself.
 |---|---|
 | `outcome` | What the check found, see below |
 | `refusals` | Why the plan no longer holds, a list of `{"message"}`. The last one can be advice |
-| `plan` | What is left to copy, with the fields of `plan` up to `destinations`. It is null unless `outcome` is `holds` |
+| `plan` | What is left to copy or record, with the fields of `plan` up to `already_there`. It is null unless `outcome` is `holds` |
 | `interrupted` | Copies from this plan that were interrupted. A run finishes them or cleans up. They can be in `plan` too |
-| `removable` | What was copied from this plan, by `state` |
+| `removable` | What was copied or adopted from this plan, by `state` |
 
 | Outcome | Meaning |
 |---|---|
-| `holds` | What is left to copy is still as in the plan |
-| `only-interrupted` | Nothing is left to copy, apart from what was `interrupted` |
-| `copied-before` | Everything was copied before. That doesn't mean that the copies are intact, so use `audit` |
+| `holds` | What is left to copy or record is still as in the plan |
+| `only-interrupted` | Nothing is left to copy or record, apart from what was `interrupted` |
+| `copied-before` | Everything was copied or recorded before. That doesn't mean that the copies are intact, so use `audit` |
 | `no-longer-holds` | Something changed or a destination can't be used. `status` is `problems` and the exit code is 1 |
 
-`interrupted` and `removable` have the fields `id`, `state`, `original`, `copy`, `files_only` and `size_bytes` as in `moves`. `removable` also has `drive_available` and `message` (why not, or empty).
+`interrupted` and `removable` have the fields `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`. `removable` also has `drive_available` and `message` (why not, or empty).
 Without the drive, a removal leaves the originals as they are. `drive_available` is null if the `state` is `done`, because the drive wasn't looked up.
 
 **There is no code here.** Only the text command prints the codes that approve copying and removing, for a person who has read its list. A script can see that something awaits approval:
