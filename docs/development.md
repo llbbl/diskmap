@@ -126,6 +126,60 @@ One run on one machine, an Apple Silicon desktop that was also doing other work,
 
 Longer names and fewer files in each folder make an index larger. The tags that `diskmap classify` adds aren't included.
 
+## Memory
+
+With `DISKMAP_MEMSTATS=1`, every command ends by printing one line to standard error, also if it fails:
+
+```
+memstats: go_peak_bytes=16976136 rss_peak_bytes=33685504
+```
+
+- `go_peak_bytes` is the most memory that the Go runtime held, sampled every 5 ms. `rss_peak_bytes` is the most memory that the
+  whole process had in RAM, as the system counted it. Both are in bytes, on macOS and Linux.
+- What `rss_peak_bytes` has on top includes SQLite, whose memory Go doesn't know about, and the program itself.
+- Programs that diskmap starts, such as `mdls`, are not included. On Linux, `rss_peak_bytes` can include the peak of the program
+  that started diskmap, so start it from a shell.
+- There is no line after a crash, or when Ctrl-C ends the program at once.
+
+To measure on made-up files, make a temporary folder with two empty folders in it, `home` and `data`. Then make the tree, with the
+full path:
+
+```sh
+DISKMAP_TREE=/full/path/home DISKMAP_TREE_FILES=100000 go test -count=1 -timeout 15m -run '^TestTree$' ./cmd/diskmap
+```
+
+Half of the files are in one folder of old user data, the others in the `node_modules` of old projects. There are 20 in most
+folders, 2% are hard links, and 100,000 files take up about 400 MB. Without `DISKMAP_TREE`, the test is skipped.
+
+Write a `config.toml` in the temporary folder, with the full path of `data` as `data_dir`, that of `home` as the only one of
+`scan.roots`, and `min_unused_size = "1 KiB"` under `[rules]`. Then run each command by itself, so that peaks don't mix:
+
+```sh
+HOME=/full/path/home DISKMAP_CONFIG=/full/path/config.toml DISKMAP_MEMSTATS=1 ./bin/diskmap scan
+```
+
+To check the line, compare it with `/usr/bin/time -l` on macOS or `/usr/bin/time -v` on Linux.
+
+One run each on an Apple silicon laptop that was also doing other work, with Go 1.27.5, on 2026-12-30. MB is a million bytes. The
+last column is how much the resident peak grew for each file more, to two digits. Each is the difference of two single runs, and
+how far runs spread isn't known, so don't read a small change as real:
+
+| Command | Go, 10,000 files | Resident, 10,000 files | Go, 100,000 files | Resident, 100,000 files | Bytes per file |
+|---|---|---|---|---|---|
+| `version`, which does nothing | 5.3 MB | 9.2 MB | 5.5 MB | 9.1 MB | 0 |
+| `scan` | 15.0 MB | 24.6 MB | 17.0 MB | 33.7 MB | 100 |
+| `classify` | 6.4 MB | 15.1 MB | 8.2 MB | 20.4 MB | 58 |
+| `report` | 6.8 MB | 16.3 MB | 10.8 MB | 26.1 MB | 110 |
+| `plan`, with nothing to move | 7.1 MB | 15.8 MB | 10.9 MB | 22.7 MB | 76 |
+| `duplicates --min-size "1 B"` | 7.2 MB | 16.2 MB | 12.6 MB | 36.5 MB | 230 |
+| `duplicates --min-size "1 B" --check` | 14.6 MB | 25.2 MB | 16.1 MB | 44.0 MB | 210 |
+| `diff` of two equal scans | 6.8 MB | 17.1 MB | 12.5 MB | 28.5 MB | 130 |
+
+- These trees are small, so buffers of a fixed size are a large part of each number. Don't use them to predict a tree of millions.
+- `plan` didn't look at the files themselves. An entry needs a file over 100 MB with a last use from Spotlight, which has none for
+  temporary folders.
+- `apply`, `audit` and `back` are not measured. They need a saved plan with an entry, and copying needs a mounted destination.
+
 ## Recovery tests
 
 The tests that interrupt `diskmap rust-targets` at every step take several minutes, so they aren't part of `just check` or CI.

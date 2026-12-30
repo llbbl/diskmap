@@ -159,13 +159,14 @@ func main() {
 		}, "\n       "))
 		os.Exit(2)
 	}
-	if err := run(os.Args[2:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return
-		}
-		fmt.Fprintln(os.Stderr, "diskmap:", err)
-		os.Exit(1)
+	if os.Getenv("DISKMAP_MEMSTATS") == "1" {
+		printMemory = watchMemory(os.Stderr)
 	}
+	if err := run(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, "diskmap:", err)
+		exit(1)
+	}
+	printMemory()
 }
 
 func newFlags(name, usage string) *flag.FlagSet {
