@@ -688,6 +688,10 @@ func (m *model) askingBody() ([]string, string) {
 			"     The other originals stay, and another removal goes on with them",
 			"esc  stay and let it run"), "x stop and quit  esc stay"
 	}
+	if m.runs() && m.run.back != nil {
+		return m.wrap(bold.Render("The copy back is still running."), "",
+			"x    stop it safely and quit", "esc  stay and let it run", "", "After a stop: "+m.run.backStop()), "x stop and quit  esc stay"
+	}
 	if m.runs() {
 		return m.wrap(bold.Render("The copy is still running."), "",
 			"x    stop it safely and quit. What was copied and checked stays",
@@ -747,6 +751,7 @@ Reports
   f                    show single large old files that the report doesn't list
   p                    show the plan: what could be moved to archive storage
   a                    list the saved plans
+  m                    list the moved folders, to copy one back
   r                    make the report again
 Large files
   ↑ ↓ j k              move, and show the evidence of a row
@@ -769,6 +774,12 @@ Saved plans
   D                    delete the originals of what was copied, once you press y. The copies stay
   r                    read the list or check the plan again
   esc                  stop the check, the copy or the removal, or go back
+Moved folders
+  ↑ ↓ j k              move, and show where the copy of a folder is
+  enter                check if a folder can be copied back. This changes nothing
+  y                    copy the checked folder back, or finish that. The archived copy stays
+  r                    read the list or check the folder again
+  esc                  stop the check or the copy back, or go back
 History
   enter                open the selected scan
   c                    mark a scan, then c on another one compares both. c on the marked one unmarks it
@@ -788,9 +799,9 @@ New scan
 
 The date in Browse is the last change of a file, or of the newest file in a folder. A scan doesn't record when a file was last opened.
 In a classified scan, Browse shows the tag of a folder, or when a project was last active.
-Only a scan, an import, saving a plan, a copy and a removal write anything. Only a removal deletes originals, once you confirm it.
+Only a scan, an import, saving a plan, a copy, a removal and a copy back write anything. Only a removal deletes originals, once you confirm it.
 diskmap never runs the commands in a report.
-While a copy or removal runs you can use the other pages. Quitting asks first, and then stops it safely.
+While a copy, a removal or a copy back runs you can use the other pages. Quitting asks first, and then stops it safely.
 Sizes are the space allocated on disk. A file with several hard links counts once in each folder's total.
 While you type a path, letters and digits go into it. Use tab, esc or ctrl+c.`
 

@@ -263,6 +263,9 @@ func (m *model) reportKey(key string) (done bool, cmd tea.Cmd) {
 	switch {
 	case key == "a": // also without an open scan
 		return true, m.loadPlans("")
+	case key == "m":
+		m.scroll = 0
+		return true, m.loadMoved("")
 	case m.files != nil && (key == "esc" || key == "f"):
 		m.dropFiles()
 		m.scroll = 0
@@ -313,11 +316,14 @@ func (m *model) reports() (lines []string, focus int, hints string) {
 	if m.applying != nil {
 		return m.applyView()
 	}
+	if m.moved != nil {
+		return m.movedView()
+	}
 	if m.preview != nil {
 		return m.previewView()
 	}
 	v, back := cmp.Or(m.files, m.report), ""
-	hints = "? help  enter in Browse  f large files  p plan  a saved plans  r again  q quit"
+	hints = "? help  enter Browse  f large files  p plan  a saved  m moved  r again  q quit"
 	if m.files != nil {
 		back = "esc report  "
 		hints = back + "↑↓ move  enter show in Browse  d next age  r again  ? help  q quit"
@@ -326,7 +332,7 @@ func (m *model) reports() (lines []string, focus int, hints string) {
 	case v == nil && m.pending != "":
 		return []string{"Loading…"}, -1, hints
 	case v == nil:
-		return m.wrap("No scan is open.", "Press 4 to choose one, or 6 to make one."), -1, "? help  a saved plans  tab next page  q quit"
+		return m.wrap("No scan is open.", "Press 4 to choose one, or 6 to make one."), -1, "? help  a saved plans  m moved folders  tab next page  q quit"
 	case errors.Is(v.err, index.ErrUnclassified) && m.classifies(v.path):
 		return m.wrap("This scan is being classified. The report is here after that."), -1, back + "? help  tab next page  q quit"
 	case errors.Is(v.err, index.ErrUnclassified):

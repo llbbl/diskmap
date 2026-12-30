@@ -9,15 +9,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/llbbl/diskmap/internal/apply"
-	"github.com/llbbl/diskmap/internal/mount"
-	"github.com/llbbl/diskmap/internal/report"
 )
 
-// applyRun is a copy or a removal of originals started here. Reports shows it, and then its result, instead of the check of
-// the plan.
+// applyRun is a copy, a removal of originals or a copy back started here. Reports shows it, and then its result, instead of
+// the check of the plan or the move.
 type applyRun struct {
-	path     string
-	removing bool // the originals, instead of copying them
+	path     string      // of the plan, empty for a copy back
+	removing bool        // the originals, instead of copying them
+	back     *apply.Back // the check that a copy back is based on, or nil
 	cancel   context.CancelFunc
 	latest   chan runProgress // holds only the newest snapshot
 	done     chan struct{}
@@ -47,23 +46,26 @@ type (
 	remover     = func(ctx context.Context, req apply.Request, code string) (apply.Removal, error)
 )
 
-// runs reports whether a copy or a removal runs.
+// runs reports whether a copy, a removal or a copy back runs.
 func (m *model) runs() bool { return m.run != nil && !m.run.finished }
 
 func (c *applyRun) noun() string {
-	if c.removing {
+	switch {
+	case c.back != nil:
+		return "copy back"
+	case c.removing:
 		return "removal"
 	}
 	return "copy"
 }
 
-// startRun isn't a tea.Cmd for the same reason as in start.
+// startRun does what diskmap apply does with a code. It reads the plan again, so a file that changed since the check on the
+// screen has other codes and is refused.
 func (m *model) startRun(path, code string, removing bool) tea.Cmd {
-	ctx, cancel := context.WithCancel(context.Background())
-	c := &applyRun{path: path, removing: removing, cancel: cancel, latest: make(chan runProgress, 1), done: make(chan struct{})}
-	m.run, m.scroll = c, 0
+	c := &applyRun{path: path, removing: removing}
 	copier, remover, lastUsed, volume := m.copier, m.remover, m.lastUsed, m.volume
-	run := func(req apply.Request) ([]apply.Line, error) {
+	request := func(ctx context.Context) (apply.Request, error) { return apply.NewRequest(ctx, path, lastUsed, volume) }
+	return m.launch(c, request, func(ctx context.Context, req apply.Request) ([]apply.Line, error) {
 		if removing {
 			res, err := remover(ctx, req, code)
 			c.left = len(res.Left) > 0
@@ -71,24 +73,43 @@ func (m *model) startRun(path, code string, removing bool) tea.Cmd {
 		}
 		res, err := copier(ctx, req, code)
 		return res.Lines(ctx, req.Home, err)
-	}
+	})
+}
+
+type (
+	requester = func(context.Context) (apply.Request, error)
+	runner    = func(context.Context, apply.Request) ([]apply.Line, error)
+)
+
+// launch isn't a tea.Cmd for the same reason as in start.
+func (m *model) launch(c *applyRun, request requester, run runner) tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel, c.latest, c.done = cancel, make(chan runProgress, 1), make(chan struct{})
+	m.run, m.scroll = c, 0
 	go func() {
 		defer close(c.done)
 		defer cancel()
-		c.lines, c.failed = c.apply(ctx, run, lastUsed, volume)
+		c.lines, c.failed = c.apply(ctx, request, run)
+		if c.back != nil && c.failed { // the lines can speak of running the same command again
+			c.lines = append(c.lines, apply.Line{Text: "To check this folder again and go on from there, press m on the report in the viewer, or run: diskmap back " +
+				clean(c.back.Move.ID)})
+		}
 	}()
 	return c.next
 }
 
-// apply does what diskmap apply does with a code, and returns what that prints at its end. It reads the plan again, so a
-// file that changed since the check on the screen has other codes and is refused.
-func (c *applyRun) apply(ctx context.Context, run func(apply.Request) ([]apply.Line, error), lastUsed report.LastUsed, volume func(root string) (mount.Volume, error)) (lines []apply.Line, failed bool) {
+// apply returns what the command prints at the end of a run.
+func (c *applyRun) apply(ctx context.Context, request requester, run runner) (lines []apply.Line, failed bool) {
 	defer func() {
 		if r := recover(); r != nil {
-			lines, failed = problem(fmt.Errorf("the %s crashed: %v. Check the plan again to see how far it got", c.noun(), r)), true
+			what := "the plan"
+			if c.back != nil {
+				what = "the folder"
+			}
+			lines, failed = problem(fmt.Errorf("the %s crashed: %v. Check %s again to see how far it got", c.noun(), r, what)), true
 		}
 	}()
-	req, err := apply.NewRequest(ctx, c.path, lastUsed, volume)
+	req, err := request(ctx)
 	if err != nil {
 		return problem(err), true
 	}
@@ -100,7 +121,7 @@ func (c *applyRun) apply(ctx context.Context, run func(apply.Request) ([]apply.L
 		}
 		replace(c.latest, now)
 	}
-	lines, err = run(req)
+	lines, err = run(ctx, req)
 	if err != nil {
 		lines = append(lines, problem(err)...)
 	}
@@ -124,7 +145,7 @@ func (c *applyRun) stop() {
 	c.cancel()
 }
 
-// runEnded also checks the plan again, because that shows what a removal covers now.
+// runEnded also checks the plan again, because that shows what a removal covers now, or reads the list of moves again.
 func (m *model) runEnded(c *applyRun) tea.Cmd {
 	c.finished = true
 	m.asking = false
@@ -132,12 +153,17 @@ func (m *model) runEnded(c *applyRun) tea.Cmd {
 		m.farewell, m.run = c.outcome(), nil
 		return tea.Quit
 	}
-	scroll := m.scroll
-	check := m.checkPlan(c.path)
-	if m.page != reportsPage || m.help {
+	elsewhere, scroll := m.page != reportsPage || m.help, m.scroll
+	var next tea.Cmd
+	if c.back != nil {
+		next, m.scroll = m.loadMoved(c.back.Move.ID), 0
+	} else {
+		next = m.checkPlan(c.path)
+	}
+	if elsewhere {
 		m.scroll = scroll
 	}
-	return check
+	return next
 }
 
 // outcome is for the terminal, once done is closed.
@@ -181,13 +207,19 @@ func (m *model) ask(removing bool) {
 	if removing {
 		noun = "removal"
 	}
-	switch c := m.applying.check; {
-	case c.approval(removing) == "":
-	case m.job != nil && !m.job.finished:
-		m.notice = "The " + m.job.noun() + " is still running. A " + noun + " can start once it has ended."
-	default:
+	c := m.applying.check
+	if c.approval(removing) != "" && !m.jobRuns(noun) {
 		c.asks, c.removing, m.scroll = true, removing, 0
 	}
+}
+
+// jobRuns reports whether a scan or an import runs, and says that noun has to wait for it.
+func (m *model) jobRuns(noun string) bool {
+	if m.job == nil || m.job.finished {
+		return false
+	}
+	m.notice = "The " + m.job.noun() + " is still running. A " + noun + " can start once it has ended."
+	return true
 }
 
 func (m *model) answer(key string) tea.Cmd {
@@ -233,6 +265,9 @@ func (m *model) questionView(c *planCheck) (lines []string, focus int, hints str
 
 func (m *model) runView() (lines []string, focus int, hints string) {
 	c := m.run
+	if c.back != nil {
+		return m.backRunView()
+	}
 	add := func(all ...apply.Line) {
 		for _, l := range all {
 			lines = append(lines, m.wrapLine(l)...)
@@ -294,7 +329,10 @@ func (m *model) runView() (lines []string, focus int, hints string) {
 }
 
 func (c *applyRun) stopText() string {
-	if c.removing {
+	switch {
+	case c.back != nil:
+		return "Stopping safely… " + c.backStop()
+	case c.removing:
 		return "Stopping safely… What was removed stays removed. The other originals stay."
 	}
 	return "Stopping safely… The unfinished copy is discarded. What was copied and checked before stays."
@@ -315,16 +353,14 @@ func (p runProgress) state() string {
 	return p.Read()
 }
 
-// runStatus reports the copy or removal on every other page.
+// runStatus reports the copy, removal or copy back on every other page.
 func (m *model) runStatus() string {
 	c := m.run
 	if c == nil || m.page == reportsPage && !m.help && !m.asking && !m.leaving {
 		return ""
 	}
-	title := "Copy"
-	if c.removing {
-		title = "Removal"
-	}
+	noun := c.noun()
+	title := strings.ToUpper(noun[:1]) + noun[1:]
 	switch {
 	case c.finished && c.failed:
 		return title + " ended with a problem. 3 shows the result."

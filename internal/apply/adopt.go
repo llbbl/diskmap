@@ -61,24 +61,31 @@ func (r *run) adopt(ctx context.Context, e plan.Entry, m moves.Move, dev, ino ui
 
 // Unrecorded returns the plan without the entries to adopt that the record has as a verified copy at the same place, and
 // without those that would only repeat, beside it, a recorded copy that is still whole. A copy that went back, or began
-// to, doesn't count, so its folder can be moved again. The plan notes what was left out and what can't be read of the
-// record, which is no reason to have no plan.
+// to, doesn't count, so its folder can be moved again, but not while its staging folder shows that it isn't finished. The
+// plan notes what was left out and what can't be read of the record, which is no reason to have no plan.
 func Unrecorded(ctx context.Context, made *plan.Plan, cfg *config.Config) *plan.Plan {
-	if len(made.Seen) == 0 && !slices.ContainsFunc(made.Entries, isBeside) {
+	if len(made.All()) == 0 {
 		return made
 	}
 	const unknown = "Some of these may be recorded already, because %v."
 	list, err := moves.Read(cfg.DataDir, cfg.Path)
 	if err != nil {
-		made.RecordNote = fmt.Sprintf(unknown, err)
+		if len(made.Seen) > 0 || slices.ContainsFunc(made.Entries, isBeside) {
+			made.RecordNote = fmt.Sprintf(unknown, err)
+		}
 		return made
 	}
 	known := map[string]*plan.Destination{}
 	for _, d := range made.Destinations {
 		known[d.Name] = d
 	}
-	var notes, repeated []string
+	var notes, repeated, unfinished []string
 	rest := made.Without(func(e plan.Entry) bool {
+		// The staging folder goes last. Without it nothing is left to finish, and the mark in the record stays for good.
+		if i := slices.IndexFunc(list.Moves, func(m moves.Move) bool { return m.Returning() && overlap(e, m) && exists(backStaging(m)) }); i >= 0 {
+			unfinished = append(unfinished, fmt.Sprintf("Left out, because a copy back there isn't finished. Finish it first with diskmap back %s: %s.", list.Moves[i].ID, e.Source))
+			return true
+		}
 		d := known[e.DestinationName]
 		recorded := slices.ContainsFunc(list.Moves, func(m moves.Move) bool {
 			if m.At[moves.Verified] == 0 || m.State == moves.Failed || m.ReturningAt != 0 ||
@@ -108,16 +115,29 @@ func Unrecorded(ctx context.Context, made *plan.Plan, cfg *config.Config) *plan.
 		}
 		return recorded
 	})
-	if n := len(made.All()) - len(rest.All()); n == 0 {
+	if len(rest.All()) == len(made.All()) {
 		rest = made
-	} else {
+	}
+	if n := len(made.All()) - len(rest.All()) - len(unfinished); n > 0 {
 		notes = append(notes, "Left out, because the record of moves already has a verified copy there: "+text.Count(int64(n), "folder")+".")
 	}
 	if len(repeated) > 0 {
 		notes = append(notes, "Not copied again under keep-both: "+strings.Join(repeated, ", ")+".")
 	}
-	rest.RecordNote = strings.Join(notes, " ")
+	rest.RecordNote = strings.Join(append(notes, unfinished...), " ")
 	return rest
+}
+
+// overlap says whether some path can belong to the source of e and to the original place of m.
+func overlap(e plan.Entry, m moves.Move) bool {
+	over, under := inside(m.Source, e.Source), inside(e.Source, m.Source)
+	return over && under || over && e.Kind == plan.Folder || under && m.Kind == plan.Folder
+}
+
+// inside says whether path is dir or below it, also if only case or Unicode form differs.
+func inside(path, dir string) bool {
+	at, above := plan.Keys(path), plan.Keys(dir)
+	return len(at) >= len(above) && slices.Equal(at[:len(above)], above)
 }
 
 func isBeside(e plan.Entry) bool {
