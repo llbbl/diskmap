@@ -1,6 +1,6 @@
 # JSON output
 
-`diskmap report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` take `--json`, for use in scripts. It goes before other arguments:
+`diskmap report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply`, `prune` and `timemachine` take `--json`, for use in scripts. It goes before other arguments:
 
 ```sh
 diskmap history --json | jq '.data.used_bytes'
@@ -26,7 +26,7 @@ With `--json`, a failed write to standard output, such as to a full disk, makes 
 | `status` | `ok` (there can still be warnings), `problems` (it ran and found something that failed) or `error` (it could not finish) |
 | `data` | The result, described below, or null if there is no result. Use `status` to see whether the command worked |
 | `warnings` | A list of `{"code", "message"}`. The codes are listed with each command. `note` is for any other warning |
-| `error` | null, or `{"code", "message"}`. The code is `usage` for a wrong flag or argument, `interrupted` after Ctrl-C, `unclassified` if the index needs `diskmap classify` first, otherwise `failed` |
+| `error` | null, or `{"code", "message"}`. The code is `usage` for a wrong flag or argument, `interrupted` after Ctrl-C, `unclassified` if the index needs `diskmap classify` first, `not-supported` for `timemachine` on Linux, otherwise `failed` |
 
 The codes `note` and `failed`, and `other` in `unsure`, `problem` and `reason`, mean that there is no more specific code. One can replace them later without a new `schema`.
 
@@ -507,6 +507,43 @@ An empty `would_delete` doesn't mean that the history is within the budget. For 
 
 Warnings: `over-budget` (even without the leftovers, it would still be over the budget, because no other scan may go), `scan-leftovers`, `plans-unchecked` (the saved plans can't be listed, so an empty
 `saved_plans` means nothing) and `note` if `used_complete` is false. Without a budget there are no warnings, so check `used_complete`.
+
+## timemachine
+Whether Time Machine excludes paths now. `included` only means that it does not report the path as excluded right now. It can say that of a path that it never copies,
+such as a system folder. It doesn't mean that a backup exists, ran or can be restored, and diskmap can't tell whether Time Machine is turned on.
+
+| Field | Value |
+|---|---|
+| `mode` | `paths` for the paths you named, or `known` without any: the config file, protected paths, mirrored folders and their targets, `rust_targets` folders, and the copies of finished moves |
+| `message` | What the result is worth, for people |
+| `counts` | How many of `paths` are `included`, `excluded` and `unknown` |
+| `paths` | One for each path, in the order you named them |
+| `suggestions` | Always null, until a later version has some |
+
+Each path has:
+
+- `path`: made absolute, if you named a relative one
+- `resolved`: `{"path"}` of where it leads, which is the place that is asked about. It differs from `path` if a symlink is on the way, and can differ in letter case only. It is null if it isn't known
+- `status`: `included`, `excluded` or `unknown`
+- `reason`: null, or why the status is `unknown`. `detail` says it in words, and is empty otherwise
+- `expected` and `why`: always null, until a later version can say which paths should be kept
+
+| Reason | Meaning |
+|---|---|
+| `missing` | Nothing is there |
+| `not-connected` | The drive or share it is on, or leads to, is not connected or is another one |
+| `no-answer` | The path, its drive or Time Machine gave no answer in time, or the drive doesn't say what is needed to recognize it |
+| `unreadable` | The path or its drive can't be looked at |
+| `tool-failed` | Time Machine could not be asked, or its answer can't be read |
+| `unmatched` | There is no clear answer for exactly this path, such as for a file with several names (hard links) or one that was replaced during the check |
+
+This is only about these paths. Something inside an `included` folder can still be excluded.
+The copy of a finished move is looked for at its recorded path, so another drive that is mounted there now is asked about instead, unless `volume_uuid` in the config tells them apart.
+
+`status` of the envelope is `ok` and the exit code 0 whatever was found, so look at `counts`. The warning `record-problem` is as in `moves`, or means that the record can't be read at all.
+Then copies of finished moves can be missing from `known`.
+
+On Linux the command is refused with the code `not-supported`.
 
 ## What stays the same
 - While `schema` is the same, fields, codes and other fixed values are only added. Ignore those that you don't know.

@@ -52,17 +52,34 @@ type Backup struct {
 // maxExcluded is how many paths one run of the tool gets.
 const maxExcluded = 200
 
-// BackupOf asks Time Machine about each of the absolute paths, and returns the results in the same order.
-// It says nothing about what is inside a folder.
-func BackupOf(ctx context.Context, cfg *config.Config, paths []string) []Backup {
-	return backupOf(ctx, cfg, paths, system())
+// NoTimeMachine says why nothing can be asked on Linux.
+const NoTimeMachine = "Time Machine exists only on macOS"
+
+// AskExcluded returns the property list in which Time Machine says which of the absolute paths it excludes.
+type AskExcluded func(ctx context.Context, paths []string) ([]byte, error)
+
+// TimeMachine returns the question for this system, nil if it has no Time Machine.
+func TimeMachine() AskExcluded {
+	p := system()
+	if p.Linux {
+		return nil
+	}
+	return p.Excluded
+}
+
+// BackupOf uses ask, which can be nil, to get the status of each of the absolute paths, and returns the results
+// in the same order. It says nothing about what is inside a folder.
+func BackupOf(ctx context.Context, cfg *config.Config, paths []string, ask AskExcluded) []Backup {
+	p := system()
+	p.Linux, p.Excluded = ask == nil, ask
+	return backupOf(ctx, cfg, paths, p)
 }
 
 func backupOf(ctx context.Context, cfg *config.Config, paths []string, p Probes) []Backup {
 	if p.Linux {
 		found := make([]Backup, len(paths))
 		for i, path := range paths {
-			found[i] = unknown(path, ReasonNotSupported, "Time Machine exists only on macOS")
+			found[i] = unknown(path, ReasonNotSupported, NoTimeMachine)
 		}
 		return found
 	}

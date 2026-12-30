@@ -2,7 +2,6 @@
 package doctor
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -60,8 +59,7 @@ type Probes struct {
 	FullDiskAccess func() error
 	Readlink       func(path string) (string, error)
 	Follow         func(path string) error // looks up what path leads to
-	// Excluded returns the property list in which Time Machine says which of the absolute paths it excludes.
-	Excluded func(ctx context.Context, paths []string) ([]byte, error)
+	Excluded       AskExcluded
 }
 
 const (
