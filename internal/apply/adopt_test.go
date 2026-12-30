@@ -87,6 +87,7 @@ func texts(lines []Line) (all []string) {
 }
 
 func TestRun_AdoptsWhatIsThere(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Folder, plan.Files)
 	checked, err := w.check()
 	must(t, err)
@@ -129,8 +130,10 @@ func TestRun_AdoptsWhatIsThere(t *testing.T) {
 }
 
 func TestRun_CopiesAndAdopts(t *testing.T) {
+	t.Parallel()
 	for _, there := range []plan.Kind{plan.Folder, plan.Files} {
 		t.Run(string(there), func(t *testing.T) {
+			t.Parallel()
 			w := present(t, there)
 			checked, err := w.check()
 			must(t, err)
@@ -155,6 +158,7 @@ func TestRun_CopiesAndAdopts(t *testing.T) {
 }
 
 func TestRun_AdoptRefusesAndGoesOn(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		step   string // of the entry with the folder, empty for before the run
 		change func(w *world, target string)
@@ -167,6 +171,7 @@ func TestRun_AdoptRefusesAndGoesOn(t *testing.T) {
 		"gone after the check": {"rechecked", func(w *world, target string) { must(w.t, os.Rename(target+"/sub", w.base+"/sub")) }, `the destination`},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			w := present(t, plan.Folder, plan.Files)
 			target := w.drive + "/Docs/old"
 			must(t, os.Chmod(target, 0o755))
@@ -207,6 +212,7 @@ func TestRun_AdoptRefusesAndGoesOn(t *testing.T) {
 }
 
 func TestRun_AdoptTargetChangedSinceTheCheck(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Folder)
 	must(t, os.Remove(w.drive+"/Docs/old/sub/small"))
 	drive := snapshot(t, w.drive)
@@ -221,6 +227,7 @@ func TestRun_AdoptTargetChangedSinceTheCheck(t *testing.T) {
 }
 
 func TestRun_AdoptOnASwappedDrive(t *testing.T) {
+	t.Parallel()
 	for name, swapped := range map[string]func(w *world){
 		"another folder": func(w *world) {
 			must(w.t, os.Rename(w.drive, w.base+"/away"), os.Mkdir(w.drive, 0o755))
@@ -230,6 +237,7 @@ func TestRun_AdoptOnASwappedDrive(t *testing.T) {
 	} {
 		for _, step := range []string{"rechecked", "compared"} {
 			t.Run(name+", "+step, func(t *testing.T) {
+				t.Parallel()
 				w := present(t, plan.Folder, plan.Files)
 				w.on(step, func() { swapped(w) })
 				res, err := w.run(t.Context())
@@ -243,8 +251,10 @@ func TestRun_AdoptOnASwappedDrive(t *testing.T) {
 }
 
 func TestRun_AdoptCancelled(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []Phase{Started, Copying, Reading} {
 		t.Run(fmt.Sprint(phase), func(t *testing.T) {
+			t.Parallel()
 			w := present(t, plan.Folder, plan.Files)
 			drive := snapshot(t, w.drive)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -285,8 +295,10 @@ func (w *world) plant() {
 }
 
 func TestEarlier_AdoptionInterrupted(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"compared", "begun", "verified"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			w := present(t, plan.Folder, plan.Files)
 			w.crashes(step)
 			want := map[string]map[string]int{"compared": {}, "begun": {"copying": 1}, "verified": {"verified": 1}}[step]
@@ -309,6 +321,7 @@ func TestEarlier_AdoptionInterrupted(t *testing.T) {
 
 // Another plan with the same entries cleans up what the first one left.
 func TestEarlier_AdoptionOfAnotherPlanInterrupted(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Folder, plan.Files)
 	w.crashes("begun")
 	w.other()
@@ -321,8 +334,10 @@ func TestEarlier_AdoptionOfAnotherPlanInterrupted(t *testing.T) {
 }
 
 func TestEarlier_GivesUpAnAdoption(t *testing.T) {
+	t.Parallel()
 	for _, state := range []moves.State{moves.Copying, moves.Verified, moves.Failed} {
 		t.Run(state.String(), func(t *testing.T) {
+			t.Parallel()
 			w := present(t, plan.Folder)
 			w.skip = must1(w.check()).Plan.Entries[0].ID
 			if state == moves.Verified {
@@ -353,6 +368,7 @@ func TestEarlier_GivesUpAnAdoption(t *testing.T) {
 }
 
 func TestEarlier_AdoptedCopyGone(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Folder, plan.Files)
 	must1(w.run(t.Context()))
 	must(t, os.RemoveAll(w.drive+"/Videos"))
@@ -369,6 +385,7 @@ func TestEarlier_AdoptedCopyGone(t *testing.T) {
 }
 
 func TestEarlier_AdoptedCopyChanged(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Folder, plan.Files)
 	must1(w.run(t.Context()))
 	must(t, os.Remove(w.drive+"/Videos/notes"))
@@ -382,6 +399,7 @@ func TestEarlier_AdoptedCopyChanged(t *testing.T) {
 }
 
 func TestRemove_Adopted(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Folder, plan.Files)
 	must1(w.run(t.Context()))
 	drive := snapshot(t, w.drive)
@@ -403,11 +421,13 @@ func TestRemove_Adopted(t *testing.T) {
 }
 
 func TestRemove_AdoptedCopyChanged(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(w *world){
 		"content": func(w *world) { rewrite(w.t, w.drive+"/Videos/notes") },
 		"gone":    func(w *world) { must(w.t, os.Remove(w.drive+"/Videos/clip")) },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			w := present(t, plan.Files)
 			w.skip = must1(w.check()).Plan.Entries[0].ID
 			must1(w.run(t.Context()))
@@ -427,6 +447,7 @@ func TestRemove_AdoptedCopyChanged(t *testing.T) {
 }
 
 func TestAudit_Adopted(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Folder)
 	w.skip = must1(w.check()).Plan.Entries[0].ID
 	w.crashes("begun")
@@ -468,6 +489,7 @@ func TestRun_AdoptNeedsAnotherVolume(t *testing.T) {
 
 // Both sides still match, but they aren't what was approved.
 func TestRun_AdoptOnlyWhatWasApproved(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Files)
 	w.skip = must1(w.check()).Plan.Entries[0].ID
 	w.on("rechecked", func() {
@@ -497,8 +519,10 @@ func (w *world) earlierVersion() {
 }
 
 func TestEarlier_VersionLeftACopy(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"copied", "verified", "published clip"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			w := newWorld(t, plan.Files)
 			w.crashes(step)
 			w.earlierVersion()
@@ -523,8 +547,10 @@ func TestEarlier_VersionLeftACopy(t *testing.T) {
 }
 
 func TestEarlier_VersionLeftARemoval(t *testing.T) {
+	t.Parallel()
 	for step, left := range map[string]string{"removing": allOfFolder, "removed a": "link sub/b"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			w := copied(t, plan.Folder)
 			code := w.code()
 			w.dies(step)
@@ -559,6 +585,7 @@ func (w *world) again() *plan.Plan {
 }
 
 func TestUnrecorded(t *testing.T) {
+	t.Parallel()
 	const one, two = "Left out, because the record of moves already has a verified copy there: 1 folder.", "Left out, because the record of moves already has a verified copy there: 2 folders."
 	for name, tc := range map[string]struct {
 		change func(w *world)
@@ -577,6 +604,7 @@ func TestUnrecorded(t *testing.T) {
 		}, 2, "Some of these may be recorded already, because the record of moves can't be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			w := present(t, plan.Folder, plan.Files)
 			must1(w.run(t.Context()))
 			tc.change(w)
@@ -595,8 +623,10 @@ func TestUnrecorded(t *testing.T) {
 
 // Both ends of the check: the one before the run, and the one right before the turn of the entry.
 func TestRun_CopyIsThereByNow(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"", "verified"} {
 		t.Run("at "+step, func(t *testing.T) {
+			t.Parallel()
 			w := newWorld(t)
 			second := w.entries()[1]
 			fill := func() {
@@ -630,6 +660,7 @@ func TestRun_CopyIsThereByNow(t *testing.T) {
 }
 
 func TestRemove_AdoptedProgress(t *testing.T) {
+	t.Parallel()
 	w := present(t, plan.Files)
 	w.skip = must1(w.check()).Plan.Entries[0].ID
 	must1(w.run(t.Context()))
