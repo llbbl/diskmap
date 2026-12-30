@@ -355,8 +355,17 @@ func (c *checker) destination(subject string, d config.Destination) {
 		return
 	}
 	if vol.NoRenameExcl {
-		c.add(Warn, subject, "diskmap apply can't copy to it yet, because the volume can't rename without the risk of replacing something. "+
-			"Scanning it, diskmap present and plans still work", "To copy with diskmap apply, use a destination without this warning.")
+		message, fix := "diskmap apply can't copy to it, because the volume can't rename without the risk of replacing something. "+
+			"Scanning it, diskmap present and plans still work", "To copy with diskmap apply, use a destination without this warning."
+		if !vol.Local { // apply only tests and uses the other way over a network
+			message = "diskmap apply can copy folders to it, but not single files, because the volume can't rename without the risk of replacing something. " +
+				"It makes an empty folder at the target first and puts the copy in its place"
+			if vol.NoHardLinks {
+				message += ". Folders with files that are hard links of each other can't be copied there either"
+			}
+			fix = "To copy those too, use a destination without this warning."
+		}
+		c.add(Warn, subject, message, fix)
 	}
 	c.space(subject, vol)
 	privacy := filesAndFolders("Removable Volumes")

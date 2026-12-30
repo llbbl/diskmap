@@ -32,6 +32,8 @@ type Job struct {
 	// Dev and Ino identify Root as it was when the caller checked that its drive is mounted.
 	Dev, Ino uint64
 	Target   string // below Root
+	// Limits must be the same in every call for one move, because they change how its marker is read.
+	Limits Limits
 	// Progress, unless nil, gets how many bytes were just read, from the original or back from the copy.
 	// The copy waits for it.
 	Progress func(back bool, n int)
@@ -40,6 +42,8 @@ type Job struct {
 	Discarding func() error
 	// Removing is the same for Remove, once all originals and copies are proven, but it must not be nil.
 	Removing func() error
+	// Left, unless nil, gets the reason why Discard leaves a folder at the target that could be from Publish.
+	Left func(reason error)
 	// Hook, unless nil, gets each step with the path it is about. It is for tests, which change something then.
 	Hook func(step, path string)
 }
@@ -81,8 +85,10 @@ var (
 	noCache     = uncached
 	writeLine   = (*os.File).WriteString
 	rename      = renameNew
+	renameOver  = unix.Renameat
 	sameVolume  = func(a, b uint64) bool { return a == b }
 	forget      = invalidate
+	birth       = details
 	flushOne    = func(f *os.File, drive bool) error {
 		if drive {
 			return f.Sync() // on macOS, this also flushes the cache of the drive itself
@@ -309,7 +315,11 @@ func (j Job) stage(root *os.File, tree *node) (entry, top, journal *os.File, err
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	f, err := openAt(fd(entry), newMarker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_APPEND, 0o600)
+	name := newMarker
+	if j.Limits.NoExclusiveRename {
+		name = marker // a later run sees by its text whether it is complete
+	}
+	f, err := openAt(fd(entry), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_APPEND, 0o600)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -326,8 +336,10 @@ func (j Job) stage(root *os.File, tree *node) (entry, top, journal *os.File, err
 	if err := errors.Join(w.Flush(), flushOne(f, false)); err != nil {
 		return nil, nil, nil, fmt.Errorf("write the marker: %w", err)
 	}
-	if err := move(entry, newMarker, entry, marker); err != nil {
-		return nil, nil, nil, err
+	if name != marker {
+		if err := move(entry, name, entry, marker); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	return entry, top, f, flush(entry, staging, root)
 }
@@ -350,6 +362,27 @@ func move(from *os.File, name string, to *os.File, newName string) error {
 	return nil
 }
 
+// restage renames the folder of the copy inside the staging folder of the move. Without an exclusive rename,
+// it can replace an empty folder that someone else makes there right after the checks. A file could only be
+// replaced if the copy was also swapped for a file in that instant.
+func (j Job) restage(entry *os.File, name, newName string) error {
+	if !j.Limits.NoExclusiveRename {
+		return move(entry, name, entry, newName)
+	}
+	if err := free(entry, newName); err != nil {
+		return err
+	}
+	if st, err := lstatAt(entry, name); err != nil {
+		return fmt.Errorf("%q: %w", name, err)
+	} else if kindOf(&st) != unix.S_IFDIR { // only a folder never replaces anything with content
+		return fmt.Errorf("%q was replaced", name)
+	}
+	if err := walk.Retry(func() error { return renameOver(fd(entry), name, fd(entry), newName) }); err != nil {
+		return fmt.Errorf("rename to %q: %w", newName, err)
+	}
+	return nil
+}
+
 // item is something that belongs to the move.
 type item struct {
 	kind moves.FileKind
@@ -366,6 +399,8 @@ type staged struct {
 	mode        uint32          // of the source
 	known       map[string]item // by path
 	found       map[string]bool // what walk came across
+	held        identity        // of the last holder in the marker
+	size, whole int64           // of the marker, and without a last line that was cut off
 }
 
 // step is an open folder and where it was found.
@@ -416,9 +451,12 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 	s.way = []step{{root, stagingName, s.parent}, {s.parent, j.ID, s.dir}}
 	text, id, err := readMarker(s.dir, marker)
 	if errors.Is(err, fs.ErrNotExist) {
-		return s, j.unmarked(s)
+		return s, j.unmarked(s, newMarker)
 	} else if err != nil {
 		return nil, err
+	}
+	if j.Limits.NoExclusiveRename && torn(text) {
+		return s, j.unmarked(s, marker)
 	}
 	title, list, _ := strings.Cut(text, "\n")
 	mode, list, _ := strings.Cut(list, "\n")
@@ -430,6 +468,7 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 		return nil, fmt.Errorf("the marker is damaged at %q", mode)
 	}
 	s.marked, s.mode = true, uint32(bits)
+	s.size, s.whole = int64(len(text)), int64(strings.LastIndexByte(text, '\n')+1)
 	s.known[marker] = item{moves.Regular, id}
 	s.known[partial], s.known[data] = item{kind: moves.Folder}, item{kind: moves.Folder}
 	for line := range strings.Lines(list) {
@@ -443,8 +482,15 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 	return s, nil
 }
 
+// torn reports whether a marker ends before the line for the folder of the copy, the last one that stage writes.
+func torn(text string) bool {
+	_, made, _ := strings.Cut(text, "\nmade ")
+	return !strings.Contains(made, "\n")
+}
+
 // unmarked is for a Copy that was stopped before the marker was complete, so before it copied anything.
-func (j Job) unmarked(s *staged) error {
+// name is what the incomplete marker is called.
+func (j Job) unmarked(s *staged, name string) error {
 	if st, err := lstatAt(s.dir, partial); err == nil {
 		id, err := identify(s.dir, partial, &st)
 		if err != nil {
@@ -454,16 +500,16 @@ func (j Job) unmarked(s *staged) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	text, id, err := readMarker(s.dir, newMarker)
+	text, id, err := readMarker(s.dir, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
 	if title := j.title() + "\n"; !strings.HasPrefix(text, title) && !strings.HasPrefix(title, text) {
-		return fmt.Errorf("%q in the staging folder doesn't belong to the move", newMarker)
+		return fmt.Errorf("%q in the staging folder doesn't belong to the move", name)
 	}
-	s.known[newMarker] = item{moves.Regular, id}
+	s.known[name] = item{moves.Regular, id}
 	return nil
 }
 
@@ -490,6 +536,15 @@ func readMarker(dir *os.File, name string) (string, identity, error) {
 func (s *staged) read(line string) error {
 	kind, rest, _ := strings.Cut(line, " ")
 	var id identity
+	if kind == "holder" {
+		if _, err := fmt.Sscanf(rest, "%d %d", &id.ino, &id.born); err != nil {
+			return err
+		} else if holderLine(id) != line+"\n" {
+			return errors.New("it has something else in it")
+		}
+		s.held = id
+		return nil
+	}
 	if kind == "made" {
 		var quoted string
 		if _, err := fmt.Sscanf(rest, "%d %d %q", &id.ino, &id.born, &quoted); err != nil {
@@ -772,16 +827,24 @@ func Discard(j Job) (err error) {
 		if err := j.unpublished(s); err != nil {
 			return err
 		}
+		if _, err := j.dropHolder(s, false); err != nil {
+			return err
+		}
 	}
 	if err := discarding(); err != nil {
 		return err
 	}
 	if s.found[data] {
+		if left, err := j.dropHolder(s, true); err != nil {
+			return err
+		} else if left != nil && j.Left != nil {
+			j.Left(left)
+		}
 		if err := s.still(s.dir, data, data); err != nil {
 			return err
 		}
 		// What is only half there must not look like a checked copy.
-		if err := move(s.dir, data, s.dir, partial); err != nil {
+		if err := j.restage(s.dir, data, partial); err != nil {
 			return err
 		}
 		if err := flush(s.dir); err != nil {
@@ -791,7 +854,7 @@ func Discard(j Job) (err error) {
 	if err := s.walk(s.dir, "", remove); err != nil {
 		return err
 	}
-	if s.marked {
+	if _, ok := s.known[marker]; ok { // complete or torn
 		// Without the marker, what is left could not be told from someone else's files.
 		if err := flush(s.dir); err != nil {
 			return err
@@ -844,7 +907,8 @@ func (j Job) unpublished(s *staged) error {
 	return nil
 }
 
-// Publish moves the checked copy to its target without replacing anything. Copy must have succeeded.
+// Publish moves the checked copy to its target without replacing anything but its own empty folder there, which it
+// only needs without an exclusive rename. Copy must have succeeded.
 // If Publish fails or is interrupted, it can be repeated: it goes on where it stopped. It returns nil
 // only if everything is at the target, except for a regular .DS_Store that is gone. The marker stays until
 // Discard. A folder must hold nothing else when it is published, but a repeated call accepts other files
@@ -877,6 +941,9 @@ func Publish(j Job) (err error) {
 	}
 	waiting := s.found[data] // or else it is at the target
 	if j.Kind == plan.Files {
+		if waiting && j.Limits.NoExclusiveRename { // before follow makes the folders on the way
+			return errSingleFiles
+		}
 		to, err := j.follow(root, way, waiting)
 		if err != nil {
 			return err
@@ -892,6 +959,8 @@ func Publish(j Job) (err error) {
 	defer shut(to)
 	return j.publishFolder(s, to, way, waiting)
 }
+
+var errSingleFiles = errors.New("the destination can't rename without the risk of replacing something, so there is no safe way to put single files in place there")
 
 // follow opens the folder that way leads to from root, and creates what is missing if asked to. It
 // flushes the folders above it, because an earlier try may have been stopped before that. New folders are
@@ -980,7 +1049,16 @@ func (j Job) reaches(way []string, to *os.File) error {
 func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) error {
 	name, way := way[len(way)-1], way[:len(way)-1]
 	if waiting {
-		if err := free(to, name); err != nil {
+		var holder *os.File
+		if j.Limits.NoExclusiveRename {
+			var err error
+			if holder, err = s.holder(to, name); err != nil {
+				return err
+			}
+		}
+		if holder != nil {
+			defer shut(holder)
+		} else if err := free(to, name); err != nil {
 			return err
 		}
 		j.hook("publish", name)
@@ -994,7 +1072,11 @@ func (j Job) publishFolder(s *staged, to *os.File, way []string, waiting bool) e
 		if err := s.still(s.dir, data, data); err != nil {
 			return err
 		}
-		if err := move(s.dir, data, to, name); err != nil {
+		if j.Limits.NoExclusiveRename {
+			if err := j.replaceHolder(s, to, way, name, holder); err != nil {
+				return err
+			}
+		} else if err := move(s.dir, data, to, name); err != nil {
 			return err
 		}
 		j.hook("published", name)

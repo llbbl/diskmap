@@ -258,15 +258,23 @@ func TestCheck_LeftoverFolderIsNotCheckedFurther(t *testing.T) {
 }
 
 func TestCheck_VolumeWithoutExclusiveRename(t *testing.T) {
-	want := Finding{Warn, "destinations.nas", "diskmap apply can't copy to it yet, because the volume can't rename without the risk of replacing something. " +
-		"Scanning it, diskmap present and plans still work", "To copy with diskmap apply, use a destination without this warning."}
+	const (
+		folders = "diskmap apply can copy folders to it, but not single files, because the volume can't rename without the risk of replacing something. " +
+			"It makes an empty folder at the target first and puts the copy in its place"
+		others = "To copy those too, use a destination without this warning."
+	)
 	for name, tc := range map[string]struct {
-		change func(*Volume)
-		warns  int
+		change       func(*Volume)
+		message, fix string // of the warning, or empty for none
 	}{
-		"no exclusive rename":       {func(v *Volume) { v.NoRenameExcl, v.NoHardLinks = true, true }, 1},
-		"only no hard links":        {func(v *Volume) { v.NoHardLinks = true }, 0},
-		"has it, or doesn't say so": {func(*Volume) {}, 0},
+		"share without both": {func(v *Volume) { v.NoRenameExcl, v.NoHardLinks = true, true },
+			folders + ". Folders with files that are hard links of each other can't be copied there either", others},
+		"share with hard links": {func(v *Volume) { v.NoRenameExcl = true }, folders, others},
+		"local drive": {func(v *Volume) { v.NoRenameExcl, v.NoHardLinks, v.Local, v.UUID = true, true, true, uuidA },
+			"diskmap apply can't copy to it, because the volume can't rename without the risk of replacing something. Scanning it, diskmap present and plans still work",
+			"To copy with diskmap apply, use a destination without this warning."},
+		"only no hard links":        {func(v *Volume) { v.NoHardLinks = true }, "", ""},
+		"has it, or doesn't say so": {func(*Volume) {}, "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, p := healthy()
@@ -276,16 +284,17 @@ func TestCheck_VolumeWithoutExclusiveRename(t *testing.T) {
 				tc.change(v)
 			})
 			findings := check(cfg, *p)
-			warns := 0
+			var warned, want []Finding
 			for _, f := range findings {
-				if f == want {
-					warns++
-				} else if f.Level != OK {
-					t.Errorf("unexpected finding %+v", f)
+				if f.Level != OK {
+					warned = append(warned, f)
 				}
 			}
-			if warns != tc.warns {
-				t.Errorf("%d warnings, want %d: %+v", warns, tc.warns, findings)
+			if tc.message != "" {
+				want = []Finding{{Warn, "destinations.nas", tc.message, tc.fix}}
+			}
+			if !slices.Equal(warned, want) {
+				t.Errorf("warnings %+v, want %+v", warned, want)
 			}
 			if code := Report(io.Discard, findings); code != 0 {
 				t.Errorf("exit code %d, want 0", code)

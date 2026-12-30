@@ -840,13 +840,14 @@ func TestScreen_ScrollsOnASmallTerminal(t *testing.T) {
 	a.shows("Selected scan", filepath.Base(path))
 }
 
+// The year is checked with its dash, because the random name of the temp folder can have the digits.
 func TestUnknowns_AreNotZero(t *testing.T) {
 	a, dataDir := setup(t)
 	res := add(t, dataDir, `[1,2,{},[{"name":"/r"},{"name":"f","dsize":512}]]`)
 	makeOld(t, res.Path)
 	a.settle(a.Init())
 	a.shows("date unknown", "not recorded in this index")
-	a.hides("1970")
+	a.hides("1970-")
 	a.hides(" 0 folders")
 	a.press("4")
 	a.shows("date unknown")
@@ -855,7 +856,7 @@ func TestUnknowns_AreNotZero(t *testing.T) {
 	a.shows("unknown")
 	a.press("enter")
 	a.shows("Modified     unknown")
-	a.hides("1970")
+	a.hides("1970-")
 }
 
 func TestClean(t *testing.T) {

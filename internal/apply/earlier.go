@@ -26,7 +26,21 @@ func (r *run) job(m moves.Move) (transfer.Job, bool) {
 	if v == nil || v.uuid != m.VolumeUUID {
 		return transfer.Job{}, false
 	}
-	return r.jobOf(m, v.dev, v.ino), true
+	job := r.jobOf(m, v.dev, v.ino)
+	job.Limits, job.Left = v.limits, r.left(m)
+	if r.record == nil && !v.local {
+		// A check can't test the share. This is only for reading: a marker that was cut off, and an empty folder at
+		// the target, are then known for what they are.
+		job.Limits.NoExclusiveRename = true
+	}
+	return job, true
+}
+
+// left returns a transfer.Job.Left that notes what stays at the target of m.
+func (r *run) left(m moves.Move) func(error) {
+	return func(reason error) {
+		r.notes = append(r.notes, fmt.Sprintf("the staged copy of %q is given up, but what is at its target stays. %v", m.Source, reason))
+	}
 }
 
 // removing reports whether originals of m can be gone, so that it must not be copied again.
@@ -52,7 +66,7 @@ func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error
 		if !ok {
 			continue
 		}
-		found, err := r.settle(ctx, m, job)
+		found, err := r.settle(ctx, m, job, false)
 		if m.Plan != r.File.Hash {
 			if err != nil || found == none {
 				r.skipped(ctx, m, job, err)
@@ -96,8 +110,19 @@ func (r *run) stay(ctx context.Context, list ...moves.Move) {
 		if wasChecked(m, job) {
 			how = fmt.Sprintf("It was fully checked, and its files are in %q", job.Checked())
 		}
+		taken := ""
+		if !r.volumes[m.Root].local {
+			// Whatever keeps this from being read, the error that the run ends with says more.
+			switch empty, ours, _ := transfer.AtTarget(job); {
+			case ours: // only if the share has an exclusive rename again, or else the run finishes this copy
+				taken = fmt.Sprintf(". Its target %q is taken by an empty folder that diskmap made for this copy. You can remove that empty folder and run again", m.Destination)
+			case empty:
+				taken = fmt.Sprintf(". Its target %q is taken by an empty folder, and nothing shows that diskmap made it. If you didn't make it, "+
+					"you can remove that empty folder and run again", m.Destination)
+			}
+		}
 		r.notes = append(r.notes, fmt.Sprintf("the staged copy of %q from an earlier run stays in %q. %s. Keep it until you know that the originals exist and are intact. "+
-			"If you delete that staging folder by hand, don't approve this plan again, but make a new one with: diskmap plan --save", m.Source, job.Staging(), how))
+			"If you delete that staging folder by hand, don't approve this plan again, but make a new one with: diskmap plan --save%s", m.Source, job.Staging(), how, taken))
 	}
 }
 
@@ -183,13 +208,16 @@ func stays(job transfer.Job, err error) error {
 	return fmt.Errorf("the rest of the copy stays in %q: %w", job.Staging(), err)
 }
 
-// settle ends a move that was interrupted, but leaves a copy that is still staged and returns none. If the move is one
-// of this file, all or none say whether its copy is at the target. In every other case, there is nothing more to do,
-// and it returns some.
-func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (extent, error) {
+// settle ends a move that was interrupted, but leaves a copy that is still staged and returns none, unless passed says
+// that the check of the plan accepted it. If the move is one of this file, all or none say whether its copy is at the
+// target. In every other case, there is nothing more to do, and it returns some.
+func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job, passed bool) (_ extent, err error) {
 	mine, staged := m.Plan == r.File.Hash, staged(m, job)
 	if staged {
 		if err := r.held(m, job, false, nil); err != nil {
+			return some, err
+		}
+		if job.Limits, err = r.limits(job); err != nil {
 			return some, err
 		}
 	}
@@ -208,7 +236,7 @@ func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (exten
 		}
 		// Discard removes the marker last, so Publish was done with a staging folder that is empty.
 		if len(rest) > 0 {
-			if found, err := leftover(ctx, m, job, r.record.Files(m.ID)); err != nil || found == none {
+			if found, err := leftover(ctx, m, job, r.record.Files(m.ID), passed); err != nil || found == none {
 				return found, err
 			}
 			if err := r.held(m, job, true, r.record.Files(m.ID)); err != nil {
@@ -258,7 +286,7 @@ func (r *run) preview(ctx context.Context, m moves.Move, job transfer.Job) (exte
 			return some, unread(m, job, err)
 		}
 		if len(rest) > 0 {
-			found, err := leftover(ctx, m, job, moves.Each(files))
+			found, err := leftover(ctx, m, job, moves.Each(files), false)
 			if err != nil || found == none {
 				return found, err
 			}
@@ -315,7 +343,8 @@ func (r *run) held(m moves.Move, job transfer.Job, publish bool, files iter.Seq2
 }
 
 // unpublished gives up a move after err from Publish, and returns what to tell. Once a part of the copy
-// has left the staging folder, the rest stays there.
+// has left the staging folder, the rest stays there. Without an exclusive rename, all of it stays, because an empty
+// folder can be the reason, and copying again over a network can take hours.
 func (r *run) unpublished(m moves.Move, job transfer.Job, files []moves.File, err error) error {
 	where, failed := transfer.Inspect(job)
 	if failed != nil {
@@ -323,6 +352,9 @@ func (r *run) unpublished(m moves.Move, job transfer.Job, files []moves.File, er
 	}
 	if all, failed := whole(m, moves.Each(files), where); failed != nil || !all {
 		return unfinished(m, job, err)
+	}
+	if job.Limits.NoExclusiveRename {
+		return fmt.Errorf("%w. The checked copy stays in %q, and the next run goes on with it", err, job.Staging())
 	}
 	return also(err, r.giveUp(m, job))
 }
@@ -449,8 +481,9 @@ func look(ctx context.Context, m moves.Move, files iter.Seq2[moves.File, error])
 }
 
 // leftover says how much of a checked copy has left its staging folder: none, or if Publish can finish it, some
-// or all. The error is for a copy that must stay as it is.
-func leftover(ctx context.Context, m moves.Move, job transfer.Job, files iter.Seq2[moves.File, error]) (extent, error) {
+// or all. The error is for a copy that must stay as it is. One that is all staged counts as some with passed, or if its
+// empty folder is at the target, which the check of the plan would take for someone else's.
+func leftover(ctx context.Context, m moves.Move, job transfer.Job, files iter.Seq2[moves.File, error], passed bool) (extent, error) {
 	where, err := transfer.Inspect(job)
 	if differs := (transfer.Changed{}); errors.As(err, &differs) {
 		return some, changed(m, job, err.Error())
@@ -459,8 +492,15 @@ func leftover(ctx context.Context, m moves.Move, job transfer.Job, files iter.Se
 	}
 	if all, err := whole(m, files, where); err != nil {
 		return some, err
-	} else if all {
-		return none, nil
+	} else if all && !passed {
+		if !job.Limits.NoExclusiveRename {
+			return none, nil
+		}
+		if _, ours, err := transfer.AtTarget(job); err != nil {
+			return some, unread(m, job, err)
+		} else if !ours {
+			return none, nil
+		}
 	}
 	found, why, err := intact(ctx, m, job, files, where)
 	if ctx.Err() != nil {
