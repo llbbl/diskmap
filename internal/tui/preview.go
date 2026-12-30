@@ -86,9 +86,13 @@ func (m *model) loadPreview(left map[string]bool) tea.Cmd {
 			return msg
 		}
 		msg.dataDir = req.Config.DataDir
-		if msg.plan, msg.err = moves.Make(ctx, req); msg.err == nil {
-			msg.plan = apply.Unrecorded(msg.plan, req.Config)
-		}
+		msg.plan, msg.err = moves.Wait(ctx, func() (*moves.Plan, error) {
+			made, err := moves.Make(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			return apply.Unrecorded(ctx, made, req.Config), nil
+		})
 		return msg
 	}
 }

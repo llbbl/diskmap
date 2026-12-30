@@ -555,7 +555,7 @@ func (w *world) again() *plan.Plan {
 	if len(made.Seen) != 2 {
 		w.t.Fatalf("seen %+v, undecided %+v", made.Seen, made.Undecided)
 	}
-	return Unrecorded(made, cfg)
+	return Unrecorded(w.t.Context(), made, cfg)
 }
 
 func TestUnrecorded(t *testing.T) {

@@ -31,6 +31,8 @@ const (
 	copyFormat = 2 // without one, so that an earlier diskmap reads it too
 	// Margin is the free space that must be left on a destination.
 	Margin = 1 << 30
+
+	maxBeside = 99 // names that are tried beside a taken one
 )
 
 // Request says what to plan from.
@@ -69,7 +71,7 @@ type Plan struct {
 	About        string      `json:"-"` // what the ages refer to
 	AsOf         time.Time   `json:"-"` // the time that they are counted up to
 	RulesChanged bool        `json:"-"` // the config has other rules than the index, which apply
-	RecordNote   string      `json:"-"` // what the record of moves means for Seen, or empty
+	RecordNote   string      `json:"-"` // what the record of moves means for the entries, or empty
 
 	lookup func(root string) (mount.Volume, error)
 	file   fs.FileInfo // of the index that the plan was made from
@@ -142,7 +144,10 @@ type fileID struct{ dev, ino uint64 }
 
 func idOf(st *unix.Stat_t) fileID { return fileID{uint64(st.Dev), st.Ino} }
 
-type route struct{ name, target string }
+type route struct {
+	name, target string
+	keepsBoth    bool // a folder goes beside what has its name there
+}
 
 // reserved is a path that may not be moved, whatever is there when it is checked.
 type reserved struct {
@@ -305,8 +310,8 @@ func (p *planner) loadConfig() error {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Config.Destinations)) {
-		mirror := p.Config.Destinations[name].Mirror
-		for _, from := range slices.Sorted(maps.Keys(mirror)) {
+		conf := p.Config.Destinations[name]
+		for _, from := range slices.Sorted(maps.Keys(conf.Mirror)) {
 			_, st, err := resolve(from)
 			if walk.Gone(err) || errors.Is(err, errCloud) {
 				continue // so nothing in it can be moved
@@ -314,7 +319,7 @@ func (p *planner) loadConfig() error {
 			if err != nil {
 				return fmt.Errorf("mirrored folder %s: %w", from, err)
 			}
-			p.routes[idOf(&st)] = append(p.routes[idOf(&st)], route{name, mirror[from]})
+			p.routes[idOf(&st)] = append(p.routes[idOf(&st)], route{name, conf.Mirror[from], conf.KeepsBoth(from)})
 		}
 	}
 	return nil
@@ -415,9 +420,18 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	if row.FilesOnly {
 		e.Kind = Files
 	}
+	err = p.place(ctx, e, found.in)
+	if to.keepsBoth && e.Kind == Folder {
+		return p.beside(ctx, e, found.in, err)
+	}
+	return err
+}
+
+// place adds e to the plan if it can go to its Destination, or if it is there already. in is what the source holds.
+func (p *planner) place(ctx context.Context, e Entry, in map[string][]item) error {
 	e.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(string(e.Kind)+"\x00"+e.Source+"\x00"+e.Destination)))[:16]
 	for _, other := range p.All() {
-		if from.overlaps(other.from) {
+		if e.from.overlaps(other.from) {
 			return fmt.Errorf("it overlaps with %s", other.Source)
 		}
 		if e.collides(other) {
@@ -427,14 +441,14 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	if err := p.checkNames(e, e.Destination); err != nil {
 		return err
 	}
-	d := p.destination(to.name)
+	d := p.destination(e.DestinationName)
 	if d.Problem == "" {
-		if d.volume.Device == from.id.dev {
+		if d.volume.Device == e.from.id.dev {
 			return fmt.Errorf(WhySameVolume+"%s", d.Name)
 		}
 		err := checkTarget(ctx, d, e)
 		if t, ok := errors.AsType[*takenError](err); ok && t.folder && (!p.checking || p.adopts[e.ID]) && p.checkWay(e) == nil {
-			c, failed := compare(ctx, d, e, found.in)
+			c, failed := compare(ctx, d, e, in)
 			if failed != nil && !errors.Is(failed, errUnclear) {
 				return fmt.Errorf("its target can't be checked: %w", failed)
 			}
@@ -454,6 +468,29 @@ func (p *planner) add(ctx context.Context, row *report.Row) error {
 	}
 	p.include(d, e)
 	return nil
+}
+
+// beside tries other names next to the target of e if something else has that, as err from place says. The date in them comes
+// from the files, not from the clock, so that a later check of the plan finds the same name.
+func (p *planner) beside(ctx context.Context, e Entry, in map[string][]item, err error) error {
+	isTaken := func(err error) bool { _, ok := errors.AsType[*takenError](err); return ok }
+	at, refused := e.Destination, err
+	// The root has no place beside it, and a protected target is no reason to go elsewhere.
+	if !isTaken(err) || !config.Within(p.destination(e.DestinationName).Root, filepath.Dir(at)) || p.checkWay(e) != nil {
+		return err
+	}
+	e.Warnings = append(e.Warnings, keptBeside(at))
+	name := at + " (diskmap " + e.Newest.UTC().Format(time.DateOnly)
+	e.Destination = name + ")"
+	for n := 2; ; n++ {
+		if err = p.place(ctx, e, in); !isTaken(err) {
+			return err
+		}
+		if n > maxBeside {
+			return refused
+		}
+		e.Destination = fmt.Sprintf("%s %d)", name, n)
+	}
 }
 
 func (p *Plan) include(d *Destination, e Entry) {
@@ -497,7 +534,7 @@ func (p *planner) route(from source) (route, error) {
 	case 0:
 		return route{}, errors.New(WhyNoMirror)
 	case 1:
-		return route{best[0].name, filepath.Join(best[0].target, rel)}, nil
+		return route{best[0].name, filepath.Join(best[0].target, rel), best[0].keepsBoth}, nil
 	}
 	var targets []string
 	for _, r := range best {

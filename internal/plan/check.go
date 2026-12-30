@@ -162,6 +162,9 @@ func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 		now, reason := made.find(e)
 		if slices.ContainsFunc(made.Destinations, func(d *Destination) bool { return d.Name == now.DestinationName && d.Problem != "" }) {
 			now.Adopt = e.Adopt // nothing is known about its target, and complete refuses the plan for that
+			if slices.Contains(e.Warnings, keptBeside(now.Destination)) {
+				now.ID, now.Destination, now.Warnings = e.ID, e.Destination, e.Warnings
+			}
 		}
 		if reason == "" {
 			reason = e.changes(now)

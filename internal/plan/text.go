@@ -44,7 +44,10 @@ const (
 const (
 	WarnHardLinked = "some files are hard links to each other, which not every drive can store"
 	WarnLeftOut    = "links and special files directly in this folder are not included"
+	WarnKeptBeside = "something that isn't known to be the same is already at " // and then the path
 )
+
+func keptBeside(at string) string { return WarnKeptBeside + at + ", so this is kept beside it" }
 
 // The functions below return text that can hold names from the disk, so it isn't safe to print yet.
 
