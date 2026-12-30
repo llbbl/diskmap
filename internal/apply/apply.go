@@ -29,6 +29,8 @@ type Request struct {
 	Volume   func(root string) (mount.Volume, error) // nil for mount.Lookup
 	Progress func(Progress)                          // nil for none. The copy waits for it
 	step     func(string)                            // gets each step in tests, also those of transfer with their path
+
+	probe func(transfer.Job) (transfer.Limits, error) // nil for transfer.Probe, which tests replace
 }
 
 // Phase says what is being done with an entry.
@@ -68,7 +70,8 @@ type Result struct {
 	Adopted []plan.Entry // in this run, so recorded without a copy
 	Refused []Refusal
 	Left    []plan.Entry // not copied or recorded, first the one that stopped the run
-	Notes   []string     // which staged copies stay
+	Notes   []string     // which staged copies stay, and what Discard left at a target
+	Limited []string     // what destinations of this run can't do, and what that means, one text for each
 }
 
 func (r Request) hook(step string) {
@@ -91,6 +94,7 @@ type run struct {
 	record  *moves.Record      // nil in Check
 	volumes map[string]*volume // by root, nil if none can be used there
 	notes   []string
+	limited []string
 }
 
 // volume is what is mounted at a destination.
@@ -98,6 +102,11 @@ type volume struct {
 	dev, ino uint64 // of the root
 	uuid     string
 	total    uint64
+	local    bool
+
+	limits transfer.Limits // what the volume says itself, until it was tested. A local one is taken to have none
+	tested bool
+	broken error // from the test
 }
 
 func start(req Request) (*run, error) {
@@ -135,7 +144,64 @@ func (r *run) mounted(root string) (*volume, error) {
 	if found.UUIDUnknown {
 		return nil, fmt.Errorf("this system can't tell which drive is mounted at %q, because it can't read the UUIDs of drives", root)
 	}
-	return &volume{dev, ino, found.UUID, found.Total}, nil
+	v := &volume{dev: dev, ino: ino, uuid: found.UUID, total: found.Total, local: found.Local}
+	if !v.local {
+		v.limits = transfer.Limits{NoExclusiveRename: found.NoRenameExcl, NoHardLinks: found.NoHardLinks}
+	}
+	return v, nil
+}
+
+// limits tests the destination of job, once in a run, because only a try shows for sure what a share can do. It
+// writes there, so the config must not protect the staging folder.
+func (r *run) limits(job transfer.Job) (transfer.Limits, error) {
+	v := r.volumes[job.Root]
+	if v == nil || v.dev != job.Dev || v.ino != job.Ino { // it was mounted again since the start
+		now, err := r.mounted(job.Root)
+		if err != nil {
+			return transfer.Limits{}, err
+		}
+		v, r.volumes[job.Root] = now, now
+	}
+	if v.local || v.tested {
+		return v.limits, v.broken
+	}
+	probe := r.probe
+	if probe == nil {
+		probe = transfer.Probe
+	}
+	v.tested = true
+	if v.limits, v.broken = probe(job); v.broken == nil && v.limits != (transfer.Limits{}) {
+		r.limited = append(r.limited, meaning(job.Root, v.limits))
+	}
+	return v.limits, v.broken
+}
+
+// fits returns an error if a destination with these limits can't take a copy of e. Hard links between empty files
+// don't show here, but transfer.Copy finds them before it makes anything.
+func fits(e plan.Entry, limits transfer.Limits) error {
+	switch {
+	case limits.NoExclusiveRename && e.Kind == plan.Files:
+		return errors.New("the destination can't rename without the risk of replacing something, so there is no safe way to put single files in place there")
+	case limits.NoHardLinks && e.Named > e.Logical:
+		return errors.New("the destination has no hard links, and some files of this folder are hard links of each other")
+	}
+	return nil
+}
+
+// allFit returns an error if entries can't be copied, by what is known of their destinations so far.
+func (r *run) allFit(entries []plan.Entry) error {
+	var why plan.Refused
+	for _, e := range entries {
+		if v := r.volumes[r.cfg.Destinations[e.DestinationName].Root]; v != nil && !e.Adopt {
+			if err := fits(e, v.limits); err != nil {
+				why = append(why, e.Place(r.Home)+": "+err.Error())
+			}
+		}
+	}
+	if len(why) == 0 {
+		return nil
+	}
+	return append(why, "Make a new plan without that. In the plan of the viewer, Space leaves an entry out")
 }
 
 // reload reads the config again, because it can change during a run.
@@ -271,6 +337,9 @@ func (r *run) check(ctx context.Context, left *plan.File, gone []moves.Move) (*p
 			return nil, err
 		}
 	}
+	if err := r.allFit(checked.Entries); err != nil {
+		return nil, err
+	}
 	// All of them before the run gives up the first, so that it doesn't lose one and then stop at another.
 	read := false
 	for _, m := range gone {
@@ -313,7 +382,7 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 		if err != nil {
 			r.stay(ctx, gone...)
 		}
-		res.Notes = r.notes
+		res.Notes, res.Limited = r.notes, r.limited
 	}()
 	res.Before, gone, err = r.cleanUp(ctx)
 	if err != nil {
@@ -340,15 +409,28 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 		m := gone[0]
 		gone = gone[1:] // if this fails, the error says what is left
 		job, _ := r.job(m)
+		same := func(e plan.Entry) bool { return e.ID == m.Entry }
+		// Copying again over a network can take hours, and the check has just read the originals.
+		if job.Limits.NoExclusiveRename && m.State == moves.Verified && wasChecked(m, job) && slices.ContainsFunc(res.Left, same) {
+			found, err := r.settle(ctx, m, job, true)
+			if err == nil && found != all {
+				err = incomplete(m)
+			}
+			if err != nil {
+				return res, fmt.Errorf("an earlier copy of %q: %w", m.Source, err)
+			}
+			res.Before, res.Left = append(res.Before, m), slices.DeleteFunc(res.Left, same)
+			continue
+		}
 		if err := r.giveUp(m, job); err != nil {
 			return res, err
 		}
 	}
-	for _, e := range checked.All() {
+	for _, e := range slices.Clone(res.Left) {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		copied, err := r.copy(ctx, e)
+		copied, err := r.copy(ctx, e, res.Left)
 		if why, ok := errors.AsType[refused](err); ok && ctx.Err() == nil {
 			res.Refused, res.Left = append(res.Refused, Refusal{e, why.error}), res.Left[1:]
 			continue
@@ -393,9 +475,9 @@ func (r *run) reading(e plan.Entry, first Phase) func(back bool, n int) {
 	}
 }
 
-// copy checks one entry, and copies or adopts it. Even with an error, copied is true if only the staging folder is left
-// to remove.
-func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
+// copy checks one entry, and copies or adopts it. left has all that the run still has to do, with e. Even with an error,
+// copied is true if only the staging folder is left to remove.
+func (r *run) copy(ctx context.Context, e plan.Entry, left []plan.Entry) (copied bool, err error) {
 	r.report(e, Started, 0)
 	cfg, err := r.reload()
 	if err != nil {
@@ -423,12 +505,19 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	if e.Adopt {
 		return r.adopt(ctx, e, m, dev, ino)
 	}
+	job := r.jobOf(m, dev, ino)
+	if job.Limits, err = r.limits(job); err != nil {
+		return false, err
+	}
+	// All that is left, because an entry that is refused later would stop the run after hours of copying.
+	if err := r.allFit(left); err != nil {
+		return false, err
+	}
 	if m.ID, err = r.record.Begin(m); err != nil {
 		return false, err
 	}
 	r.hook("begun")
-	job := r.jobOf(m, dev, ino)
-	job.Progress = r.reading(e, Copying)
+	job.ID, job.Left, job.Progress = m.ID, r.left(m), r.reading(e, Copying)
 	files, err := transfer.Copy(ctx, job)
 	r.hook("copied")
 	if err == nil && contents(files) != e.Contents {
