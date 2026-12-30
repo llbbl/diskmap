@@ -44,8 +44,8 @@ type Away struct {
 	Alone int   // how many of these moves have originals that are gone or altered, so their only copy may be on this drive
 }
 
-// Audited is one move and what is at its destination now. Files are only compared for moves that are verified, removing
-// or done. Paths are below Move.Destination, or "." for itself.
+// Audited is one move and what is at its destination now. Files are only compared for moves that are verified, removing,
+// done or returned. Paths are below Move.Destination, or "." for itself.
 type Audited struct {
 	Move moves.Move
 	Away bool // its drive isn't there, so nothing at the destination was looked at
@@ -55,18 +55,21 @@ type Audited struct {
 	// Staging is the staging folder if it is known to be there. With one, a verified move can have files in it that
 	// Missing lists, because the run stopped before they got to their place. A file that is in neither looks the same.
 	Staging string
-	NoList  error    // why there is no list of files to compare with, if that is known to be so
-	Intact  int64    // regular files with the recorded size and time, or in a full audit with the recorded contents
-	Missing []string // of any kind, but without the files of Finder, which it removes as it likes
-	Changed []string // another kind, size, time or contents, or below a folder that something else replaced
+	// BackStaging is the staging folder of a copy back, beside the original place, if it is there.
+	BackStaging string
+	NoList      error    // why there is no list of files to compare with, if that is known to be so
+	Intact      int64    // regular files with the recorded size and time, or in a full audit with the recorded contents
+	Missing     []string // of any kind, but without the files of Finder, which it removes as it likes
+	Changed     []string // another kind, size, time or contents, or below a folder that something else replaced
 	// Rewritten has those of Changed that a full audit read: they have the recorded size, but other contents.
 	Rewritten  map[string]bool
 	Retimed    []string // files and links that only have another time, which a full audit doesn't count as changed
 	Elsewhere  []string // links with another target
 	Unreadable []Unreadable
 
-	// The rest is about the original files and links, without those of Finder. Their paths are below Move.Source, and
-	// their contents are never read. They are also looked at if the drive of the copy is away.
+	// The rest is about the original files and links, without those of Finder, and with paths below Move.Source. Their
+	// contents are never read, and it doesn't matter whether the drive of the copy is there. It is empty for a returned
+	// move, because other files are in their place then.
 	Kept    int          // still as they were copied
 	Gone    []string     // or all of them are on a drive that isn't mounted
 	Altered []string     // changed or replaced since they were copied
@@ -82,8 +85,11 @@ type Unreadable struct {
 // Wrong says whether anything is wrong with the move. If its drive isn't there, originals that are gone only count if
 // diskmap didn't remove them, or else no finished move would pass without its drive.
 func (a Audited) Wrong() bool {
-	return a.Move.State == moves.Copying || a.Move.State == moves.Removing || a.Staging != "" ||
-		a.NoList != nil && !errors.Is(a.NoList, ErrNoList) ||
+	unusable := a.NoList != nil && !errors.Is(a.NoList, ErrNoList)
+	if a.Move.State == moves.Returned { // its files are back, so what is wrong with the archive is only worth a warning
+		return unusable
+	}
+	return a.Move.State == moves.Copying || a.Move.State == moves.Removing || a.Move.Returning() || a.Staging != "" || unusable ||
 		len(a.Missing)+len(a.Changed)+len(a.Elsewhere)+len(a.Unreadable)+len(a.Unseen) > 0 ||
 		a.Move.State == moves.Done && a.Kept > 0 ||
 		a.Move.State == moves.Verified && a.Away && len(a.Gone) > 0
@@ -141,8 +147,16 @@ func Audit(ctx context.Context, req AuditRequest) (res AuditResult, err error) {
 		var files []moves.File
 		if compared(m) {
 			files, a.NoList = moves.ReadFiles(req.DataDir, req.Config, m)
-			if err := a.originals(ctx, files); err != nil {
-				return res, err
+			if m.State != moves.Returned {
+				if err := a.originals(ctx, files); err != nil {
+					return res, err
+				}
+			}
+		}
+		if m.ReturningAt != 0 {
+			staging := backStaging(m)
+			if _, err := os.Lstat(staging); err == nil {
+				a.BackStaging = staging
 			}
 		}
 		here := a
@@ -195,6 +209,11 @@ func (r *AuditResult) away(move Audited, why error, left bool) {
 	if len(move.Gone)+len(move.Altered) > 0 {
 		r.Away[i].Alone++
 	}
+}
+
+// backStaging is where a copy back of m is first made.
+func backStaging(m moves.Move) string {
+	return transfer.Job{ID: m.ID, Root: filepath.Dir(m.Source)}.Staging()
 }
 
 // compared says whether the files of m belong at its destination.

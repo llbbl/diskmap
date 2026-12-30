@@ -875,7 +875,7 @@ func TestAudit_MatchingContentsProveTheDrive(t *testing.T) {
 
 func TestAudited_Wrong(t *testing.T) {
 	t.Parallel()
-	verified := moves.Move{State: moves.Verified}
+	verified, returned := moves.Move{State: moves.Verified}, moves.Move{State: moves.Returned}
 	for name, tc := range map[string]struct {
 		a    Audited
 		want bool
@@ -895,6 +895,13 @@ func TestAudited_Wrong(t *testing.T) {
 		"retimed":             {Audited{Move: verified, Retimed: []string{"a"}}, false},
 		"never had a list":    {Audited{Move: moves.Move{State: moves.Failed}, NoList: ErrNoList}, false},
 		"away from the start": {Audited{Move: verified, Away: true}, false},
+
+		"copy back interrupted":                    {Audited{Move: moves.Move{State: moves.Verified, ReturningAt: 1}}, true},
+		"copy back of a finished move interrupted": {Audited{Move: moves.Move{State: moves.Done, ReturningAt: 1}, Away: true}, true},
+		"returned":                         {Audited{Move: returned}, false},
+		"returned, staging left":           {Audited{Move: returned, BackStaging: "/home/me/staging", Staging: "/mnt/archive/staging"}, false},
+		"returned, missing and unreadable": {Audited{Move: returned, Missing: []string{"a"}, Unreadable: []Unreadable{{"b", os.ErrPermission}}}, false},
+		"returned, and list can't be read": {Audited{Move: returned, NoList: os.ErrPermission}, true},
 
 		"original can't be looked at":             {Audited{Move: verified, Unseen: []Unreadable{{"a", os.ErrPermission}}}, true},
 		"originals there":                         {Audited{Move: verified, Kept: 1}, false},

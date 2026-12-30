@@ -122,10 +122,20 @@ func (p *printer) audited(a apply.Audited, full bool) {
 			p.line(indent, "What is missing below can still be in there, so keep it.")
 		}
 	}
+	if m.Returning() || a.BackStaging != "" {
+		p.line(indent, "%s", backInterrupted(a))
+	}
+	if a.BackStaging != "" {
+		whole("Leftover: " + a.BackStaging)
+	}
 	switch {
+	case m.State == moves.Returned:
+		p.line(indent, "Copied back to the original place, where diskmap doesn't look at the files now. A difference in the archived copy is only a warning.")
+	case m.State == moves.Removing && m.Returning():
+		p.line(indent, removalBeforeBack)
 	case m.State == moves.Removing:
 		p.line(indent, removalInterrupted)
-	case m.State == moves.Verified && a.Staging == "":
+	case m.State == moves.Verified && a.Staging == "" && !m.Returning():
 		p.line(indent, "diskmap hasn't removed the originals yet.")
 	case m.State == moves.Failed && m.Adopted:
 		p.line(indent, "This is no longer recorded as a copy. diskmap changed nothing there.")
@@ -180,11 +190,25 @@ func (p *printer) audited(a apply.Audited, full bool) {
 const (
 	removalInterrupted = "Removal of the originals was interrupted, unless it is still running. Some may be gone; keep both places. " +
 		"Run diskmap apply on its plan; it prints the command that goes on with the removal."
-	driveUnproven = "The drive has no UUID, and nothing on it shows that it is the recorded one. So diskmap can't tell whether this is the same " +
+	removalBeforeBack = "Removal of the originals was interrupted before the copy back began, and it can't go on now. Some originals may be gone; keep both places."
+	driveUnproven     = "The drive has no UUID, and nothing on it shows that it is the recorded one. So diskmap can't tell whether this is the same " +
 		"drive, and what is missing may not be lost."
 )
 
+func backInterrupted(a apply.Audited) string {
+	switch {
+	case a.Move.State == moves.Returned:
+		return "The copy back is finished, but its staging folder is still there."
+	case a.BackStaging != "":
+		return "Copy back interrupted, unless it is still running. Files can already be at the original place or in its staging folder, so keep both and the archived copy."
+	}
+	return "Copy back interrupted, unless it is still running. Files can already be at the original place, so keep them and the archived copy."
+}
+
 func copyInterrupted(m moves.Move) string {
+	if m.State == moves.Returned || m.Returning() {
+		return "The copy to the archive left its staging folder there. diskmap apply doesn't clean it up after a copy back began."
+	}
 	if m.Adopted {
 		return "Recording interrupted (state " + m.State.String() + "), unless it is still running. diskmap wrote nothing to the destination. " +
 			"Run diskmap apply on its plan; it reads and compares both sides again."
@@ -235,6 +259,14 @@ var changeText = map[string]string{
 	changedOther:    "other size, time or kind, or its folder was replaced",
 }
 
+// failLevel is the level of what is wrong with a copy. Once it was copied back, it isn't the only one anymore.
+func failLevel(m moves.Move) string {
+	if m.State == moves.Returned {
+		return levelWarn
+	}
+	return levelFail
+}
+
 func auditLists(a apply.Audited) []auditList {
 	list := func(kind, level, title, dir string, paths []string) auditList {
 		l := auditList{kind: kind, level: level, title: title, count: len(paths)}
@@ -244,14 +276,14 @@ func auditLists(a apply.Audited) []auditList {
 		return l
 	}
 	unread := func(kind, title, dir string, all []apply.Unreadable) auditList {
-		l := auditList{kind: kind, level: levelFail, title: title, count: len(all)}
+		l := auditList{kind: kind, level: failLevel(a.Move), title: title, count: len(all)}
 		for _, u := range all[:min(len(all), topRows)] {
 			l.rows = append(l.rows, auditRow{path: filepath.Join(dir, u.Path), err: u.Err})
 		}
 		return l
 	}
-	from, to := a.Move.Source, a.Move.Destination
-	changed := list(findChanged, levelFail, "Changed", to, a.Changed)
+	from, to, fail := a.Move.Source, a.Move.Destination, failLevel(a.Move)
+	changed := list(findChanged, fail, "Changed", to, a.Changed)
 	for i := range changed.rows {
 		changed.rows[i].change = changedOther
 		if a.Rewritten[a.Changed[i]] {
@@ -259,11 +291,11 @@ func auditLists(a apply.Audited) []auditList {
 		}
 	}
 	return []auditList{
-		list(findNeither, levelFail, "This move has neither the original nor a copy as recorded", from, a.Lost()),
-		list(findMissing, levelFail, "Missing", to, a.Missing),
+		list(findNeither, fail, "This move has neither the original nor a copy as recorded", from, a.Lost()),
+		list(findMissing, fail, "Missing", to, a.Missing),
 		changed,
 		list(findTime, levelWarn, "Content matches, time differs", to, a.Retimed),
-		list(findLinkTarget, levelFail, "Link points elsewhere", to, a.Elsewhere),
+		list(findLinkTarget, fail, "Link points elsewhere", to, a.Elsewhere),
 		unread(findUnreadable, "Can't be read", to, a.Unreadable),
 		list(findOriginalChanged, levelWarn, "Original changed or replaced since it was copied", from, a.Altered),
 		unread(findOriginalUnreadable, "Original can't be looked at", from, a.Unseen),

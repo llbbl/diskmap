@@ -167,18 +167,33 @@ func begin(t *testing.T, r *Record) string {
 	return id
 }
 
-// enter makes one state change.
+// returning stands for the mark that a copy back began, which is no state.
+const returning State = 100
+
+// enter makes one state change, or sets that mark.
 func enter(r *Record, id string, to State) error {
-	if to == Verified {
+	switch to {
+	case Verified:
 		return r.Verify(id, sampleFiles())
+	case returning:
+		return r.BeginReturn(id)
 	}
 	return r.Change(id, to)
+}
+
+func entered(m Move, to State) bool {
+	if to == returning {
+		return m.Returning()
+	}
+	return m.State == to && m.At[to] != 0
 }
 
 // ways has the states on the way to each state. Failed is possible from two.
 var ways = map[string][]State{
 	"copying": nil, "verified": {Verified}, "removing": {Verified, Removing}, "done": {Verified, Removing, Done},
 	"failed early": {Failed}, "failed late": {Verified, Failed},
+	"returning from verified": {Verified, returning}, "returning from removing": {Verified, Removing, returning}, "returning from done": {Verified, Removing, Done, returning},
+	"returned from verified": {Verified, returning, Returned}, "returned from removing": {Verified, Removing, returning, Returned}, "returned": {Verified, Removing, Done, returning, Returned},
 }
 
 func reach(t *testing.T, r *Record, way []State) string {
@@ -202,17 +217,22 @@ func TestRecord_KeepsEverythingInBoth(t *testing.T) {
 	want := sample()
 	want.ID = id
 	files := sampleFiles()
-	for i, s := range []State{Copying, Verified, Removing, Done} {
+	for i, s := range []State{Copying, Verified, Removing, Done, returning, Returned} {
 		if s != Copying {
 			if err := enter(r, id, s); err != nil {
 				t.Fatal(err)
 			}
 		}
 		c := p.same(t)
-		if c.Moves[0].At[s] == 0 {
-			t.Errorf("no time for %s", s)
+		if !entered(c.Moves[0], s) {
+			t.Errorf("no time for step %d", i)
 		}
-		want.State, want.At[s] = s, c.Moves[0].At[s]
+		if s == returning {
+			want.ReturningAt = c.Moves[0].ReturningAt
+			s = Done // the state stays
+		} else {
+			want.State, want.At[s] = s, c.Moves[0].At[s]
+		}
 		if s == Verified {
 			want.Manifest = c.Moves[0].Manifest
 		}
@@ -248,25 +268,27 @@ func TestRecord_KeepsEverythingInBoth(t *testing.T) {
 }
 
 func TestChange_OnlyForward(t *testing.T) {
-	allowed := map[string][]State{"copying": {Verified, Failed}, "verified": {Removing, Failed}, "removing": {Done}}
+	allowed := map[string][]State{"copying": {Verified, Failed}, "verified": {Removing, Failed, returning}, "removing": {Done, returning}, "done": {returning},
+		"returning from verified": {Returned}, "returning from removing": {Returned}, "returning from done": {Returned}}
 	for name, way := range ways {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newPlace(t)
 			r := p.open(t)
 			defer shut(t, r)
-			for _, to := range []State{Copying, Verified, Failed, Removing, Done} {
+			for _, to := range []State{Copying, Verified, Failed, Removing, Done, returning, Returned} {
 				id := reach(t, r, way)
 				before := p.disk(t)
 				err := enter(r, id, to)
 				if slices.Contains(allowed[name], to) {
-					if m := byID(p.same(t).Moves)[id]; err != nil || m.State != to {
-						t.Errorf("to %s: %v, now %s", to, err, m.State)
+					if m := byID(p.same(t).Moves)[id]; err != nil || !entered(m, to) {
+						t.Errorf("to %d: %v, now %s", to, err, m.Status())
 					}
 					continue
 				}
-				if err == nil {
-					t.Errorf("to %s: no error", to)
+				// A copy back that is tried again keeps its first mark.
+				if again := to == returning && strings.HasPrefix(name, "returning"); (err == nil) != again {
+					t.Errorf("to %d: err = %v", to, err)
 				}
 				p.unchanged(t, before)
 			}
@@ -407,8 +429,8 @@ func TestWrite_StoppedBetweenTheFiles(t *testing.T) {
 					shut(t, p.open(t))
 					if now := p.same(t); !reflect.DeepEqual(now, ahead) {
 						t.Errorf("repaired to %+v\nwant %+v", now, ahead)
-					} else if failed == 1 && !slices.ContainsFunc(now.Moves, func(m Move) bool { return m.State == to && m.At[to] != 0 }) {
-						t.Errorf("no move is %s", to)
+					} else if failed == 1 && !slices.ContainsFunc(now.Moves, func(m Move) bool { return entered(m, to) }) {
+						t.Errorf("no move is at step %d", to)
 					}
 				})
 			}
@@ -426,7 +448,7 @@ func TestOpen_SeveralStepsBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = p.open(t)
-	for _, s := range ways["done"] {
+	for _, s := range ways["returned"] {
 		if err := enter(r, id, s); err != nil {
 			t.Fatal(err)
 		}
@@ -456,6 +478,16 @@ func TestOpen_Contradiction(t *testing.T) {
 		"failed and removing": {ways["removing"], "UPDATE moves SET removing_at = NULL, failed_at = 1"},
 		"failed and verified": {ways["verified"], "DELETE FROM files; UPDATE moves SET manifest = NULL, verified_at = NULL, failed_at = 1"},
 		"failed twice":        {ways["failed late"], "DELETE FROM files; UPDATE moves SET manifest = NULL, verified_at = NULL"},
+
+		"other mark":                         {ways["returning from done"], "UPDATE moves SET returning_at = returning_at + 1"},
+		"returned, other mark":               {ways["returned"], "UPDATE moves SET returning_at = 1, returned_at = NULL"},
+		"returned, other time":               {ways["returned"], "UPDATE moves SET returned_at = returned_at + 1"},
+		"returning and removing":             {ways["returning from removing"], "UPDATE moves SET removing_at = 1"},
+		"returned and failed":                {ways["returned from verified"], "UPDATE moves SET returned_at = NULL, returning_at = NULL, failed_at = 1"},
+		"verified and removing, same mark":   {ways["returning from removing"], "UPDATE moves SET removing_at = NULL"},
+		"verified and done, same mark":       {ways["returning from done"], "UPDATE moves SET removing_at = NULL, done_at = NULL"},
+		"done missing in one, both returned": {ways["returned"], "UPDATE moves SET done_at = NULL"},
+		"returned without a mark":            {ways["returned"], "UPDATE moves SET returned_at = NULL, returning_at = NULL, done_at = 1"},
 	} {
 		for i := range 2 {
 			t.Run(fmt.Sprintf("%s in file %d", name, i), func(t *testing.T) {
@@ -482,7 +514,7 @@ func TestOpen_Contradiction(t *testing.T) {
 				if err != nil || len(list.Moves) != 2 || len(list.Notes) == 0 {
 					t.Errorf("read %+v, %v", list, err)
 				}
-				if !list.Contradicting || !strings.Contains(strings.Join(list.Notes, ""), "contradict") {
+				if !list.Unusable || !strings.Contains(strings.Join(list.Notes, ""), "contradict") {
 					t.Errorf("notes %q", list.Notes)
 				}
 				if strings.Contains(strings.Join(list.Notes, ""), "about 2 moves") {
@@ -507,9 +539,11 @@ func TestOpenAndRead_Unusable(t *testing.T) {
 			return os.WriteFile(path, []byte(strings.Repeat("garbage", 1000)), 0o600)
 		},
 			open: "not a database", read: "not a database"},
-		"empty":     {break_: func(_ place, path, _ string) error { return os.Truncate(path, 0) }, open: "damaged", read: "damaged"},
-		"cut":       {break_: func(_ place, path, _ string) error { return os.Truncate(path, 5000) }, open: "malformed", read: "malformed"},
-		"newer":     {break_: func(p place, path, _ string) error { return exe(path, "PRAGMA user_version = 3") }, open: "newer diskmap", read: "newer diskmap"},
+		"empty": {break_: func(_ place, path, _ string) error { return os.Truncate(path, 0) }, open: "damaged", read: "damaged"},
+		"cut":   {break_: func(_ place, path, _ string) error { return os.Truncate(path, 5000) }, open: "malformed", read: "malformed"},
+		"newer": {break_: func(p place, path, _ string) error {
+			return exe(path, fmt.Sprint("PRAGMA user_version = ", schemaVersion+1))
+		}, open: "newer diskmap", read: "newer diskmap"},
 		"folder":    {break_: func(_ place, path, _ string) error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o755)) }, open: "not a regular", read: "not a regular"},
 		"link":      {break_: func(_ place, path, other string) error { return errors.Join(os.Remove(path), os.Symlink(other, path)) }, open: "not a regular", read: "not a regular"},
 		"dead link": {break_: func(_ place, path, _ string) error { return errors.Join(os.Remove(path), os.Symlink("nowhere", path)) }, open: "not a regular", read: "not a regular"},
@@ -530,6 +564,9 @@ func TestOpenAndRead_Unusable(t *testing.T) {
 				}
 				before := p.disk(t)
 				list, err := Read(p.data, p.config)
+				if list.Unusable != (tc.open != "") {
+					t.Errorf("unusable: %t", list.Unusable)
+				}
 				if err != nil || !reflect.DeepEqual(list.Moves, want.Moves) || len(list.Notes) != 1 ||
 					!strings.Contains(list.Notes[0], tc.read) || !strings.Contains(list.Notes[0], p.paths[i]) || !strings.Contains(list.Notes[0], p.paths[1-i]) {
 					t.Errorf("read %+v, %v", list, err)
@@ -686,7 +723,7 @@ func TestOpenAndRead_InterruptedChange(t *testing.T) {
 
 	before := p.disk(t)
 	list, err := Read(p.data, p.config)
-	if err != nil || !reflect.DeepEqual(list.Moves, want.Moves) || len(list.Notes) != 1 || !strings.Contains(list.Notes[0], p.paths[1]+" can't be used: a change to it was interrupted") {
+	if err != nil || list.Unusable || !reflect.DeepEqual(list.Moves, want.Moves) || len(list.Notes) != 1 || !strings.Contains(list.Notes[0], p.paths[1]+" can't be used: a change to it was interrupted") {
 		t.Errorf("read %+v, %v", list, err)
 	}
 	p.unchanged(t, before)

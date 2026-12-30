@@ -237,7 +237,7 @@ func knownPlaces(ctx context.Context, cfg *config.Config) *known {
 		k.incomplete = true
 	}
 	for _, m := range list.Moves {
-		if m.State == moves.Done {
+		if m.State == moves.Done || m.State == moves.Returned {
 			k.add(keptCopy, m.Destination)
 		}
 	}

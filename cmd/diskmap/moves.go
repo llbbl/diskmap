@@ -46,6 +46,9 @@ func listMoves(args []string, out io.Writer) error {
 		if m.Adopted {
 			source, to = "adopted  "+source, "at"
 		}
+		if m.Returning() {
+			source = "copy back not finished  " + source
+		}
 		_, _ = fmt.Fprintf(&p, "%s  %-8s  %10s  %s  %s %s %s\n", time.Unix(0, m.At[moves.Copying]).Format("2006-01-02 15:04"),
 			m.State, text.Size(m.Bytes), text.Clean(m.ID), source, to, text.Clean(m.Destination))
 	}

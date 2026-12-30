@@ -361,6 +361,8 @@ Each row has `original`, `size_bytes` and `modified_at` as above, `copy`: the pa
 `moves` is a list of the copies made from plans, the newest first. Moves of `rust-targets` are not in it. Each has:
 
 - `id`, for `diskmap audit` and `diskmap back`, and `started_at`: when the copy began
+- `returning_at`: when a copy back to the original place began, and `returned_at`: when it was finished. They are null if that never happened.
+  If only `returning_at` is set, the copy back is still running or was interrupted, and `state` is still what it was before
 - `original` and `copy`: a `{"path"}` each, of the folder that was copied and of its copy
 - `files_only`: only the files directly in the folder were copied, not the folders in it
 - `size_bytes`: the length of its files and links, not what they take up on the disk. A file with several names (hard links) in the folder counts once for each name,
@@ -375,6 +377,9 @@ Each row has `original`, `size_bytes` and `modified_at` as above, `copy`: the pa
 | `failed` | The copy was given up. If `adopted`, only the record was, and what is there stayed as it was |
 | `removing` | A removal of the originals began. It is still running or was interrupted, so some can be gone |
 | `done` | The removal of the originals finished |
+| `returned` | The archived copy was copied back to the original place, and it stayed in the archive too |
+
+No version copies anything back yet, so `returned`, `returning_at` and `returned_at` are only for records of a later one.
 
 No state says that the copy is still there or intact. This command doesn't look at the files, so use `audit` before you rely on a copy.
 
@@ -425,6 +430,7 @@ Each finding has `kind`, `level` (`fail` for a problem, otherwise `warn`), `mess
 | Kind | Meaning |
 |---|---|
 | `copy-interrupted` | The copy, or the recording of an `adopted` one, is still running or was interrupted. A row is the folder with its leftovers. Missing files can still be in there, so keep it |
+| `copy-back-interrupted` | A copy back to the original place is still running or was interrupted. A row is its staging folder, if that is there. Keep that folder, what is at the original place and the archived copy. If the state is `returned`, the copy back was finished, only the staging folder is left, and the level is `warn` |
 | `removal-interrupted` | The removal of the originals is still running or was interrupted. Keep both places |
 | `original-still-there` | Originals that were recorded as removed. It has no rows |
 | `original-not-found` | Originals that are not at their place, of the `original_count` that the move had. It has no rows. They can be gone, behind a link or on a drive that isn't connected. The level is `fail` if the state is `verified` and the drive with the copy is unavailable |
@@ -438,6 +444,9 @@ Each finding has `kind`, `level` (`fail` for a problem, otherwise `warn`), `mess
 | `unreadable` | Can't be read at the destination |
 | `original-changed` | The original was changed or replaced since it was copied |
 | `original-unreadable` | The original can't be looked at, so it may or may not be there |
+
+If the state is `returned`, what is wrong with the archived copy only has the level `warn`, except `record-unusable`, and nothing is said about the originals,
+because other files are in their place then.
 
 `original_count` is null in the other kinds, and `change` is null in their rows. A path can be in more than one finding.
 A `.DS_Store` file that is missing, or has another size, time or contents, is not reported, because Finder changes these as it likes.
@@ -460,7 +469,9 @@ The copy is compared like in an `audit` without `--full`, so an `ok` doesn't mea
 | Code | Meaning |
 |---|---|
 | `not-copied` | The state is `copying` or `failed`, so there is no finished copy. Nothing else was checked then |
-| `record-unusable` | The list of files of this move can't be read or was changed, or the two files with the record contradict each other about any move |
+| `already-copied-back` | The state is `returned`. Nothing else was checked then |
+| `copy-back-interrupted` | An earlier copy back began and isn't recorded as finished. Nothing else was checked then |
+| `record-unusable` | The list of files of this move can't be read or was changed, the two files with the record contradict each other about any move, or one of them can't be used, such as one that is damaged, from a newer diskmap or being written right now. A missing file is only a warning |
 | `drive-unavailable` | The drive with the copy isn't connected or was replaced by another one, or the system can't tell which drive is there |
 | `copy-missing` | None of the recorded files is at the place of the copy |
 | `copy-differs` | Something in the copy is missing, changed or unreadable, also if only a time is different. `diskmap audit` lists it |
@@ -554,13 +565,13 @@ If saving fails, `data` is null, also for the plan itself.
 | `refusals` | Why the plan no longer holds, a list of `{"message"}`. The last one can be advice |
 | `plan` | What is left to copy or record, with the fields of `plan` up to `already_there`. It is null unless `outcome` is `holds` |
 | `interrupted` | Copies from this plan that were interrupted. A run finishes them or cleans up. They can be in `plan` too |
-| `removable` | What was copied or adopted from this plan, by `state` |
+| `removable` | What was copied or adopted from this plan, by `state`. A move whose copy back to the original place began is never in it |
 
 | Outcome | Meaning |
 |---|---|
 | `holds` | What is left to copy or record is still as in the plan |
 | `only-interrupted` | Nothing is left to copy or record, apart from what was `interrupted` |
-| `copied-before` | Everything was copied or recorded before. That doesn't mean that the copies are intact, so use `audit` |
+| `copied-before` | Everything was copied or recorded before, also if it was copied back since. That doesn't mean that the copies are intact, so use `audit` |
 | `no-longer-holds` | Something changed or a destination can't be used. `status` is `problems` and the exit code is 1 |
 
 `interrupted` and `removable` have the fields `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`. `removable` also has `drive_available` and `message` (why not, or empty).
@@ -637,7 +648,7 @@ Each path has:
 | `plans` | The folder with saved plans |
 | `pinned-scan` | A pinned scan |
 | `current-index` | The current index |
-| `moved-copy` | The copy of a finished move |
+| `moved-copy` | The copy of a finished move, also if it was copied back |
 | `project` | A project folder in the current index. One that is only this and was deleted or moved since the scan is left out |
 
 This is only about these paths. Something inside an `included` folder can still be excluded.

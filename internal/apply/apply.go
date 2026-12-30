@@ -55,7 +55,7 @@ type Progress struct {
 // Checked is what a run would do. Its moves and notes can hold text that isn't safe to print yet.
 type Checked struct {
 	Plan        *plan.Plan   // of the entries that are left to copy, nil if there are none
-	Before      []moves.Move // what earlier runs of the same file copied, also if the originals are Removing or Done
+	Before      []moves.Move // what earlier runs of the same file copied, also if the originals are Removing or Done, or were copied back
 	Interrupted []moves.Move // what an earlier run of it left, and the next one cleans up or finishes
 	Notes       []string     // what is wrong with the record of moves, and which staged copies stay
 	RecordNotes int          // how many of Notes are about the record. They come first
@@ -280,6 +280,9 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 					return res, err
 				}
 			}
+			continue
+		}
+		if m.ReturningAt != 0 { // as in cleanUp
 			continue
 		}
 		job, ok := r.job(m)

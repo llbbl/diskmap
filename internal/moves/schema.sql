@@ -1,4 +1,4 @@
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 PRAGMA application_id = 0x646d6d76; -- tells a record from any other database
 -- Paths are bytes, because names don't have to be valid UTF-8. Times are unix nanoseconds.
 CREATE TABLE moves (
@@ -20,6 +20,9 @@ CREATE TABLE moves (
 	done_at INTEGER,
 	manifest BLOB CHECK (IIF(verified_at IS NULL, manifest IS NULL, length(manifest) IS 32)), -- SHA-256 of the move and its files
 	adopted INTEGER NOT NULL DEFAULT 0 CHECK (adopted IN (0, 1)), -- since version 2: diskmap didn't make the copy
+	-- Since version 3: when a copy back to the source began, which is no state, and when it was finished, which is one.
+	returning_at INTEGER CHECK (returning_at IS NULL OR (verified_at IS NOT NULL AND failed_at IS NULL)),
+	returned_at INTEGER CHECK (returned_at IS NULL OR returning_at IS NOT NULL),
 	CHECK (removing_at IS NULL OR (verified_at IS NOT NULL AND failed_at IS NULL)),
 	CHECK (done_at IS NULL OR removing_at IS NOT NULL)
 ) STRICT, WITHOUT ROWID;

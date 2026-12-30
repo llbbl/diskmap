@@ -60,7 +60,8 @@ func (r *run) adopt(ctx context.Context, e plan.Entry, m moves.Move, dev, ino ui
 }
 
 // Unrecorded returns the plan without the entries to adopt that the record has as a verified copy at the same place,
-// and notes that in it. An unreadable record is noted too, but is no reason to have no plan.
+// and notes that in it. A copy that went back, or began to, doesn't count, so its folder can be moved again.
+// An unreadable record is noted too, but is no reason to have no plan.
 func Unrecorded(made *plan.Plan, cfg *config.Config) *plan.Plan {
 	if len(made.Seen) == 0 {
 		return made
@@ -76,7 +77,7 @@ func Unrecorded(made *plan.Plan, cfg *config.Config) *plan.Plan {
 	}
 	rest := made.Without(func(e plan.Entry) bool {
 		return e.Adopt && slices.ContainsFunc(list.Moves, func(m moves.Move) bool {
-			return m.At[moves.Verified] != 0 && m.State != moves.Failed && m.Source == e.Source && m.Kind == e.Kind &&
+			return m.At[moves.Verified] != 0 && m.State != moves.Failed && m.ReturningAt == 0 && m.Source == e.Source && m.Kind == e.Kind &&
 				m.Destination == e.Destination && m.VolumeUUID == volumes[e.DestinationName]
 		})
 	})
