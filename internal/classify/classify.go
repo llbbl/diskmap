@@ -161,7 +161,10 @@ const (
 	covered // by a user data tag here or above
 )
 
-const inherited = inHome | library | programs | tooling | inGit
+const (
+	foreign   = library | programs | tooling | inGit
+	inherited = inHome | foreign
+)
 
 type node struct {
 	parent int64
@@ -426,7 +429,7 @@ func (c *classifier) match(id int64) {
 	}
 	// A stray package.json or a .git for settings in the home folder would claim everything in
 	// it. In ~/Library, toolchains and folders with programs is code that isn't the user's.
-	if n.has(aboveHome | library | programs | tooling | inGit) {
+	if n.has(aboveHome | foreign) {
 		return
 	}
 	if n.has(unlisted) {

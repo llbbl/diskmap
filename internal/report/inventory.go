@@ -1,6 +1,7 @@
 package report
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/text"
 )
@@ -17,7 +19,7 @@ var InventorySections = []Section{Dependencies, Output, Stores, OtherCaches, Too
 
 // InventoryNote belongs in every inventory.
 const InventoryNote = "Stores, caches and toolchains are only looked for in their default places in your home folder. " +
-	"A tool can be set to use another one. " + SizeNote
+	"A tool can be set to use another one. Sizes are allocated space, not a promise of more free space. " + linksNote
 
 // InventoryBelowHomeNote belongs in an inventory if BelowHome is set.
 const InventoryBelowHomeNote = "The scan started below your home folder. Stores, caches and toolchains outside the scanned folder show as none, and a project " +
@@ -108,6 +110,43 @@ func (r *Report) regroup() {
 	}
 }
 
+// splitUnowned finds out why build output has no owner. It stays NoOwner in a repository, which can have no
+// project file, and in places where a project file makes no project.
+func (r *Report) splitUnowned(ctx context.Context, nodes []node, above map[int64]string) error {
+	for id := range above { // a repository of settings owns nothing else in the home folder
+		nodes[id].owning = false
+		if err := r.reader.EachIn(ctx, id, func(e index.Entry) error {
+			nodes[id].owning = nodes[id].owning || e.Dir == 0 && classify.ProjectFile(e.Name)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	foreign := classify.Foreign(r.home)
+	for _, row := range slices.Concat(r.rows[Dependencies], r.rows[Output]) {
+		if row.Unknown != NoOwner || row.Dir >= int64(len(nodes)) || foreign(filepath.Dir(row.Path)) {
+			continue
+		}
+		// Python makes a __pycache__ next to any script, so one without a project says nothing.
+		owned, hidden, id := row.Rules[0] == "__pycache__", r.Summary.Missing == nil, row.Dir
+		for nodes[id].parent != 0 {
+			id = nodes[id].parent
+			owned, hidden = owned || nodes[id].owning, hidden || nodes[id].hiding
+		}
+		_, whole := above[id] // or else the folders above the scanned one are missing too
+		switch {
+		case hidden || !whole:
+			row.Unknown = OwnerNotSeen
+		case owned:
+			continue
+		default:
+			row.Unknown = NoProjectFile
+		}
+		row.Explanation = "Holds " + row.Rules[0] + ". Owner unknown: " + Reason(row.Unknown) + "." + minimum(row)
+	}
+	return ctx.Err()
+}
+
 // Inventory adds up all sections of an inventory.
 type Inventory struct {
 	Allocated int64       // a file counts once, whatever sections it is in
@@ -170,7 +209,7 @@ func (r *Report) held(s Section) string {
 	var folders, projects, unowned, shared int64
 	for _, row := range r.rows[s] {
 		switch {
-		case row.Unknown == NoOwner:
+		case row.Unowned():
 			unowned++
 		case row.Category == index.BuildOutput:
 			projects++
@@ -199,4 +238,86 @@ func (r *Report) held(s Section) string {
 		}
 	}
 	return strings.Join(held, ", ")
+}
+
+// Unowned reports whether a row is build output without a known project.
+func (row Row) Unowned() bool {
+	return row.Unknown == NoOwner || row.Unknown == OwnerNotSeen || row.Unknown == NoProjectFile
+}
+
+// MaybeUnused adds up the rows of Dependencies and Output with evidence that they may be unused.
+type MaybeUnused struct {
+	Idle      Total         // of projects idle for more than the rules say, and Rows counts projects
+	NoProject Total         // folders without a project file above them
+	Protected Total         // folders that the config keeps out of the other two
+	Held      index.Reclaim // of the folders in Idle and NoProject together
+}
+
+// MaybeUnused needs Request.Inventory. A toolchain, store or cache is never in it, because file times
+// say nothing about its use.
+func (r *Report) MaybeUnused(ctx context.Context) (m MaybeUnused, err error) {
+	var idle, projectless, protected []*Row
+	var folders []int64
+	projects, kept := map[int64]bool{}, map[int64]bool{}
+	rows := slices.Concat(r.rows[Dependencies], r.rows[Output])
+	for _, row := range rows { // a project can have a row in each section
+		kept[row.Dir] = kept[row.Dir] || row.Protected != ""
+	}
+	for _, row := range rows {
+		stale := row.Category == index.BuildOutput && row.Unknown == "" && r.Older(row.Newest, r.Rules.StaleDays)
+		switch {
+		case !stale && row.Unknown != NoProjectFile:
+			continue
+		case kept[row.Dir]:
+			protected = append(protected, row)
+			m.Protected.Rows += len(row.builds)
+			continue
+		case stale:
+			idle = append(idle, row)
+			projects[row.Dir] = true
+		default:
+			projectless = append(projectless, row)
+		}
+		folders = append(folders, row.builds...)
+	}
+	m.Idle = Total{Rows: len(projects), Allocated: r.allocated(idle)}
+	m.NoProject = r.total(projectless)
+	m.Protected.Allocated = r.allocated(protected)
+	if len(folders) > 0 {
+		m.Held, err = r.reader.Reclaim(ctx, folders, nil)
+	}
+	return m, err
+}
+
+// MaybeUnusedText returns the title and lines of a section, or no lines if there is nothing to say.
+func (r *Report) MaybeUnusedText(m MaybeUnused) (title string, lines []string) {
+	if m.Idle.Rows > 0 {
+		lines = append(lines, "Dependencies and build output of "+text.Count(int64(m.Idle.Rows), "project")+" idle for over "+
+			text.Count(r.Rules.StaleDays, "day")+": "+text.Size(m.Idle.Allocated))
+	}
+	if n := m.NoProject.Rows; n > 0 {
+		them := "them"
+		if n == 1 {
+			them = "it"
+		}
+		lines = append(lines, text.Count(int64(n), "folder")+" with no project file found above "+them+": "+text.Size(m.NoProject.Allocated))
+	}
+	if len(lines) > 0 {
+		most := ""
+		if slices.Contains(m.Held.Causes, index.CauseNoLinkCounts) { // links outside the scan are unknown
+			most = "At most "
+		}
+		lines = append(lines, most+text.Size(m.Held.Reclaimable)+" of this is held only by these folders.")
+		if unsure := m.Held.Unsure(); unsure != "" {
+			lines = append(lines, unsure)
+		}
+		lines = append(lines, text.Caveat)
+	}
+	if m.Protected.Rows > 0 {
+		lines = append(lines, "Left out, because the config protects them or others of the same project: "+total(m.Protected, "folder"))
+	}
+	if len(lines) > 0 {
+		lines = slices.Insert(lines, 0, "This is only evidence, and nothing here says that any of it can go. Only go.mod, package.json, Cargo.toml and pyproject.toml count as project files.")
+	}
+	return "May be unused", lines
 }

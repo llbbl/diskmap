@@ -41,6 +41,16 @@ func (p *printer) inventory(ctx context.Context, r *report.Report) error {
 			return err
 		}
 	}
+	unused, err := r.MaybeUnused(ctx)
+	if err != nil {
+		return err
+	}
+	if title, lines := r.MaybeUnusedText(unused); len(lines) > 0 {
+		p.line(0, "\n%s", title)
+		for _, line := range lines {
+			p.line(2, "%s", line)
+		}
+	}
 	p.line(0, "\n%s", report.InventoryNote)
 	return nil
 }

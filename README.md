@@ -232,6 +232,12 @@ diskmap dev --all    # every row
   Node (nvm), Python (pyenv and uv), Ruby (rbenv) and Go (`~/sdk`). The total counts each file once, also
   if it has hard links in a store and in projects. Clones can't be seen, so with pnpm, uv or bun the total can be too high.
 - Xcode's build output, simulators, the data of Docker Desktop on macOS and `~/.local/share/virtualenvs` are there too.
+- "May be unused" adds up the dependencies and build output of projects that are idle for longer than `stale_days`, and of folders with no `go.mod`,
+  `package.json`, `Cargo.toml` or `pyproject.toml` in any folder above them. That is evidence, not advice. If the scan left out contents above a folder,
+  its owner stays unknown, and it isn't added. Neither is any store, cache or toolchain, nor these folders of a project if the config protects one of them.
+- Without a project, these are never added: `__pycache__`, folders in a repository, and those in `~/Library`, `~/Applications`, hidden folders in the home folder,
+  `/Applications`, `/Library`, `/System`, `/opt`, `/usr`, `/nix` or an `.app`. A project file directly in the home folder makes no project, but with one
+  there, no folder without a project is added anywhere in the home folder.
 - Everything is only looked for in its default place. An index from before toolchains were listed needs `diskmap classify` first.
 
 ### Large old files

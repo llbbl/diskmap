@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -121,8 +122,7 @@ Project dependencies
      1.0 GiB  project idle 3 days  ~/work/api
               Holds node_modules. Last activity 2023-11-11.
      256 MiB  ~/loose/node_modules
-              Holds node_modules. Activity unknown: no project is known to own
-              it.
+              Holds node_modules. Owner unknown: no project file found above it.
 
 Build output
      512 MiB  project idle 412 days  ~/work/shop
@@ -142,11 +142,19 @@ Caches
      2.0 GiB  protected  ~/.npm
               npm. Newest file 2023-11-05. The config protects ~/.npm.
 
+May be unused
+  This is only evidence, and nothing here says that any of it can go. Only
+  go.mod, package.json, Cargo.toml and pyproject.toml count as project files.
+  Dependencies and build output of 1 project idle for over 90 days: 4.5 GiB
+  1 folder with no project file found above it: 256 MiB
+  3.8 GiB of this is held only by these folders.
+  Clones, snapshots and later changes can make that less.
+
 Stores, caches and toolchains are only looked for in their default places in
 your home folder. A tool can be set to use another one. Sizes are allocated
-space, not a promise of what would be freed. A file with hard links in several
-rows is in the size of each, but only once in the total of a section. This
-report changed nothing.
+space, not a promise of more free space. A file with hard links in several rows
+is in the size of each, but only once in the total of a section. This report
+changed nothing.
 `
 	out := developed(t)
 	if out != want {
@@ -170,8 +178,8 @@ func TestJSON_Dev(t *testing.T) {
 		`"holds":["node_modules"],"tool":null,"owner":{"path":"/homes/me/work/shop"},"owner_unknown":null,"last_activity_at":"2022-09-28T22:13:20Z","idle_days":412,"activity_unknown":null,"newest_file_at":null,"inspect":null},` +
 		`{"path":"/homes/me/work/api","allocated_bytes":1073741824,"protected_by":null,"message":"Holds node_modules. Last activity 2023-11-11.","files_only":false,"incomplete":false,` +
 		`"holds":["node_modules"],"tool":null,"owner":{"path":"/homes/me/work/api"},"owner_unknown":null,"last_activity_at":"2023-11-11T22:13:20Z","idle_days":3,"activity_unknown":null,"newest_file_at":null,"inspect":null},` +
-		`{"path":"/homes/me/loose/node_modules","allocated_bytes":268435456,"protected_by":null,"message":"Holds node_modules. Activity unknown: no project is known to own it.","files_only":false,"incomplete":false,` +
-		`"holds":["node_modules"],"tool":null,"owner":null,"owner_unknown":"no-owner","last_activity_at":null,"idle_days":null,"activity_unknown":null,"newest_file_at":null,"inspect":null}]},` +
+		`{"path":"/homes/me/loose/node_modules","allocated_bytes":268435456,"protected_by":null,"message":"Holds node_modules. Owner unknown: no project file found above it.","files_only":false,"incomplete":false,` +
+		`"holds":["node_modules"],"tool":null,"owner":null,"owner_unknown":"no-project-file","last_activity_at":null,"idle_days":null,"activity_unknown":null,"newest_file_at":null,"inspect":null}]},` +
 		`"build_output":{"total_count":1,"allocated_bytes":536870912,"protected_bytes":0,"truncated":false,"rows":[` +
 		`{"path":"/homes/me/work/shop","allocated_bytes":536870912,"protected_by":null,"message":"Holds dist. Last activity 2022-09-28.","files_only":false,"incomplete":false,` +
 		`"holds":["dist"],"tool":null,"owner":{"path":"/homes/me/work/shop"},"owner_unknown":null,"last_activity_at":"2022-09-28T22:13:20Z","idle_days":412,"activity_unknown":null,"newest_file_at":null,"inspect":null}]},` +
@@ -183,7 +191,8 @@ func TestJSON_Dev(t *testing.T) {
 		`"caches":{"total_count":1,"allocated_bytes":2147483648,"protected_bytes":2147483648,"truncated":false,"rows":[` +
 		`{"path":"/homes/me/.npm","allocated_bytes":2147483648,"protected_by":{"path":"/homes/me/.npm"},"message":"npm. Newest file 2023-11-05. The config protects ~/.npm.","files_only":false,"incomplete":false,` +
 		`"holds":["npm"],"tool":"npm","owner":null,"owner_unknown":null,"last_activity_at":null,"idle_days":null,"activity_unknown":null,"newest_file_at":"2023-11-05T22:13:20Z","inspect":null}]},` +
-		`"toolchains":{"total_count":0,"allocated_bytes":0,"protected_bytes":0,"truncated":false,"rows":[]},"maybe_unused":null},"warnings":[],"error":null}` + "\n"
+		`"toolchains":{"total_count":0,"allocated_bytes":0,"protected_bytes":0,"truncated":false,"rows":[]},"maybe_unused":{"stale_projects":{"total_count":1,"allocated_bytes":4831838208},` +
+		`"no_owner":{"total_count":1,"allocated_bytes":268435456},"protected":{"total_count":0,"allocated_bytes":0},"held_only_here_bytes":4026531840,"unsure":[]}},"warnings":[],"error":null}` + "\n"
 	out, stderr, code := diskmap(t, "dev", "--json")
 	if out != want || stderr != "" || code != 0 {
 		t.Errorf("exit code %d, stderr %q, printed\n%swant\n%s", code, stderr, out, want)
@@ -207,17 +216,17 @@ func TestDev_GivesNoAdvice(t *testing.T) {
 		entries = append(entries, entry)
 	}
 	reportable(t, "/homes/me", "", entries...)
-	bad := []string{"clean", "prune", "uninstall", "safe", "delete", "remove", "clear"}
+	bad := []string{"clean", "prune", "uninstall", "safe", "delete", "remove", "clear", "freed", "orphan", "unused"}
 	for _, row := range decoded(t, reported(t, "--all", "--json"))["data"].(map[string]any)["caches"].(map[string]any)["rows"].([]any) {
 		if command, ok := row.(map[string]any)["command"].(string); ok && !slices.Contains(bad, command) {
 			bad = append(bad, command)
 		}
 	}
-	if len(bad) != 7+7 {
+	if len(bad) != 10+7 {
 		t.Errorf("not every command is there: %q", bad)
 	}
 	for _, args := range [][]string{{"--all"}, {"--all", "--json"}} {
-		out := strings.ToLower(developed(t, args...))
+		out := notCalledUnused(developed(t, args...))
 		if n := strings.Count(out, "/go1.22.1\"") + strings.Count(out, "/go1.22.1\n"); n != 6 {
 			t.Errorf("%v: %d of 6 toolchains are in\n%s", args, n, out)
 		}
@@ -259,7 +268,8 @@ func TestDev_NothingFound(t *testing.T) {
 	}
 	const section = `{"total_count":0,"allocated_bytes":0,"protected_bytes":0,"truncated":false,"rows":[]}`
 	has(t, developed(t, "--json", data+"/current.db"), `"total":{"allocated_bytes":0,"shared_with_stores_bytes":0,"unsure":[]},"dependencies":`+section+`,"build_output":`+section+
-		`,"stores":`+section+`,"caches":`+section+`,"toolchains":`+section+`,"maybe_unused":null},"warnings":[{"code":"below-home","message":`+quoted(t, report.InventoryBelowHomeNote)+`}]`)
+		`,"stores":`+section+`,"caches":`+section+`,"toolchains":`+section+`,"maybe_unused":{"stale_projects":{"total_count":0,"allocated_bytes":0},"no_owner":{"total_count":0,"allocated_bytes":0},`+
+		`"protected":{"total_count":0,"allocated_bytes":0},"held_only_here_bytes":0,"unsure":[]}},"warnings":[{"code":"below-home","message":`+quoted(t, report.InventoryBelowHomeNote)+`}]`)
 }
 
 func TestDev_UnknownEvidence(t *testing.T) {
@@ -280,7 +290,7 @@ func TestDev_StoredRules(t *testing.T) {
 	}
 	budgeted(t, data, "")
 	has(t, developed(t, "--json"), `"rules":{"stale_days":1000}`)
-	if out := developed(t); strings.Contains(out, "[rules]") {
+	if out := developed(t); !strings.Contains(out, "[rules]") {
 		t.Errorf("printed\n%s", out)
 	}
 }
@@ -312,6 +322,66 @@ func TestDev_RefusesWhatReportRefuses(t *testing.T) {
 		report, text, _ := diskmap(t, append([]string{"report", "--json"}, strings.Fields(args)...)...)
 		if !strings.HasPrefix(args, "-") && args != "a b" && (stderr != text || strings.Replace(report, `"report"`, `"dev"`, 1) != out) {
 			t.Errorf("%s: printed\n%s%s, and report\n%s%s", args, out, stderr, report, text)
+		}
+	}
+}
+
+// notCalledUnused returns the text in lower case without the phrases that may say "unused".
+func notCalledUnused(s string) string {
+	return strings.NewReplacer("may be unused", "", "maybe_unused", "").Replace(strings.ToLower(s))
+}
+
+func TestDev_MaybeUnused(t *testing.T) {
+	const gone = `[{"name":"gone","read_error":true}]`
+	modules := func(gib float64, more ...string) string {
+		return gduFolder("node_modules", append(more, gduFile("x", gib, 1))...)
+	}
+	reportable(t, "/homes/me", "[protect]\npaths = [\"~/kept\", \"~/app/node_modules\"]\n",
+		gduFolder("shop", gduFile("package.json", 0, 412), modules(4, gone), gduFolder("dist", gduFile("x", 1, 1))),
+		gduFolder("app", gduFile("package.json", 0, 412), modules(8), gduFolder("dist", gduFile("x", 1, 1))),
+		gduFolder("api", gduFile("package.json", 0, 3), modules(16)),
+		gduFolder("loose", modules(1)), gduFolder("older", modules(1)), gduFolder("kept", modules(2)),
+		`[{"name":"closed","read_error":true},`+gduFolder("a", modules(64))+`]`)
+	want := `
+May be unused
+  This is only evidence, and nothing here says that any of it can go. Only
+  go.mod, package.json, Cargo.toml and pyproject.toml count as project files.
+  Dependencies and build output of 1 project idle for over 90 days: 5.0 GiB
+  2 folders with no project file found above them: 2.0 GiB
+  7.0 GiB of this is held only by these folders.
+  Unsure: some contents are missing from the scan.
+  Clones, snapshots and later changes can make that less.
+  Left out, because the config protects them or others of the same project: 3
+  folders, 11 GiB
+
+Stores, `
+	out := developed(t)
+	if !strings.Contains(out, want) {
+		t.Errorf("printed\n%swithout\n%s", out, want)
+	}
+	if hidden := "\n      64 GiB  ~/closed/a/node_modules\n              Holds node_modules. Owner unknown: a project file could be in\n              contents that the scan left out.\n"; !strings.Contains(out, hidden) {
+		t.Errorf("printed\n%swithout\n%s", out, hidden)
+	}
+	has(t, developed(t, "--json"), `"owner":null,"owner_unknown":"owner-not-seen","last_activity_at":null,"idle_days":null,"activity_unknown":null,`,
+		`"maybe_unused":{"stale_projects":{"total_count":1,"allocated_bytes":5368709120},"no_owner":{"total_count":2,"allocated_bytes":2147483648},`+
+			`"protected":{"total_count":3,"allocated_bytes":11811160064},"held_only_here_bytes":7516192768,"unsure":["incomplete"]}`)
+}
+
+func TestDev_DocsGiveNoAdvice(t *testing.T) {
+	for file, titles := range map[string][2]string{"../../README.md": {"\n### Developer tooling\n", "\n### "}, "../../docs/json.md": {"\n## dev\n", "\n## "}} {
+		docs, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, section, found := strings.Cut(string(docs), titles[0])
+		section, _, _ = strings.Cut(section, titles[1])
+		if !found {
+			t.Errorf("%s has no section on it", file)
+		}
+		for _, word := range []string{"unused", "orphan", "safe", "removed", "freed", "clean", "prune", "uninstall"} {
+			if strings.Contains(notCalledUnused(section), word) {
+				t.Errorf("%s: %q is in\n%s", file, word, section)
+			}
 		}
 	}
 }

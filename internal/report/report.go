@@ -63,6 +63,10 @@ const (
 	CheckFailed index.Unknown = "check-failed"
 	NotChecked  index.Unknown = "not-checked"
 	NoSpotlight index.Unknown = "not-supported"
+
+	// Only an inventory tells these from NoOwner.
+	OwnerNotSeen  index.Unknown = "owner-not-seen"
+	NoProjectFile index.Unknown = "no-project-file"
 )
 
 // Row is one line of a section. All build output of a project is one row, or in an inventory one
@@ -484,6 +488,8 @@ type node struct {
 	within                    bool // below a unit, or a .git
 	user                      bool // user data with everything below it
 	files                     bool // only the files directly in it are user data
+	hiding                    bool // a project file or .git directly in it could be missing
+	owning                    bool // it has a .git
 }
 
 // isUnit reports whether the name of a folder has an extension, as those of packages such as
@@ -521,7 +527,7 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search 
 			n.unit = isUnit(filepath.Base(name))
 		}
 		if strings.EqualFold(name, ".git") {
-			n.within, nodes[parent].unit = true, parent != 0
+			n.within, nodes[parent].unit, nodes[parent].owning = true, parent != 0, true
 		}
 		nodes[id] = n
 		return nil
@@ -535,6 +541,7 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search 
 		// Without those files, a repository or project looks like user data.
 		hidden := names == nil || slices.ContainsFunc(names, classify.Decisive)
 		nodes[dir].unclear, nodes[dir].unit = true, nodes[dir].unit || hidden
+		nodes[dir].hiding = nodes[dir].hiding || hidden
 		return nil
 	}); err != nil {
 		return err
@@ -551,7 +558,7 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search 
 			r.links = append(r.links, link{dev: f.Dev, ino: f.Ino, dir: f.Dir, allocated: f.Allocated, mtime: f.Mtime})
 		}
 		if strings.EqualFold(f.Name, ".git") {
-			nodes[f.Dir].unit = true
+			nodes[f.Dir].unit, nodes[f.Dir].owning = true, true
 		}
 		if f.Size > LargeFile {
 			large = append(large, f)
@@ -600,6 +607,9 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search 
 		r.dateLinks(large) // needs the links of all folders
 	}
 	r.countLinksOnce(nodes)
+	if r.inventory {
+		return r.splitUnowned(ctx, nodes, above)
+	}
 	if search != nil {
 		r.days, r.destinations = cmp.Or(search.Days, r.Rules.NASAfterDays), search.Destinations
 		return r.loadFiles(ctx, nodes, large)
@@ -860,6 +870,10 @@ func Reason(u index.Unknown) string {
 		return "no file has a usable time"
 	case NoOwner:
 		return "no project is known to own it"
+	case OwnerNotSeen:
+		return "a project file could be in contents that the scan left out"
+	case NoProjectFile:
+		return "no project file found above it"
 	case NoLargeFile:
 		return "no file over 100 MB to ask Spotlight about"
 	case NoDate:

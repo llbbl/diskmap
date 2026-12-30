@@ -14,13 +14,22 @@ type jsonDev struct {
 	Rules struct {
 		StaleDays int64 `json:"stale_days"`
 	} `json:"rules"`
-	Total        jsonDevTotal `json:"total"`
-	Dependencies jsonSection  `json:"dependencies"`
-	BuildOutput  jsonSection  `json:"build_output"`
-	Stores       jsonSection  `json:"stores"`
-	Caches       jsonSection  `json:"caches"`
-	Toolchains   jsonSection  `json:"toolchains"`
-	MaybeUnused  any          `json:"maybe_unused"` // always null for now
+	Total        jsonDevTotal    `json:"total"`
+	Dependencies jsonSection     `json:"dependencies"`
+	BuildOutput  jsonSection     `json:"build_output"`
+	Stores       jsonSection     `json:"stores"`
+	Caches       jsonSection     `json:"caches"`
+	Toolchains   jsonSection     `json:"toolchains"`
+	MaybeUnused  jsonMaybeUnused `json:"maybe_unused"`
+}
+
+// jsonMaybeUnused has counts of projects, and of folders in the other two.
+type jsonMaybeUnused struct {
+	StaleProjects     jsonTotal `json:"stale_projects"`
+	NoOwner           jsonTotal `json:"no_owner"`
+	Protected         jsonTotal `json:"protected"`
+	HeldOnlyHereBytes int64     `json:"held_only_here_bytes"`
+	Unsure            []string  `json:"unsure"`
 }
 
 type jsonDevTotal struct {
@@ -61,6 +70,14 @@ func (j *sections) dev(scanned jsonScanned) jsonDev {
 	if i.Clones {
 		data.Total.Unsure = append(data.Total.Unsure, unsureClones)
 	}
+	if j.err == nil {
+		var m report.MaybeUnused
+		m, j.err = j.r.MaybeUnused(j.ctx)
+		data.MaybeUnused = jsonMaybeUnused{totalJSON(m.Idle), totalJSON(m.NoProject), totalJSON(m.Protected), m.Held.Reclaimable, []string{}}
+		for _, cause := range m.Held.Causes {
+			data.MaybeUnused.Unsure = append(data.MaybeUnused.Unsure, causeCode(cause))
+		}
+	}
 	return data
 }
 
@@ -73,7 +90,7 @@ func devRow(row report.Row) jsonDevRow {
 	switch {
 	case row.Category != index.BuildOutput:
 		result.NewestFileAt = jsonTime(row.Newest)
-	case row.Unknown == report.NoOwner:
+	case row.Unowned():
 		result.OwnerUnknown = &row.Unknown
 	default:
 		result.Owner, result.LastActivityAt, result.ActivityUnknown = &result.jsonPath, jsonTime(row.Newest), orNull(row.Unknown)

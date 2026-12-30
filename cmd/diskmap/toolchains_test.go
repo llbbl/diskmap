@@ -97,11 +97,18 @@ Installed toolchains
      1.0 GiB  ~/sdk/go1.22.1
               go go1.22.1. Newest file 2023-10-15.
 
+May be unused
+  This is only evidence, and nothing here says that any of it can go. Only
+  go.mod, package.json, Cargo.toml and pyproject.toml count as project files.
+  Dependencies and build output of 2 projects idle for over 90 days: 3.0 GiB
+  3.0 GiB of this is held only by these folders.
+  Clones, snapshots and later changes can make that less.
+
 Stores, caches and toolchains are only looked for in their default places in
 your home folder. A tool can be set to use another one. Sizes are allocated
-space, not a promise of what would be freed. A file with hard links in several
-rows is in the size of each, but only once in the total of a section. This
-report changed nothing.
+space, not a promise of more free space. A file with hard links in several rows
+is in the size of each, but only once in the total of a section. This report
+changed nothing.
 `
 	if out := developed(t); out != want {
 		t.Errorf("printed\n%swant\n%s", out, want)
@@ -121,7 +128,7 @@ func TestJSON_Toolchains(t *testing.T) {
 			`{"path":"/homes/me/.local/share/uv/python/cpython-3.12.1-example","allocated_bytes":1073741824,"protected_by":null,"message":"uv cpython-3.12.1-example, 1 of 2 versions. Newest file 2023-10-15.",`+uv+
 			`"newest_file_at":"2023-10-15T22:13:20Z","inspect":null,"version":"cpython-3.12.1-example","version_count":2},`+
 			`{"path":"/homes/me/sdk/go1.22.1","allocated_bytes":536870912,"protected_by":{"path":"/homes/me/sdk/go1.22.1"},"message":"go go1.22.1. Newest file 2023-09-25. The config protects ~/sdk/go1.22.1.",`+golang+
-			`"newest_file_at":"2023-09-25T22:13:20Z","inspect":null,"version":"go1.22.1","version_count":1}]},"maybe_unused":null}`)
+			`"newest_file_at":"2023-09-25T22:13:20Z","inspect":null,"version":"go1.22.1","version_count":1}]},"maybe_unused":{"stale_projects":{"total_count":0,"allocated_bytes":0},"no_owner":{"total_count":0,"allocated_bytes":0},"protected":{"total_count":0,"allocated_bytes":0},"held_only_here_bytes":0,"unsure":[]}}`)
 }
 
 // This is what version 2 of the classification printed for files of 30 days ago. It called the old ones
