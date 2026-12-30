@@ -33,7 +33,7 @@ func (l *Live) Add(parent int64, name string, kind uint32) (int64, error) {
 func (l *Live) UserData(dir int64, filesOnly bool) bool {
 	l.c.classify()
 	n := &l.c.nodes[dir]
-	if n.has(tagged|inside|library|inGit|cacheFiles) || !n.has(inHome) || n.owner != 0 {
+	if n.has(tagged|inside|library|tooling|inGit|cacheFiles) || !n.has(inHome) || n.owner != 0 {
 		return false
 	}
 	// A repository above counts even without a project, because its contents only work together.

@@ -342,7 +342,7 @@ func TestReader_OldIndexHasUnknownCoverage(t *testing.T) {
 }
 
 func TestReader_LabelsChainAndReplaced(t *testing.T) {
-	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}, {2, 1, "a", 1}, {3, 2, "a", 1}, {4, 1, "b", 1}}, nil)
+	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}, {2, 1, "a", 1}, {3, 2, "a", 1}, {4, 1, "b", 1}, {5, 1, "c", 1}, {6, 1, "d", 1}}, nil)
 	old := openIndex(t, path)
 	if got, err := old.Labels(t.Context(), []int64{1, 2}); err != nil || len(got) != 0 {
 		t.Errorf("unclassified: %v, %v", got, err)
@@ -351,7 +351,7 @@ func TestReader_LabelsChainAndReplaced(t *testing.T) {
 		t.Error("replaced before it was classified")
 	}
 	if err := old.Classify(t.Context(), Classification{}, []Project{{Dir: 2, Kind: "go", LastActivity: time.Unix(5, 0)}, {Dir: 4, Kind: "git", Unknown: Undated}},
-		[]Tag{{Dir: 3, Kind: BuildOutput, Rule: "target"}}); err != nil {
+		[]Tag{{Dir: 3, Kind: BuildOutput, Rule: "target"}, {Dir: 5, Kind: Toolchain, Rule: "go"}, {Dir: 6, Kind: ToolData, Rule: "docker"}}); err != nil {
 		t.Fatal(err)
 	}
 	r := openIndex(t, path)
@@ -359,7 +359,7 @@ func TestReader_LabelsChainAndReplaced(t *testing.T) {
 		t.Errorf("Replaced = %v for the old file, %v for the new one", old.Replaced(), r.Replaced())
 	}
 	want := map[int64]Label{2: {Project: "go", LastActivity: time.Unix(5, 0)}, 3: {Tag: BuildOutput, Rule: "target"}}
-	if got, err := r.Labels(t.Context(), []int64{1, 2, 3}); err != nil || !maps.Equal(got, want) {
+	if got, err := r.Labels(t.Context(), []int64{1, 2, 3, 5, 6}); err != nil || !maps.Equal(got, want) {
 		t.Errorf("labels = %v, %v, want %v", got, err, want)
 	}
 	if got, err := r.Chain(t.Context(), 3); err != nil || !slices.Equal(got, []int64{1, 2, 3}) {

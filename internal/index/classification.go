@@ -23,7 +23,7 @@ import (
 //go:embed classification.sql
 var classificationSchema string
 
-const classificationVersion = 2
+const classificationVersion = 3
 
 // ErrUnclassified means that an index has no classification this version can read.
 var ErrUnclassified = errors.New("the index is not classified yet")
@@ -79,6 +79,10 @@ const (
 	ToolCache    TagKind = "cache"
 	UserData     TagKind = "user"
 	ManualReview TagKind = "review"
+
+	// Only an inventory shows these two. Unlike other kinds, they can have folders with tags inside.
+	Toolchain TagKind = "toolchain" // one installed version
+	ToolData  TagKind = "tool-data" // of a developer tool, and not known to be only a cache
 )
 
 // OwnFiles is the rule of a user data or cache folder that also has other things below it. The tag

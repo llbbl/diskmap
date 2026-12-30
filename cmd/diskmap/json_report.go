@@ -185,14 +185,21 @@ func reportJSON(ctx context.Context, req report.Request, all bool, problems []st
 		warnings = append(warnings, jsonMessage{codeRules, report.RulesNote + " " + classify.Command(req.Path)})
 	}
 	if r.BelowHome {
-		warnings = append(warnings, jsonMessage{codeBelowHome, report.BelowHomeNote})
+		note := report.BelowHomeNote
+		if req.Inventory {
+			note = report.InventoryBelowHomeNote
+		}
+		warnings = append(warnings, jsonMessage{codeBelowHome, note})
 	}
 
 	j := &sections{ctx: ctx, r: r, all: all}
 	result := envelope{Status: statusOK, Warnings: warnings}
-	if req.Files != nil {
+	switch {
+	case req.Files != nil:
 		result.Command, result.Data = "files", j.files(scanned)
-	} else {
+	case req.Inventory:
+		result.Command, result.Data = "dev", j.dev(scanned)
+	default:
 		result.Command, result.Data = "report", j.folders(scanned)
 	}
 	return result, j.err
