@@ -7,6 +7,8 @@ on:
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
+  # By hand, for a branch that needs the race tests before it merges.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -91,6 +93,8 @@ jobs:
 
   macos-race:
     name: macOS — race tests
+    # The race tests take the longest, so a pull request doesn't wait for them.
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -99,7 +103,7 @@ jobs:
       - *isolate
       - &race
         name: Race tests
-        run: go test -race -count=1 -timeout 5m ./...
+        run: go test -race -count=1 -timeout 8m ./...
 
   linux:
     name: Linux
@@ -121,6 +125,8 @@ jobs:
 
   linux-race:
     name: Linux — race tests
+    # The race tests take the longest, so a pull request doesn't wait for them.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

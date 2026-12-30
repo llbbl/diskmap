@@ -22,6 +22,8 @@ Run `just` to see all commands, `just test` while you work, and `just check` bef
 
 - `just vet` and all `just test` commands pass on what you add: `just test -run TestReports ./internal/tui`.
 - `just check` stops at the first step that fails and changes no source files. It doesn't include `tidy-check`.
+- CI runs the race tests on each push to `main`, not on pull requests. To run them for a branch first:
+  `gh workflow run CI --ref <branch>`, or `just test-race` locally.
 - The race detector needs cgo and a C compiler. On macOS, `xcode-select --install` has one.
 - The tests use made-up files in temporary folders. They never read your config.
 - `.github/scripts/e2e-linux.sh <binary>` runs a built diskmap on such files. It only works on Linux, and CI runs it there.
