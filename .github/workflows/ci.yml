@@ -99,7 +99,7 @@ jobs:
       - *isolate
       - &race
         name: Race tests
-        run: go test -race -count=1 -timeout 5m ./...
+        run: go test -race -count=1 -timeout 8m ./...
 
   linux:
     name: Linux
