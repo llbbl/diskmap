@@ -42,7 +42,7 @@ func setTimes(f *os.File, accessed, modified unix.Timespec) error {
 		buf = binary.NativeEndian.AppendUint64(buf, uint64(t.Sec))
 		buf = binary.NativeEndian.AppendUint64(buf, uint64(t.Nsec))
 	}
-	return attrCall(syscall.SYS_FSETATTRLIST, f, 0x400|0x1000, buf) // ATTR_CMN_MODTIME and ATTR_CMN_ACCTIME
+	return attrCall(syscall.SYS_FSETATTRLIST, f, attrlist{common: 0x400 | 0x1000}, 0, buf) // ATTR_CMN_MODTIME and ATTR_CMN_ACCTIME
 }
 
 // born is always 0, because APFS doesn't use the number of a deleted file again.
@@ -64,10 +64,10 @@ type attrlist struct {
 	common, volume, dir, file, ext uint32
 }
 
-func attrCall(call uintptr, f *os.File, attr uint32, buf []byte) error {
-	list := attrlist{count: 5, common: attr}
+func attrCall(call uintptr, f *os.File, list attrlist, options uintptr, buf []byte) error {
+	list.count = 5
 	_, _, errno := syscall.Syscall6(call, f.Fd(), uintptr(unsafe.Pointer(&list)),
-		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0, 0)
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), options, 0)
 	if errno != 0 {
 		return errno
 	}
@@ -76,13 +76,13 @@ func attrCall(call uintptr, f *os.File, attr uint32, buf []byte) error {
 
 func setCreated(f *os.File, at unix.Timespec) error {
 	buf := binary.NativeEndian.AppendUint64(nil, uint64(at.Sec))
-	return attrCall(syscall.SYS_FSETATTRLIST, f, 0x200, binary.NativeEndian.AppendUint64(buf, uint64(at.Nsec))) // ATTR_CMN_CRTIME
+	return attrCall(syscall.SYS_FSETATTRLIST, f, attrlist{common: 0x200}, 0, binary.NativeEndian.AppendUint64(buf, uint64(at.Nsec))) // ATTR_CMN_CRTIME
 }
 
 func hasACL(f *os.File) (bool, error) {
 	// The length of the reply, where the ACL is and how long, then the ACL. It has at most 128 entries.
 	buf := make([]byte, 8192)
-	err := attrCall(syscall.SYS_FGETATTRLIST, f, 0x400000, buf) // ATTR_CMN_EXTENDED_SECURITY
+	err := attrCall(syscall.SYS_FGETATTRLIST, f, attrlist{common: 0x400000}, 0, buf) // ATTR_CMN_EXTENDED_SECURITY
 	if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL) {
 		return false, nil
 	} else if err != nil {
@@ -94,4 +94,15 @@ func hasACL(f *os.File) (bool, error) {
 		return size != 0, nil
 	}
 	return binary.NativeEndian.Uint32(buf[at+entries:]) != 1<<32-1, nil // KAUTH_FILESEC_NOACL
+}
+
+// cloneID returns the number that a file shares with its clones on the same volume, or 0 if the volume has none.
+func cloneID(f *os.File) uint64 {
+	buf := make([]byte, 12) // the length of the reply, then the ID
+	// ATTR_CMNEXT_CLONEID is only valid with FSOPT_ATTR_CMN_EXTENDED.
+	err := attrCall(syscall.SYS_FGETATTRLIST, f, attrlist{ext: 0x100}, 0x20, buf)
+	if err != nil || binary.NativeEndian.Uint32(buf) != uint32(len(buf)) {
+		return 0
+	}
+	return binary.NativeEndian.Uint64(buf[4:])
 }

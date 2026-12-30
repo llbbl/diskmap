@@ -11,13 +11,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/doctor"
+	"github.com/llbbl/diskmap/internal/duplicates"
 	"github.com/llbbl/diskmap/internal/history"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/moves"
@@ -361,6 +364,9 @@ func TestJSON_FixedValues(t *testing.T) {
 
 		{scanSource(t), "walk"}, {importSource(t), "gdu"},
 		{strings.Join(heldNames(t), " "), "__pycache__ build dist next node_modules target venv"},
+		{strings.Join(slices.Compact(slices.Sorted(maps.Values(classify.CachePaths()))), " "), "bun cargo go-build go-mod gradle npm nuget pnpm poetry-envs uv"},
+		{strings.Join(slices.Sorted(maps.Values(classify.ToolDataPaths())), " "), "docker simulators virtualenvs xcode-derived"},
+		{strings.Join(slices.Sorted(maps.Values(classify.ToolchainPaths())), " "), "go nvm pyenv rbenv rustup uv"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)
@@ -438,6 +444,14 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"apply", "Warnings, ", codeStaged, "staged-copy"},
 		{"apply", "Warnings, ", codeHalfRemoved, "copy-incomplete"},
 		{"duplicates", "| `compared_by` |", bySize, "size"},
+		{"duplicates", "| `compared_by` |", byContents, "contents"},
+		{"duplicates", "| `changed_since_scan` |", string(duplicates.Stale), "changed-since-scan"},
+		{"duplicates", "| `in_cloud` |", string(duplicates.InCloud), "in-cloud"},
+		{"duplicates", "| `unreadable` |", string(duplicates.Unread), "unreadable"},
+		{"duplicates", "- `space`: ", causeCode(duplicates.CauseClones), "clones-unknown"},
+		{"duplicates", "- `space`: ", causeCode(duplicates.CausePartial), "partial"},
+		{"duplicates", "- `space`: ", causeCode(index.CauseThin), "thin-files"},
+		{"duplicates", "Warnings: ", codeUnprotected, "protection-unchecked"},
 		{"present", "| `compared_by` |", bySizeAndTime, "size-and-time"},
 		{"present", "`compared_by` is ", byContents, "contents"},
 		{"present", "- `problem`: ", string(present.Away), "destination-unavailable"},
@@ -470,10 +484,28 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"present", "`destination-changed` ", string(present.Incomplete), "destination-incomplete"},
 		{"present", "`internal-incomplete` ", string(present.InternalGaps), "internal-incomplete"},
 		{"present", "`internal-incomplete` ", string(present.NotScanned), "mirror-not-scanned"},
+		{"dev", "`unsure` lists ", causeCode(index.CauseIncomplete), "incomplete"},
+		{"dev", "`unsure` lists ", causeCode(index.CauseNotRecorded), "not-recorded"},
+		{"dev", "`unsure` lists ", unsureClones, "clones-unknown"},
+		{"dev", "- `owner`: ", string(report.NoOwner), "no-owner"},
 		{"prune", "Warnings: ", codeOverBudget, "over-budget"},
 		{"prune", "Warnings: ", codeLeftovers, "scan-leftovers"},
 		{"prune", "Warnings: ", codePlans, "plans-unchecked"},
 		{"prune", "`saved_plans` means nothing", codeNote, "note"},
+		{"timemachine", "| `mode` |", modePaths, "paths"},
+		{"timemachine", "| `mode` |", modeKnown, "known"},
+		{"timemachine", "- `status`: ", string(doctor.BackupIncluded), "included"},
+		{"timemachine", "- `status`: ", string(doctor.BackupExcluded), "excluded"},
+		{"timemachine", "- `status`: ", string(doctor.BackupUnknown), "unknown"},
+		{"timemachine", "| `missing` |", string(doctor.ReasonMissing), "missing"},
+		{"timemachine", "| `not-connected` |", string(doctor.ReasonNotConnected), "not-connected"},
+		{"timemachine", "| `no-answer` |", string(doctor.ReasonNoAnswer), "no-answer"},
+		{"timemachine", "| `unreadable` |", string(doctor.ReasonUnreadable), "unreadable"},
+		{"timemachine", "| `tool-failed` |", string(doctor.ReasonToolFailed), "tool-failed"},
+		{"timemachine", "| `unmatched` |", string(doctor.ReasonUnmatched), "unmatched"},
+		{"timemachine", "On Linux ", string(doctor.ReasonNotSupported), "not-supported"},
+		{"timemachine", "On Linux ", codeNotSupported, "not-supported"},
+		{"timemachine", "`status` of the envelope", codeRecord, "record-problem"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)
