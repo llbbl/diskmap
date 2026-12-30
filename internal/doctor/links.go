@@ -205,10 +205,12 @@ func (l *linkChecker) look(path string) {
 	}
 	gone := l.driveOf(path, full, anyDepth) != here
 	if !gone && walk.Gone(err) {
-		if gone, err = l.throughLink(path, full); err != nil {
+		on, err := l.throughLink(path, full)
+		if err != nil {
 			l.unreadable(err)
 			return
 		}
+		gone = on != here
 	} else if !gone && !errors.Is(err, syscall.ELOOP) {
 		l.unreadable(err)
 		return
@@ -228,19 +230,19 @@ func absolute(path, target string) string {
 	return filepath.Join(filepath.Dir(path), target)
 }
 
-// throughLink reports whether the last symlink on the way to target leads to a drive that is not connected.
+// throughLink returns the state of the drive that the last symlink on the way to target leads to.
 // It doesn't look for a further one behind that.
-func (l *linkChecker) throughLink(link, target string) (bool, error) {
+func (l *linkChecker) throughLink(link, target string) (state, error) {
 	for at := target; at != "/"; at = filepath.Dir(at) {
 		to, err := ask(l.Timeout, func() (string, error) { return l.Readlink(at) })
 		if errors.Is(err, errTimeout) {
-			return false, err
+			return silent, err
 		}
 		if err == nil {
-			return l.driveOf(link, filepath.Join(absolute(at, to), strings.TrimPrefix(target, at)), anyDepth) != here, nil
+			return l.driveOf(link, filepath.Join(absolute(at, to), strings.TrimPrefix(target, at)), anyDepth), nil
 		}
 	}
-	return false, nil
+	return here, nil
 }
 
 func (l *linkChecker) unreadable(err error) {

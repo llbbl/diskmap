@@ -342,7 +342,7 @@ func TestReader_OldIndexHasUnknownCoverage(t *testing.T) {
 }
 
 func TestReader_LabelsChainAndReplaced(t *testing.T) {
-	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}, {2, 1, "a", 1}, {3, 2, "a", 1}, {4, 1, "b", 1}}, nil)
+	path := buildPath(t, t.TempDir(), []Dir{{1, 0, "/r", 1}, {2, 1, "a", 1}, {3, 2, "a", 1}, {4, 1, "b", 1}, {5, 1, "c", 1}, {6, 1, "d", 1}}, nil)
 	old := openIndex(t, path)
 	if got, err := old.Labels(t.Context(), []int64{1, 2}); err != nil || len(got) != 0 {
 		t.Errorf("unclassified: %v, %v", got, err)
@@ -351,7 +351,7 @@ func TestReader_LabelsChainAndReplaced(t *testing.T) {
 		t.Error("replaced before it was classified")
 	}
 	if err := old.Classify(t.Context(), Classification{}, []Project{{Dir: 2, Kind: "go", LastActivity: time.Unix(5, 0)}, {Dir: 4, Kind: "git", Unknown: Undated}},
-		[]Tag{{Dir: 3, Kind: BuildOutput, Rule: "target"}}); err != nil {
+		[]Tag{{Dir: 3, Kind: BuildOutput, Rule: "target"}, {Dir: 5, Kind: Toolchain, Rule: "go"}, {Dir: 6, Kind: ToolData, Rule: "docker"}}); err != nil {
 		t.Fatal(err)
 	}
 	r := openIndex(t, path)
@@ -359,7 +359,7 @@ func TestReader_LabelsChainAndReplaced(t *testing.T) {
 		t.Errorf("Replaced = %v for the old file, %v for the new one", old.Replaced(), r.Replaced())
 	}
 	want := map[int64]Label{2: {Project: "go", LastActivity: time.Unix(5, 0)}, 3: {Tag: BuildOutput, Rule: "target"}}
-	if got, err := r.Labels(t.Context(), []int64{1, 2, 3}); err != nil || !maps.Equal(got, want) {
+	if got, err := r.Labels(t.Context(), []int64{1, 2, 3, 5, 6}); err != nil || !maps.Equal(got, want) {
 		t.Errorf("labels = %v, %v, want %v", got, err, want)
 	}
 	if got, err := r.Chain(t.Context(), 3); err != nil || !slices.Equal(got, []int64{1, 2, 3}) {
@@ -642,8 +642,8 @@ func TestEachSameSize_OnlyRegularFilesThatShareTheirSize(t *testing.T) {
 		{Dir: 1, Name: "device", Mode: unix.S_IFCHR},
 	})
 	r := openIndex(t, path)
-	b, a := Sized{4, 20, "b", 2, 1<<64 - 1}, Sized{4, 20, "a", 2, 1<<64 - 1}
-	w, x, y, z := Sized{2, 9, "w", 0, 0}, Sized{1, 9, "x", 1, 4}, Sized{3, 9, "y\xff", 1, 5}, Sized{4, 9, "z", 1, 5}
+	b, a := Sized{4, 20, "b", 2, 1<<64 - 1, 7}, Sized{4, 20, "a", 2, 1<<64 - 1, 7}
+	w, x, y, z := Sized{2, 9, "w", 0, 0, 7}, Sized{1, 9, "x", 1, 4, 7}, Sized{3, 9, "y\xff", 1, 5, 7}, Sized{4, 9, "z", 1, 5, 7}
 	for _, tc := range []struct {
 		folders []int64
 		empty   int64
