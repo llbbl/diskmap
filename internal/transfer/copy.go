@@ -39,6 +39,7 @@ type node struct {
 	flags    uint32
 	target   string // of a link
 	children []*node
+	recorded *moves.File // from Job.Only, or nil
 
 	sum   [sha256.Size]byte
 	attrs map[string][sha256.Size]byte
@@ -52,6 +53,22 @@ func kindName(kind uint32) moves.FileKind {
 }
 
 func (n *node) kind() moves.FileKind { return kindName(kindOf(&n.st)) }
+
+// asked is what the copy should have, apart from its size and contents.
+func (n *node) asked() moves.File {
+	if n.recorded != nil {
+		return *n.recorded
+	}
+	return n.file()
+}
+
+// group is the same for all names that should be hard links of each other in the copy.
+func (n *node) group() fileID {
+	if n.recorded != nil {
+		return fileID{n.recorded.Dev, n.recorded.Ino}
+	}
+	return idOf(&n.st)
+}
 
 func (n *node) each(do func(*node)) {
 	do(n)
@@ -105,27 +122,46 @@ type lister struct {
 	files  bool   // only the regular files directly in it
 	avoid  fileID // a folder that must not be in it
 	dev    uint64
-	links  map[fileID]int // names of each file or link
-	shares                // only for match
+	links  map[fileID]int         // names of each file or link
+	only   map[string]*moves.File // what wasn't found yet of Job.Only, by path, or nil
+	groups map[fileID]int         // names of each file or link in the copy, if that is from Job.Only
+	shares                        // only for match
 
 	top     *node
 	regular int
 	need    int64 // the room for a copy, with holes in files filled
 }
 
-func list(ctx context.Context, dir *os.File, files bool, avoid fileID) (*lister, error) {
+func list(ctx context.Context, dir *os.File, files bool, avoid fileID, only map[string]*moves.File) (*lister, error) {
 	st, err := fstat(dir)
 	if err != nil {
 		return nil, err
 	}
-	l := &lister{ctx: ctx, files: files, avoid: avoid, dev: uint64(st.Dev), links: map[fileID]int{}, top: &node{path: ".", st: st}}
+	l := &lister{ctx: ctx, files: files, avoid: avoid, dev: uint64(st.Dev), links: map[fileID]int{}, only: only, groups: map[fileID]int{},
+		top: &node{path: ".", st: st}}
+	if !files && !l.pick(l.top) {
+		return nil, errors.New("the list of the move doesn't have the folder itself")
+	}
 	if err := l.add(dir, "", l.top); err != nil {
 		return nil, err
 	}
 	if err := l.read(dir, l.top); err != nil {
 		return nil, err
 	}
+	if len(l.only) > 0 {
+		return nil, fmt.Errorf("%q is in the list of the move, but it is missing, or the folder that it is in isn't in the list", slices.Min(slices.Collect(maps.Keys(l.only))))
+	}
 	return l, l.enclosed()
+}
+
+// pick reports whether n is to be copied, and notes what Job.Only says about it.
+func (l *lister) pick(n *node) bool {
+	if l.only == nil {
+		return true
+	}
+	n.recorded = l.only[n.path]
+	delete(l.only, n.path)
+	return n.recorded != nil
 }
 
 // enclosed returns an error if a file has a name that isn't in the list.
@@ -138,9 +174,13 @@ func (l *lister) enclosed() (err error) {
 	return err
 }
 
-// linked counts the names that share their file or link with another name.
+// linked counts the names that share their file or link with another name in the copy.
 func (l *lister) linked() (n int) {
-	for _, count := range l.links {
+	names := l.links
+	if l.only != nil {
+		names = l.groups
+	}
+	for _, count := range names {
 		if count > 1 {
 			n += count
 		}
@@ -158,10 +198,16 @@ func (l *lister) read(dir *os.File, in *node) error {
 			return err
 		}
 		n := &node{path: filepath.Join(in.path, name), name: name}
+		if !l.pick(n) {
+			continue
+		}
 		if n.st, err = lstatAt(dir, name); err != nil {
 			return fmt.Errorf("%q: %w", n.path, err)
 		}
 		if l.files && n.kind() != moves.Regular {
+			if n.recorded != nil {
+				return fmt.Errorf("%q is in the list of single files, but it isn't one", n.path)
+			}
 			continue
 		}
 		if err := l.add(dir, name, n); err != nil {
@@ -200,6 +246,8 @@ func (l *lister) add(dir *os.File, name string, n *node) (err error) {
 		return errors.New("it is the destination")
 	case n.kind() == "":
 		return errors.New("it is a socket, pipe or device")
+	case n.recorded != nil && n.recorded.Kind != n.kind():
+		return fmt.Errorf("it is a %s, but a %s in the list of the move", n.kind(), n.recorded.Kind)
 	}
 	if n.created, n.flags, err = details(fd(dir), name, &n.st); err != nil {
 		return err
@@ -222,8 +270,13 @@ func (l *lister) add(dir *os.File, name string, n *node) (err error) {
 	if n.kind() == moves.Regular {
 		l.regular++
 	}
-	id := idOf(&n.st)
-	if l.links[id]++; l.links[id] == 1 {
+	id, names := idOf(&n.st), l.links
+	names[id]++
+	if n.recorded != nil {
+		id, names = n.group(), l.groups
+		names[id]++
+	}
+	if names[id] == 1 {
 		l.need += max(n.st.Size, n.st.Blocks*512)
 		if l.need < 0 { // it overflowed
 			l.need = math.MaxInt64
@@ -284,11 +337,24 @@ func (j Job) openWay(way []string) (*os.File, error) {
 }
 
 func (j Job) list(ctx context.Context) (*os.File, *lister, error) {
+	var only map[string]*moves.File
+	if j.Only != nil {
+		only = make(map[string]*moves.File, len(j.Only))
+		for i := range j.Only {
+			f := &j.Only[i]
+			if only[f.Path] != nil {
+				return nil, nil, fmt.Errorf("%q is twice in the list of the move", f.Path)
+			} else if f.Ino == 0 { // which would make all such files hard links of each other
+				return nil, nil, fmt.Errorf("the list of the move can't tell %q from another file", f.Path)
+			}
+			only[f.Path] = f
+		}
+	}
 	dir, err := j.openSource()
 	if err != nil {
 		return nil, nil, err
 	}
-	l, err := list(ctx, dir, j.Kind == plan.Files, fileID{j.Dev, j.Ino})
+	l, err := list(ctx, dir, j.Kind == plan.Files, fileID{j.Dev, j.Ino}, only)
 	if err != nil {
 		shut(dir)
 		return nil, nil, err
@@ -372,7 +438,7 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	}
 	j.hook("flushed", "")
 
-	made, err := list(ctx, top, false, fileID{})
+	made, err := list(ctx, top, false, fileID{}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("check the copy: %w", err)
 	}
@@ -402,7 +468,7 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 		}
 	})
 	// An item can change after it was read back, while the others still are.
-	after, err := list(ctx, top, false, fileID{})
+	after, err := list(ctx, top, false, fileID{}, nil)
 	if err == nil {
 		err = same(made.top, after.top, false)
 	}
@@ -470,17 +536,35 @@ func (c *copier) item(in, out *os.File, n *node) error {
 	if n.kind() == moves.Folder {
 		return c.subfolder(in, out, n)
 	}
-	if first, ok := c.copied[idOf(&n.st)]; ok {
+	if first, ok := c.copied[n.group()]; ok {
+		if idOf(&first.st) != idOf(&n.st) {
+			if err := c.alike(in, first, n); err != nil {
+				return err
+			}
+		}
 		n.sum, n.attrs, n.acl, n.made = first.sum, first.attrs, first.acl, first.made
 		return c.hardLink(first, out, n)
 	}
-	if n.st.Nlink > 1 {
-		c.copied[idOf(&n.st)] = n
+	if n.st.Nlink > 1 || n.recorded != nil {
+		c.copied[n.group()] = n
 	}
 	if n.kind() == moves.Link {
 		return c.link(in, out, n)
 	}
 	return c.regular(in, out, n)
+}
+
+// alike reads n and returns an error if it can't become a hard link of first, which is another file in the source.
+func (c *copier) alike(in *os.File, first, n *node) error {
+	alone := *c
+	alone.copied = map[fileID]*node{} // or else original would take n for one that was read
+	if err := alone.original(in, n); err != nil {
+		return err
+	}
+	if n.kind() != first.kind() || n.sum != first.sum || !maps.Equal(n.attrs, first.attrs) {
+		return fmt.Errorf("it was a hard link of %q, but now they differ", first.path)
+	}
+	return nil
 }
 
 func (c *copier) subfolder(in, out *os.File, n *node) error {
@@ -550,7 +634,7 @@ func (c *copier) noted(dir *os.File, n *node) error {
 }
 
 func (c *copier) link(in, out *os.File, n *node) error {
-	if err := unix.Symlinkat(n.target, fd(out), n.name); err != nil {
+	if err := unix.Symlinkat(n.asked().Target, fd(out), n.name); err != nil {
 		return err
 	}
 	to, err := openLink(out, n.name)
@@ -670,18 +754,18 @@ func finish(in, out *os.File, n *node) (err error) {
 		}
 	}
 	// A destination may refuse the owner, permissions and creation time. The check notes what is missing.
-	mode := uint32(n.st.Mode) & 0o7777
-	_, posix := n.attrs["system.posix_acl_access"]
-	if chown(out, int(n.st.Uid), int(n.st.Gid)) != nil || n.acl || posix {
+	as := n.asked()
+	mode := as.Mode
+	if chown(out, int(as.UID), int(as.GID)) != nil || n.losesACL() {
 		mode = narrowed(mode)
 	}
 	if n.kind() != moves.Link {
 		_ = unix.Fchmod(fd(out), mode)
 	}
-	if err := walk.Retry(func() error { return setTimes(out, n.st.Atim, n.st.Mtim) }); err != nil {
+	if err := walk.Retry(func() error { return setTimes(out, n.st.Atim, unix.NsecToTimespec(as.Mtime)) }); err != nil {
 		return fmt.Errorf("set the time: %w", err)
 	}
-	_ = setCreated(out, n.created)
+	_ = setCreated(out, unix.NsecToTimespec(as.Created))
 	if n.kind() == moves.Link {
 		return nil // flushed with its folder
 	}
@@ -689,6 +773,19 @@ func finish(in, out *os.File, n *node) (err error) {
 		return fmt.Errorf("flush: %w", err)
 	}
 	return nil
+}
+
+const posixACL = "system.posix_acl_access"
+
+// losesACL reports whether the permissions can belong to an ACL that the copy won't have. The ACL of a recorded item is
+// in Lost if the source didn't keep it. A POSIX ACL that the source has can be the recorded one or newer, and counts
+// either way.
+func (n *node) losesACL() bool {
+	if _, posix := n.attrs[posixACL]; posix || n.recorded == nil {
+		return posix || n.acl
+	}
+	lost := strings.Split(n.recorded.Lost, ", ")
+	return slices.Contains(lost, "ACL") || slices.Contains(lost, posixACL)
 }
 
 // narrowed returns the permissions for a copy that may get another owner or group, or loses an ACL. The
@@ -783,7 +880,7 @@ func (v *verifier) item(want, got *node, dir *os.File) error {
 	switch {
 	case want.kind() != got.kind():
 		return differs("kind")
-	case want.target != got.target:
+	case want.asked().Target != got.target:
 		return differs("link target")
 	case want.kind() == moves.Regular && want.st.Size != got.st.Size:
 		return differs("size")
@@ -839,7 +936,8 @@ func (v *verifier) item(want, got *node, dir *os.File) error {
 
 // metadata compares everything but the contents. f is the open copy, or nil for a link without attributes.
 func (v *verifier) metadata(want, got *node, f *os.File) error {
-	a, b := idOf(&want.st), idOf(&got.st)
+	as := want.asked()
+	a, b := want.group(), idOf(&got.st)
 	if to, ok := v.to[a]; ok && to != b {
 		return fmt.Errorf("%q is no longer a hard link", want.path)
 	}
@@ -847,7 +945,7 @@ func (v *verifier) metadata(want, got *node, f *os.File) error {
 		return fmt.Errorf("%q and another file became the same one", want.path)
 	}
 	v.to[a], v.from[b] = b, a
-	if apart(want.st.Mtim, got.st.Mtim) {
+	if apart(unix.NsecToTimespec(as.Mtime), got.st.Mtim) {
 		return fmt.Errorf("%q has another modification time", want.path)
 	}
 	var lost []string
@@ -871,13 +969,13 @@ func (v *verifier) metadata(want, got *node, f *os.File) error {
 	if want.acl {
 		lost = append(lost, "ACL") // never copied, because its users and groups can differ there
 	}
-	if want.st.Uid != got.st.Uid || want.st.Gid != got.st.Gid {
+	if as.UID != got.st.Uid || as.GID != got.st.Gid {
 		lost = append(lost, "owner")
 	}
-	if want.kind() != moves.Link && want.st.Mode != got.st.Mode {
+	if want.kind() != moves.Link && as.Mode != uint32(got.st.Mode)&0o7777 {
 		lost = append(lost, "permissions")
 	}
-	if want.created != (unix.Timespec{}) && apart(want.created, got.created) {
+	if as.Created != 0 && apart(unix.NsecToTimespec(as.Created), got.created) {
 		lost = append(lost, "creation time")
 	}
 	if want.flags&^got.flags != 0 {
