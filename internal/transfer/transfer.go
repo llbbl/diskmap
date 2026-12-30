@@ -81,6 +81,7 @@ var (
 	noCache     = uncached
 	writeLine   = (*os.File).WriteString
 	rename      = renameNew
+	renameOver  = unix.Renameat
 	sameVolume  = func(a, b uint64) bool { return a == b }
 	forget      = invalidate
 	flushOne    = func(f *os.File, drive bool) error {
