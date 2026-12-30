@@ -242,13 +242,31 @@ func (m *model) applyKey(key string) tea.Cmd {
 	case key == "enter":
 		return m.checkPlan(v.files[v.at].Path)
 	}
-	if m.scrollIn(key, &v.skip, len(m.savedPlanRow(v.at))) {
-		return nil
-	}
-	if to, ok := move(key, v.at, len(v.files), m.pageStep()); ok && to != v.at {
-		v.at, v.skip = to, 0
-	}
+	m.moveInList(key, &v.at, &v.skip, len(v.files), m.savedPlanRow)
 	return nil
+}
+
+// moveInList moves the cursor at in a list of n rows, or skip within the selected row if that doesn't fit.
+func (m *model) moveInList(key string, at, skip *int, n int, row func(int) []string) {
+	if m.scrollIn(key, skip, len(row(*at))) {
+		return
+	}
+	if to, ok := move(key, *at, n, m.pageStep()); ok && to != *at {
+		*at, *skip = to, 0
+	}
+}
+
+// listLines returns the lines of such a list, and which one to keep visible.
+func (m *model) listLines(at, skip, n int, row func(int) []string) (lines []string, focus int) {
+	from, to := 0, 0
+	for i := range n {
+		block := row(i)
+		if i == at {
+			from, to = len(lines), len(lines)+len(block)
+		}
+		lines = append(lines, withCursor(block, i == at, false)...)
+	}
+	return lines, m.focus(skip, from, to)
 }
 
 // applyAgain repeats the check, or reads the list again. During a copy or removal it does neither.
@@ -286,15 +304,8 @@ func (m *model) applyView() (lines []string, focus int, hints string) {
 	case len(v.files) == 0:
 		return m.wrap("No saved plans yet.", "To save one, press p on the report and then s."), -1, hints
 	}
-	from, to := 0, 0
-	for i := range v.files {
-		row := m.savedPlanRow(i)
-		if i == v.at {
-			from, to = len(lines), len(lines)+len(row)
-		}
-		lines = append(lines, withCursor(row, i == v.at, false)...)
-	}
-	return lines, m.focus(v.skip, from, to), "esc back  ↑↓ move  enter check  r read again  ? help  q quit"
+	lines, focus = m.listLines(v.at, v.skip, len(v.files), m.savedPlanRow)
+	return lines, focus, "esc back  ↑↓ move  enter check  r read again  ? help  q quit"
 }
 
 // savedPlanRow is one line, and more below it if the row is selected.

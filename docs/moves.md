@@ -175,6 +175,8 @@ diskmap back <move ID>                    # check it and print the approval code
 diskmap back <move ID> --approve <code>   # copy it back
 ```
 
+[The viewer](interactive.md) can do this too, without the ID and the code: press `m` on the report.
+
 - The archived copy stays as it is, and the record keeps the move as `returned`. A new plan can offer the folder again. To
   keep it where it is now, [protect](#protect-files-and-projects) it.
 - Only the recorded files are copied, first to `.diskmap-staging` in the folder above the original place. The copy is read back,
