@@ -2,6 +2,7 @@
 package doctor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -40,8 +41,9 @@ type Volume = mount.Volume
 
 // Location is a path after its links are resolved.
 type Location struct {
-	Path   string
-	Device uint64
+	Path          string
+	Device, Inode uint64
+	Links         uint64 // how many names a file has, 0 for anything else
 }
 
 // Probes holds every question doctor asks the system. None of them may change anything.
@@ -58,6 +60,8 @@ type Probes struct {
 	FullDiskAccess func() error
 	Readlink       func(path string) (string, error)
 	Follow         func(path string) error // looks up what path leads to
+	// Excluded returns the property list in which Time Machine says which of the absolute paths it excludes.
+	Excluded func(ctx context.Context, paths []string) ([]byte, error)
 }
 
 const (
