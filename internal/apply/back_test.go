@@ -127,7 +127,7 @@ func TestBack(t *testing.T) {
 		}}, BackNoCopy, []string{"so keep that folder", "Run diskmap apply on its plan and approve it"}},
 		"staging folder after a removal": {plan.Folder, []change{done, func(w *world, id, _, copy string) {
 			must(w.t, os.RemoveAll(copy), os.MkdirAll(w.drive+"/.diskmap-staging/"+id, 0o700))
-		}}, BackNoCopy, []string{"so keep that folder", "can't finish it after a removal began"}},
+		}}, BackNoCopy, []string{"so keep that folder", "can't finish it after a removal or a copy back began"}},
 
 		"not enough room": {plan.Folder, []change{done, func(w *world, _, _, _ string) { w.volume.Free = plan.Margin + 1 }}, BackNoRoom,
 			[]string{"it needs at least 3 B, and 1.0 GiB must be left"}},
@@ -164,8 +164,11 @@ func TestBack(t *testing.T) {
 					t.Errorf("%q is not in\n%s", want, said)
 				}
 			}
-			if !strings.Contains(said, "this check changed nothing.\n") && !strings.Contains(said, "This check changed nothing.\n") {
+			if !strings.HasSuffix(said, "\nThis check changed nothing.\n") || strings.Contains(said, "\nApproval code: "+b.Code+"\n") != (tc.codes == "") {
 				t.Errorf("said\n%s", said)
+			}
+			if (len(b.Code) == 12 && b.Next == RunCopy) != (tc.codes == "") || tc.codes != "" && b.Next+b.Code != "" {
+				t.Errorf("next %q, code %q", b.Next, b.Code)
 			}
 		})
 	}

@@ -592,13 +592,14 @@ func TestUnrecorded(t *testing.T) {
 		seen   int
 		note   string
 	}{
-		"both are recorded":   {func(w *world) {}, 0, two},
-		"nothing is":          {func(w *world) { w.forgetMoves() }, 2, ""},
-		"one was given up":    {func(w *world) { w.change(w.moves()[0].ID, moves.Failed) }, 1, one},
-		"a removal began":     {func(w *world) { w.change(w.moves()[0].ID, moves.Removing) }, 0, two},
-		"one was copied back": {func(w *world) { w.returns(true, w.moves()[0].ID) }, 1, one},
-		"a copy back began":   {func(w *world) { w.returns(false, w.moves()[0].ID) }, 1, one},
-		"another volume":      {func(w *world) { w.volume.UUID = "U-2" }, 2, ""},
+		"both are recorded":                  {func(w *world) {}, 0, two},
+		"nothing is":                         {func(w *world) { w.forgetMoves() }, 2, ""},
+		"one was given up":                   {func(w *world) { w.change(w.moves()[0].ID, moves.Failed) }, 1, one},
+		"a removal began":                    {func(w *world) { w.change(w.moves()[0].ID, moves.Removing) }, 0, two},
+		"one was copied back":                {func(w *world) { w.returns(true, w.moves()[0].ID) }, 1, one},
+		"a copy back began":                  {func(w *world) { w.began(w.moves()[0]) }, 0, one + " Left out, because a copy back there isn't finished. Finish it first with diskmap back "},
+		"a copy back left no staging folder": {func(w *world) { w.returns(false, w.moves()[0].ID) }, 1, one},
+		"another volume":                     {func(w *world) { w.volume.UUID = "U-2" }, 2, ""},
 		"no record can be read": {func(w *world) {
 			for _, dir := range []string{w.data, w.base + "/conf"} {
 				must(w.t, os.WriteFile(dir+"/moves.db", []byte("x"), 0o600))
