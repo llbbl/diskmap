@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/moves"
 	"github.com/llbbl/diskmap/internal/plan"
@@ -32,7 +33,8 @@ type Line struct {
 
 var errNoLastUse = errors.New("apply is not available on this system, because it has no last-use dates to plan from. Nothing was copied or removed")
 
-// NewRequest reads the plan at path as it is now, or refuses if lastUsed is nil. The text of its error is safe to print.
+// NewRequest reads the plan at path and the memory limit in the config as they are now, or refuses if lastUsed is nil.
+// The text of its error is safe to print.
 func NewRequest(ctx context.Context, path string, lastUsed report.LastUsed, volume func(root string) (mount.Volume, error)) (Request, error) {
 	if lastUsed == nil {
 		return Request{}, errNoLastUse
@@ -45,17 +47,30 @@ func NewRequest(ctx context.Context, path string, lastUsed report.LastUsed, volu
 	if err != nil {
 		return Request{}, Explain(ctx, "the check was stopped, and nothing was copied or removed", err)
 	}
-	return Request{File: file, Home: home, LastUsed: lastUsed, Volume: volume}, nil
+	limit, err := config.MemoryLimit()
+	if err != nil {
+		limit = 1 // the check or the run fails on the same config, and says what that means for it
+	}
+	return Request{File: file, Home: home, LastUsed: lastUsed, Volume: volume, MemoryLimit: limit}, nil
 }
 
 // Earlier warns about the record of moves and lists what earlier runs left unfinished, and what is or was copied back,
-// which Removals doesn't have.
+// which Removals doesn't have. If there is a FinishCode, the last line has it.
 func (c Checked) Earlier(home string) []Line {
 	back := slices.DeleteFunc(slices.Clone(c.Before), func(m moves.Move) bool { return m.ReturningAt == 0 })
-	return slices.Concat(Warnings(c.Notes),
+	lines := slices.Concat(Warnings(c.Notes),
 		ListMoves(home, "Interrupted. A run finishes these, or cleans up if the originals pass its check", c.Interrupted, nil),
 		ListMoves(home, "Copied back, or a copy back began. This plan doesn't copy these again, and removes nothing at their original place", back, nil))
+	if c.finish != "" {
+		lines = append(lines, Line{Text: "Under the memory limit, a run finishes only what was interrupted. What is too large for the limit isn't copied, nor is anything else that is new."},
+			Line{Text: "Approval code: " + c.finish + ". If the limit is raised first, it approves copying the rest too."})
+	}
+	return lines
 }
+
+// FinishCode approves a run that only finishes what was interrupted, while the memory limit refuses the rest of the plan.
+// It is empty if the plan holds, which then has its usual code.
+func (c Checked) FinishCode() string { return c.finish }
 
 // Approval returns the code that approves copying file, or "" if all of it was copied before. If there is one, the last
 // line says when it changes. It is only for a Check of file that returned no error.
@@ -102,12 +117,38 @@ func DriveNotes(volume func(root string) (mount.Volume, error)) func(moves.Move)
 	}
 }
 
+// MemoryNote says why a removal refuses m under the memory limit of the check, or "" if it doesn't.
+func (c Checked) MemoryNote(m moves.Move) string {
+	if err := tooLargeToRemove(m, c.memoryLimit); err != nil {
+		return fmt.Sprintf("A removal leaves this entry as it is: %v.", err)
+	}
+	return ""
+}
+
+// Kept lists what a removal after a run would leave because of the memory limit, with the reason. That includes what is
+// interrupted now, because the limit doesn't keep a run from finishing its copy.
+func (c Checked) Kept(home string) (lines []Line) {
+	listed := map[string]bool{}
+	for _, m := range slices.Concat(c.Removable, c.Interrupted) {
+		if m.State == moves.Copying || m.State == moves.Failed {
+			m.State = moves.Verified
+		}
+		if note := c.MemoryNote(m); note != "" && !listed[m.Source] {
+			listed[m.Source] = true
+			lines = append(append(lines, MoveLines(home, m)...), Line{Indent: 14, Text: note})
+		}
+	}
+	return lines
+}
+
 // Removals lists what RemovalCode covers, which doesn't depend on how the rest of the check went. If there is a code, the
 // last line says when it changes. It looks up drives, which can take long. volume is nil for mount.Lookup.
 func (c Checked) Removals(home string, volume func(root string) (mount.Volume, error)) []Line {
 	list := slices.Clone(c.Removable)
 	slices.Reverse(list) // the oldest first, as in the output of a run
-	lines := ListCopied(home, "Recorded as copied. A removal deletes the originals that still match their copy", list, DriveNotes(volume))
+	drive := DriveNotes(volume)
+	note := func(m moves.Move) string { return strings.TrimSpace(drive(m) + " " + c.MemoryNote(m)) }
+	lines := ListCopied(home, "Recorded as copied. A removal deletes the originals that still match their copy", list, note)
 	if c.RemovalCode == "" {
 		return lines
 	}

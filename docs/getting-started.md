@@ -35,8 +35,12 @@ limit = "4 GiB"
 - The limit counts only the memory that Go manages. SQLite has its own, and the limit can't catch that. In our
   [measurements](development.md#memory), most of the growth of `scan`, `classify`, `report` and `duplicates` with the number of
   files was outside Go memory. diskmap can also use more between two checks. So this is no cap on what the whole program takes up in RAM.
-- `apply`, `audit`, `back` and the viewer ignore it, also for the scans and reports in the viewer. So do all commands that aren't
-  listed above, except that `diskmap doctor` shows the limit if one is set.
+- `apply` and `back`, also in the viewer, never stop half way because of it. Instead they refuse a folder with too many files for the
+  limit before they write or delete anything of it, and say how many files the limit allows: they estimate 16 MiB plus 4 KiB for each
+  file in the folder. If one folder of a plan is too large, nothing new of that plan is copied, but a removal goes on with the others.
+  What an interrupted run began can still be finished under any limit. The check then prints a code for that, and `c` does it in the viewer.
+- `audit` and the scans and reports in the viewer ignore it. So do all commands that aren't named here, except that
+  `diskmap doctor` shows the limit if one is set.
 - It is also Go's soft limit: close to it, the commands get slower because they clean up memory more often. If the environment
   variable `GOMEMLIMIT` is set, that is the soft limit instead, and the commands still stop at the one in the config.
 

@@ -40,7 +40,8 @@ type Config struct {
 
 // Memory has the settings under [memory].
 type Memory struct {
-	// Limit is how much Go memory a command may use before it stops, or 0 for no limit.
+	// Limit is how much Go memory a command may use before it stops, or 0 for no limit. Moves refuse a folder with too
+	// many files for it instead.
 	Limit Size `toml:"limit"`
 }
 

@@ -44,7 +44,11 @@ func moveBack(ctx context.Context, args []string, volume volumeLookup, out io.Wr
 		return err
 	}
 	if approve != nil {
-		return copyBack(ctx, apply.Request{Home: home, Volume: volume}, id, *approve, out)
+		limit, err := config.MemoryLimit()
+		if err != nil {
+			return apply.Explain(ctx, "stopped", err)
+		}
+		return copyBack(ctx, apply.Request{Home: home, Volume: volume, MemoryLimit: limit}, id, *approve, out)
 	}
 	cfg, err := config.Load()
 	if err != nil {

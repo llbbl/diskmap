@@ -180,7 +180,10 @@ func (m *model) movedAgain() tea.Cmd {
 // startBack passes the code of the check on the screen, so apply.CopyBack refuses what has changed since.
 func (m *model) startBack(b apply.Back) tea.Cmd {
 	home, volume, returner := m.moved.home, m.volume, m.returner
-	request := func(context.Context) (apply.Request, error) { return apply.Request{Home: home, Volume: volume}, nil }
+	request := func(context.Context) (apply.Request, error) {
+		limit, err := config.MemoryLimit()
+		return apply.Request{Home: home, Volume: volume, MemoryLimit: limit}, err
+	}
 	return m.launch(&applyRun{back: &b}, request, func(ctx context.Context, req apply.Request) ([]apply.Line, error) {
 		res, err := returner(ctx, req, b.Move.ID, b.Code)
 		lines := append(apply.Warnings(res.Notes), res.Outcome(err)...)

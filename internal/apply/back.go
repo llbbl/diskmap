@@ -41,6 +41,7 @@ const (
 	BackProtected   = "protected"
 	BackNested      = "inside-each-other"
 	BackUnsupported = "original-place-unsupported"
+	BackMemory      = "memory-limit" // of the config
 )
 
 // What an approved run does next.
@@ -186,6 +187,9 @@ func CheckBack(ctx context.Context, cfg *config.Config, volume func(root string)
 	}
 	if err != nil {
 		b.add(BackProtected, "If you want it back there, change [protect] in the config first and check again.", "Nothing can be written there: %v.", err)
+	}
+	if err := tooMany(m.Files, cfg.Memory.Limit); err != nil && next == RunCopy && m.ReturningAt == 0 {
+		b.add(BackMemory, "Raise memory.limit in the config and check again.", "%q can't be copied back under the memory limit: %v.", m.Source, err)
 	}
 	b.NotKept = notKept(files)
 	b.files = []moves.File{}

@@ -27,6 +27,7 @@ func CopyBack(ctx context.Context, req Request, id, code string) (b Back, err er
 	if err != nil {
 		return b, err
 	}
+	cfg.Memory.Limit = req.MemoryLimit // CheckBack has no request
 	if req.Volume == nil {
 		req.Volume = mount.Lookup
 	}
