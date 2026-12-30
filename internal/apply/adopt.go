@@ -59,34 +59,69 @@ func (r *run) adopt(ctx context.Context, e plan.Entry, m moves.Move, dev, ino ui
 	return true, nil
 }
 
-// Unrecorded returns the plan without the entries to adopt that the record has as a verified copy at the same place,
-// and notes that in it. A copy that went back, or began to, doesn't count, so its folder can be moved again.
-// An unreadable record is noted too, but is no reason to have no plan.
-func Unrecorded(made *plan.Plan, cfg *config.Config) *plan.Plan {
-	if len(made.Seen) == 0 {
+// Unrecorded returns the plan without the entries to adopt that the record has as a verified copy at the same place, and
+// without those that would only repeat, beside it, a recorded copy that is still whole. A copy that went back, or began
+// to, doesn't count, so its folder can be moved again. The plan notes what was left out and what can't be read of the
+// record, which is no reason to have no plan.
+func Unrecorded(ctx context.Context, made *plan.Plan, cfg *config.Config) *plan.Plan {
+	if len(made.Seen) == 0 && !slices.ContainsFunc(made.Entries, isBeside) {
 		return made
 	}
+	const unknown = "Some of these may be recorded already, because %v."
 	list, err := moves.Read(cfg.DataDir, cfg.Path)
 	if err != nil {
-		made.RecordNote = fmt.Sprintf("Some of these may be recorded already, because %v.", err)
+		made.RecordNote = fmt.Sprintf(unknown, err)
 		return made
 	}
-	volumes := map[string]string{}
+	known := map[string]*plan.Destination{}
 	for _, d := range made.Destinations {
-		volumes[d.Name] = d.VolumeUUID
+		known[d.Name] = d
 	}
+	var notes, repeated []string
 	rest := made.Without(func(e plan.Entry) bool {
-		return e.Adopt && slices.ContainsFunc(list.Moves, func(m moves.Move) bool {
-			return m.At[moves.Verified] != 0 && m.State != moves.Failed && m.ReturningAt == 0 && m.Source == e.Source && m.Kind == e.Kind &&
-				m.Destination == e.Destination && m.VolumeUUID == volumes[e.DestinationName]
+		d := known[e.DestinationName]
+		recorded := slices.ContainsFunc(list.Moves, func(m moves.Move) bool {
+			if m.At[moves.Verified] == 0 || m.State == moves.Failed || m.ReturningAt != 0 ||
+				m.Source != e.Source || m.Kind != e.Kind || m.VolumeUUID != d.VolumeUUID {
+				return false
+			}
+			if e.Adopt {
+				return m.Destination == e.Destination
+			}
+			if !isBeside(e) || m.Root != d.Root {
+				return false
+			}
+			files, err := moves.ReadFiles(cfg.DataDir, cfg.Path, m)
+			if err != nil {
+				notes = append(notes, fmt.Sprintf(unknown, err))
+				return false
+			}
+			if contents(files) != e.Contents {
+				return false
+			}
+			// A share without a UUID can be another one, and something else can have the name by now.
+			there, err := look(ctx, m, moves.Each(files))
+			return err == nil && there == all
 		})
+		if recorded && isBeside(e) {
+			repeated = append(repeated, e.Source)
+		}
+		return recorded
 	})
-	n := len(made.Seen) - len(rest.Seen)
-	if n == 0 {
-		return made
+	if n := len(made.All()) - len(rest.All()); n == 0 {
+		rest = made
+	} else {
+		notes = append(notes, "Left out, because the record of moves already has a verified copy there: "+text.Count(int64(n), "folder")+".")
 	}
-	rest.RecordNote = "Left out, because the record of moves already has a verified copy there: " + text.Count(int64(n), "folder") + "."
+	if len(repeated) > 0 {
+		notes = append(notes, "Not copied again under keep-both: "+strings.Join(repeated, ", ")+".")
+	}
+	rest.RecordNote = strings.Join(notes, " ")
 	return rest
+}
+
+func isBeside(e plan.Entry) bool {
+	return slices.ContainsFunc(e.Warnings, func(w string) bool { return strings.HasPrefix(w, plan.WarnKeptBeside) })
 }
 
 // staged reports whether a move has a staging folder. An adopted one never does, so nothing with its ID there is

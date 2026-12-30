@@ -499,7 +499,7 @@ Without `--save`, nothing is written. With it, the plan file is the same as with
 | `index`, `finished_at`, `ages_until` | As in `report` |
 | `needed_bytes`, `reclaimable_bytes` | The sums over all destinations |
 | `destinations` | The destinations that folders would go to |
-| `already_there` | Old folders that are already at their target, not verified. A run of a saved plan reads and records them, and doesn't copy them: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all. Those with a verified copy there in the record of moves are left out, and `message` counts them |
+| `already_there` | Old folders that are already at their target, not verified. A run of a saved plan reads and records them, and doesn't copy them: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all. Those with a verified copy there in the record of moves are left out, and so are folders that would be `kept-beside` although such a copy of them is still there. `message` counts both and names the latter |
 | `not_planned` | Old folders that a person has to decide on: `total_count`, `truncated` and `rows`, the first 10, or all with `--all` |
 | `undecided_count` | As in `report`: folders not judged. They are in none of these lists |
 | `saved_plan` | `{"path"}` of the plan file with `--save`, otherwise null |
@@ -518,8 +518,9 @@ Each entry has `kind` (always `copy`), `original` and `copy` (where it would go)
 
 - `file_count`, and `allocated_bytes`: what the files take up on the disk
 - `length_bytes`: the length of its files and links. A file with several names (hard links) counts once, unlike in the `size_bytes` of `moves` and `apply`, so the two differ for such a folder
-- `warnings`: a list of `{"code", "message"}`. The codes are `hard-linked-files` (files are hard links to each other, which not every drive can store) and `links-left-out`
+- `warnings`: a list of `{"code", "message"}`. The codes are `hard-linked-files` (files are hard links to each other, which not every drive can store), `links-left-out`
   (links and special files directly in the folder would not be copied)
+  and `kept-beside` (something that isn't known to be the same has the name of the folder at the destination, and the config says `keep-both`. So `copy` is beside it, such as `Photos (diskmap 2024-05-31)`, with the UTC date of the newest file. Only whole folders are kept beside, so never an entry with `files_only`)
 
 Each row of `already_there` has `kind` (always `adopt`), `original` and `target` (where it is), `destination` (the name in the config), `files_only`, `length_bytes`, `allocated_bytes`, `file_count`, `age_days` and `warnings` as in an entry.
 Each file in it is there with the same size and a time at most 2 seconds off. Each folder is there too, and each link with the same target. If `files_only` is true, that is only so for the files directly in the folder,
@@ -533,7 +534,7 @@ Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_d
 | `no-mirror` | No mirror in the config covers it |
 | `several-mirrors` | The config mirrors it to more than one place |
 | `same-volume` | It is already on the volume of its destination |
-| `target-taken` | Something is already at its target |
+| `target-taken` | Something is already at its target. With `keep-both` in the config, this is still so for loose files directly in a mirrored folder (`files_only`) |
 | `excluded` | It is, is in or holds something that `scan.exclude` has |
 | `protected` | The same for something that the config protects, or its target is there |
 | `other` | Anything else, such as a change since the scan. Only `message` says what |

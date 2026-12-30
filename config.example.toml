@@ -36,3 +36,8 @@ root = "/Volumes/Archive"
 [destinations.nas.mirror]
 "~/Downloads" = "/Volumes/Archive/Downloads"
 "~/Documents" = "/Volumes/Archive/Documents"
+# What to do when a name is already taken there, for folders listed in mirror: "refuse" (the default) or
+# "keep-both", which copies a whole folder beside what is there, such as to "Old (diskmap 2024-05-31)".
+# Loose files directly in a mirrored folder are still refused if one of their names is taken.
+# [destinations.nas.taken]
+# "~/Documents" = "keep-both"

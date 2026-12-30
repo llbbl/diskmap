@@ -439,6 +439,7 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"plan", "  `no-uuid` ", problemOf("a new problem"), "other"},
 		{"plan", "- `warnings`: ", warnCode(plan.WarnHardLinked), "hard-linked-files"},
 		{"plan", "- `warnings`: ", warnCode(plan.WarnLeftOut), "links-left-out"},
+		{"plan", "  and `kept-beside` ", warnCode(plan.WarnKeptBeside + "/mnt/nas/a, so this is kept beside it"), "kept-beside"},
 		{"plan", "| `last-use-unknown` |", whyCode(plan.Candidate{Row: report.Row{Unknown: report.NoDate}}), "last-use-unknown"},
 		{"plan", "| `no-mirror` |", whyOf(plan.WhyNoMirror), "no-mirror"},
 		{"plan", "| `several-mirrors` |", whyOf(plan.WhySeveralMirrors + "a, b"), "several-mirrors"},

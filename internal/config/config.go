@@ -44,7 +44,19 @@ type Destination struct {
 	VolumeUUID string `toml:"volume_uuid"`
 	// Mirror maps folders to where their contents are archived, each inside Root.
 	Mirror map[string]string `toml:"mirror"`
+	// Taken says for folders in Mirror what to do when a name is taken at the destination. The values
+	// are strings once loaded; any lets the check explain a wrong type too.
+	Taken map[string]any `toml:"taken"`
 }
+
+const (
+	takenRefuse   = "refuse"
+	takenKeepBoth = "keep-both"
+)
+
+// KeepsBoth reports whether a folder whose name is taken at the destination goes beside what is there.
+// The argument is a key of Mirror, and a rule on an outer mirrored folder doesn't count for it.
+func (d Destination) KeepsBoth(mirrored string) bool { return d.Taken[mirrored] == takenKeepBoth }
 
 // Path returns the config file to use. The first variable that is set wins even
 // if its file is missing, so a mistyped test config never falls back to the real one.
@@ -119,11 +131,16 @@ func LoadFile(path string) (*Config, error) {
 			return nil, fmt.Errorf("config destinations.%s.rust_targets: %w", name, err)
 		}
 		// The decoder ignores any other value instead of a table. Dotted keys make a table without a type.
-		if key := []string{"destinations", name, "mirror"}; md.IsDefined(key...) && !slices.Contains([]string{"Hash", ""}, md.Type(key...)) {
-			return nil, fmt.Errorf("config destinations.%s.mirror: must be a table of folders", name)
+		for _, table := range []string{"mirror", "taken"} {
+			if key := []string{"destinations", name, table}; md.IsDefined(key...) && !slices.Contains([]string{"Hash", ""}, md.Type(key...)) {
+				return nil, fmt.Errorf("config destinations.%s.%s: must be a table of folders", name, table)
+			}
 		}
 		if d.Mirror, err = d.expandMirror(); err != nil {
 			return nil, fmt.Errorf("config destinations.%s.mirror: %w", name, err)
+		}
+		if d.Taken, err = d.expandTaken(); err != nil {
+			return nil, fmt.Errorf("config destinations.%s.taken: %w", name, err)
 		}
 		cfg.Destinations[name] = d
 	}
@@ -173,6 +190,28 @@ func (d Destination) expandMirror() (map[string]string, error) {
 		mirror[source] = target
 	}
 	return mirror, nil
+}
+
+// expandTaken needs the expanded Mirror, because its keys must match.
+func (d Destination) expandTaken() (map[string]any, error) {
+	taken := map[string]any{}
+	for _, key := range slices.Sorted(maps.Keys(d.Taken)) {
+		source, err := expand(key)
+		if err != nil {
+			return nil, err
+		}
+		rule := d.Taken[key]
+		switch {
+		case d.Mirror[source] == "":
+			return nil, fmt.Errorf("%q is not one of the folders in mirror", key)
+		case rule != takenRefuse && rule != takenKeepBoth:
+			return nil, fmt.Errorf("%q must be %q or %q", key, takenRefuse, takenKeepBoth)
+		case taken[source] != nil:
+			return nil, fmt.Errorf("%s is listed twice", source)
+		}
+		taken[source] = rule
+	}
+	return taken, nil
 }
 
 // Within reports whether path is dir or below it, comparing whole path components.
