@@ -500,6 +500,7 @@ On a Mac, see which paths Time Machine excludes. This only asks, and changes no 
 ```sh
 diskmap timemachine ~/Projects/app ~/Documents   # these paths
 diskmap timemachine                              # the places diskmap expects to be kept
+diskmap timemachine --suggest                    # build output that you could review for exclusion
 ```
 
 - Each path is `included`, `excluded` or `unknown`, with the reason if it is unknown. `included` only means that Time Machine doesn't report
@@ -513,6 +514,12 @@ diskmap timemachine                              # the places diskmap expects to
   that are excluded or not known, each with why diskmap expects it to be kept, and counts the included ones. The text has up to 20 of each, and `--json` has all.
 - Each excluded one and the folders above it are worth reviewing in the Time Machine settings.
 - `rust_targets` folders are listed apart, because their contents can be built again.
+- `--suggest` lists folders of 1 GiB or more in the current index that belong to a known project, if Time Machine doesn't report them as
+  excluded: a `target` with a `CACHEDIR.TAG`, a virtual environment with a `pyvenv.cfg`, and `node_modules` with a `package.json` beside
+  it. That file has to be there now too. Their contents can usually be built again. `--min-size` changes the limit, and `--all` shows more than the 10 largest.
+- It leaves out and counts folders that are protected or could be in or around a place to keep, have contents missing from the scan,
+  hold a Git repository or changed since. Other build folders, such as `dist`, tool caches and `rust_targets` folders are never listed.
+- The scan can be old and the sizes are from then, so look at a folder first. Whether to exclude it is your choice, in the Time Machine settings.
 - The exit code is 0 whatever the answers are.
 
 ### Viewer

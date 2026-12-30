@@ -225,7 +225,7 @@ func readable(t *testing.T) (base, data, path string) {
 // clonesUnknown reports whether this system can't tell which files are clones, as Linux can't.
 const clonesUnknown = runtime.GOOS == "linux"
 
-func allocated(t *testing.T, path string) int64 {
+func onDisk(t *testing.T, path string) int64 {
 	t.Helper()
 	var st unix.Stat_t
 	if err := unix.Lstat(path, &st); err != nil {
@@ -263,7 +263,7 @@ can go. A hard link is another name of the same file, so it was not read again.
 be too high.
 `
 	}
-	takes := text.Size(allocated(t, base+"/home/docs/a") + allocated(t, base+"/home/docs/b"))
+	takes := text.Size(onDisk(t, base+"/home/docs/a") + onDisk(t, base+"/home/docs/b"))
 	equal(t, out, head+`
 Same content: 4 files in 2 groups. The extra copies are 12 B long.
 They take up to `+takes+`. Clones, snapshots and later changes can make that less.
@@ -316,7 +316,7 @@ func TestDuplicatesCheck_JSON(t *testing.T) {
 	protected := kept + `{` + at("archive") + `}`
 	copied := func(name, protected, links string) string {
 		return fmt.Sprintf(`{%s,%s,%s,"allocated_bytes":%d,"link_count":%d,"truncated":false,"links":[%s],"clones":[]}`,
-			at(name), protected, modified, allocated(t, base+"/home/"+name), strings.Count(links, kept), links)
+			at(name), protected, modified, onDisk(t, base+"/home/"+name), strings.Count(links, kept), links)
 	}
 	want := func(complete, read, unmatched, groups, changed, space string) string {
 		return `{"schema":1,"command":"duplicates","status":"ok","data":{"index":{"path":` + quoted(t, path) + `},"finished_at":"2023-11-14T22:13:20Z","compared_by":"contents",` +
@@ -324,7 +324,7 @@ func TestDuplicatesCheck_JSON(t *testing.T) {
 			`"complete":` + complete + `,"read_bytes":` + read + `,"unmatched":` + unmatched + `,"groups":` + groups + `,"not_compared":{"changed_since_scan":` + changed +
 			`,"in_cloud":` + none + `,"unreadable":` + none + `},"space":{` + space + `"partial"]}},"warnings":[],"error":null}` + "\n"
 	}
-	upTo := fmt.Sprintf(`"up_to_bytes":%d,"unsure":[`, allocated(t, base+"/home/docs/a")+allocated(t, base+"/home/docs/b"))
+	upTo := fmt.Sprintf(`"up_to_bytes":%d,"unsure":[`, onDisk(t, base+"/home/docs/a")+onDisk(t, base+"/home/docs/b"))
 	if clonesUnknown {
 		upTo += `"clones-unknown",`
 	}

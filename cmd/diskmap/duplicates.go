@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -26,19 +27,8 @@ func printDuplicates(ctx context.Context, args []string, out, status io.Writer) 
 	check := flags.Bool("check", false, "also read these files in full, and show which have the same content")
 	all := flags.Bool("all", false, "with --check, show every file, not only the first of each list")
 	least, most := config.Size(defaultLeast), config.Size(0)
-	size := func(into *config.Size) func(string) error {
-		return func(s string) error {
-			if err := into.UnmarshalText([]byte(s)); err != nil {
-				return err
-			}
-			if *into < 1 {
-				return errors.New("must be at least 1 byte")
-			}
-			return nil
-		}
-	}
-	flags.Func("min-size", "leave out files smaller than this `size`, such as \"500 MB\" (default 1 MiB)", size(&least))
-	flags.Func("max-read", "with --check, read the largest files first, and stop before it is more than this `size` in all", size(&most))
+	flags.Func("min-size", "leave out files smaller than this `size`, such as \"500 MB\" (default 1 MiB)", sizeValue(&least))
+	flags.Func("max-read", "with --check, read the largest files first, and stop before it is more than this `size` in all", sizeValue(&most))
 	if err := flags.Parse(args); err != nil {
 		return usageError{err}
 	}
@@ -233,4 +223,21 @@ func (p *printer) single(indent int, title string, s duplicates.Section) {
 		p.line(14, "%s.", text.Clean(row.Why))
 	}
 	p.more(4, s.Files-int64(len(s.Rows)), "file")
+}
+
+func minSizeFlag(flags *flag.FlagSet, least *config.Size, usage string) {
+	flags.Func("min-size", usage, sizeValue(least))
+}
+
+// sizeValue reads a size of at least one byte into a flag's variable.
+func sizeValue(into *config.Size) func(string) error {
+	return func(s string) error {
+		if err := into.UnmarshalText([]byte(s)); err != nil {
+			return err
+		}
+		if *into < 1 {
+			return errors.New("must be at least 1 byte")
+		}
+		return nil
+	}
 }
