@@ -26,6 +26,13 @@ func (w *world) returns(finished bool, ids ...string) {
 	must(w.t, r.Close())
 }
 
+// began records that a copy back of m began, and makes its staging folder.
+func (w *world) began(m moves.Move) {
+	w.t.Helper()
+	w.returns(false, m.ID)
+	must(w.t, os.MkdirAll(backStaging(m), 0o700))
+}
+
 func (w *world) moveOf(entry string) moves.Move {
 	w.t.Helper()
 	list := w.moves()
@@ -158,25 +165,30 @@ func TestAudit_Returned(t *testing.T) {
 
 func TestBack_AfterACopyBack(t *testing.T) {
 	t.Parallel()
-	for _, finished := range []bool{true, false} {
-		w := copied(t, plan.Folder)
-		source, _ := w.entry(0)
-		m := w.moveOf("e0")
-		must(t, os.RemoveAll(source))
-		w.returns(finished, m.ID)
-		code, says := BackInterrupted, []string{"was interrupted, or it is still running", w.home + "/.diskmap-staging/" + m.ID}
-		if finished {
-			code, says = BackAlready, []string{"already copied back to", "make a new plan with: diskmap plan --save"}
+	w := copied(t, plan.Folder)
+	w.volume.Free = 100 << 30
+	source, _ := w.entry(0)
+	id := w.moveOf("e0").ID
+	must(t, os.RemoveAll(source))
+	w.returns(false, id)
+	if b := w.back(w.lookup); b.Next != RunCopy || !slices.ContainsFunc(texts(b.Lines(w.home)), func(line string) bool {
+		return strings.HasPrefix(line, "An earlier copy back was interrupted, unless it is still running. ")
+	}) {
+		t.Errorf("%+v", b)
+	}
+	w.returns(true, id)
+	b := w.back(w.lookup)
+	if b.codes() != BackAlready {
+		t.Fatalf("%+v", b.Obstacles)
+	}
+	for _, want := range []string{"already copied back to", "make a new plan with: diskmap plan --save"} {
+		if !strings.Contains(b.Obstacles[0].Reason+" "+b.Obstacles[0].Advice, want) {
+			t.Errorf("%q is not in %+v", want, b.Obstacles)
 		}
-		b := w.back(w.lookup)
-		if b.codes() != code {
-			t.Fatalf("%+v", b.Obstacles)
-		}
-		for _, want := range says {
-			if !strings.Contains(b.Obstacles[0].Reason+" "+b.Obstacles[0].Advice, want) {
-				t.Errorf("%q is not in %+v", want, b.Obstacles)
-			}
-		}
+	}
+	must(t, os.Rename(w.home, w.base+"/away")) // which is no reason to say more
+	if b := w.back(w.lookup); b.codes() != BackAlready {
+		t.Errorf("%+v", b.Obstacles)
 	}
 }
 

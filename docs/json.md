@@ -8,7 +8,7 @@ diskmap report --json | jq -r '.data.caches.rows[].command // empty'
 diskmap doctor --json | jq -r '.data.findings[] | select(.level == "fail") | .message'
 ```
 
-Other commands reject the flag, and `apply` and `prune` do so if they would copy or delete something. The exit code is the same as without `--json`.
+Other commands reject the flag, and `apply`, `back` and `prune` do so if they would copy or delete something. The exit code is the same as without `--json`.
 
 ## The envelope
 Standard output has exactly one object on one line, also after an error. Errors go to standard error as text too.
@@ -190,7 +190,8 @@ Each row has `path`, `allocated_bytes`, `protected_by`, `message`, `files_only` 
   Both are null if `tool` is set and in `stores`, `caches` and `toolchains`, because these have no owner
 - `owner_unknown`: `no-project-file` (no `go.mod`, `package.json`, `Cargo.toml` or `pyproject.toml` is in any folder above it), `owner-not-seen` (such a file could be in contents that the scan left out, or above the scanned folder) or `no-owner`.
   With `no-owner` a missing project file would say nothing, or there is one that makes no project. It is for `__pycache__`, for folders in a repository, in `~/Library`, `~/Applications` or a hidden folder in the home folder,
-  in `/Applications`, `/Library`, `/System`, `/opt`, `/usr`, `/nix` or an `.app`, and for folders below a project file that is directly in the home folder or above it.- `last_activity_at` and `idle_days` of the owner. `activity_unknown` says why they are null, as in `report`. All three are null without an owner
+  in `/Applications`, `/Library`, `/System`, `/opt`, `/usr`, `/nix` or an `.app`, and for folders below a project file that is directly in the home folder or above it.
+- `last_activity_at` and `idle_days` of the owner. `activity_unknown` says why they are null, as in `report`. All three are null without an owner
 - `newest_file_at`: only in rows without `owner` and `owner_unknown`, or null if it isn't known. A store full of old files can still be in use, and in a toolchain it is often from the installation or the release
 - `inspect`: a command that prints which folder the tool is set to use, or null. That can be another one than `path`, because only the default places are looked for
 - only in `toolchains`: `version`, the name of its folder, and `version_count`, how many versions of this `tool` are in the index
@@ -379,8 +380,6 @@ Each row has `original`, `size_bytes` and `modified_at` as above, `copy`: the pa
 | `done` | The removal of the originals finished |
 | `returned` | The archived copy was copied back to the original place, and it stayed in the archive too |
 
-No version copies anything back yet, so `returned`, `returning_at` and `returned_at` are only for records of a later one.
-
 No state says that the copy is still there or intact. This command doesn't look at the files, so use `audit` before you rely on a copy.
 
 The warning `record-problem` means that the two files with the record of moves are not both readable and the same. Then the list can lack
@@ -452,13 +451,17 @@ because other files are in their place then.
 A `.DS_Store` file that is missing, or has another size, time or contents, is not reported, because Finder changes these as it likes.
 
 ## back
-`diskmap back --json <move ID>` only checks whether the copy of one move could go back to its original place. Copying back isn't available yet.
+`diskmap back --json <move ID>` only checks whether the copy of one move could go back to its original place. It can't be combined with `--approve`, and
+**there is no code here**: only the text command prints the one that approves copying back.
 The copy is compared like in an `audit` without `--full`, so an `ok` doesn't mean that its contents are intact.
 
 `status` is `ok` if nothing is in the way. It is `problems` if there are `refusals`, and the exit code is then 1. For an ID that isn't in the record it is `error`.
 
 `data` has `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`, and:
 
+- `next`: what an approved run would do, or null if there are `refusals`. `copy`: all of it, after it removes what an interrupted run left in its staging folder.
+  `finish`: an interrupted run put files in place already, so only the rest is left. `clean-up`: everything is back, and only the staging folder is left.
+  With the last two, the archive wasn't looked at
 - `file_count`: the regular files of the move
 - `refusals`: everything that is in the way, a list of `{"code", "message"}`
 - `mount_point`: where the volume of the original place is mounted, and `free_bytes`: what is free there. Both are null if that wasn't looked up,
@@ -469,11 +472,11 @@ The copy is compared like in an `audit` without `--full`, so an `ok` doesn't mea
 | Code | Meaning |
 |---|---|
 | `not-copied` | The state is `copying` or `failed`, so there is no finished copy. Nothing else was checked then |
-| `already-copied-back` | The state is `returned`. Nothing else was checked then |
-| `copy-back-interrupted` | An earlier copy back began and isn't recorded as finished. Nothing else was checked then |
+| `already-copied-back` | The state is `returned`, and nothing is left to do. Nothing else was checked then |
+| `copy-back-interrupted` | An earlier copy back left a staging folder that can't be read now, or that has something in it that a run can't remove. Don't delete that folder, because files that aren't in place yet can be in it. An interrupted one that a run can go on with isn't refused, see `next` |
 | `record-unusable` | The list of files of this move can't be read or was changed, the two files with the record contradict each other about any move, or one of them can't be used, such as one that is damaged, from a newer diskmap or being written right now. A missing file is only a warning |
 | `drive-unavailable` | The drive with the copy isn't connected or was replaced by another one, or the system can't tell which drive is there |
-| `copy-missing` | None of the recorded files is at the place of the copy |
+| `copy-missing` | None of the recorded files is at the place of the copy, or nothing but a `.DS_Store` would be left to copy |
 | `copy-differs` | Something in the copy is missing, changed or unreadable, also if only a time is different. `diskmap audit` lists it |
 | `parent-missing` | The folder that the originals were in isn't there, or a link or a file is in its place. It can be on a drive that isn't connected, so diskmap never makes it |
 | `top-of-volume` | With `files_only`, the original folder is the top folder of a volume. The copy would first be made next to it, which is on another volume |
@@ -482,6 +485,8 @@ The copy is compared like in an `audit` without `--full`, so an `ok` doesn't mea
 | `original-place-unchecked` | The original place can't be looked at, or it is in the cloud, and looking into it would download it. If it is in the cloud, nothing else was checked |
 | `not-enough-room` | It surely doesn't fit. Without this code, there can still be too little room, because files can take more than their length |
 | `protected` | The config protects the original place or the folder that the copy would first be made in, or that can't be checked |
+| `inside-each-other` | The archived copy is somewhere below the folder that the copy would first be made in, or that folder is inside the archived copy |
+| `original-place-unsupported` | The volume of the original place says that it can't rename without the risk of replacing something, or that it has no hard links, and the move has some. On a share, the first is only in the way of single files, and a run also tests both |
 
 Warnings don't change `status`:
 
@@ -499,7 +504,7 @@ Without `--save`, nothing is written. With it, the plan file is the same as with
 | `index`, `finished_at`, `ages_until` | As in `report` |
 | `needed_bytes`, `reclaimable_bytes` | The sums over all destinations |
 | `destinations` | The destinations that folders would go to |
-| `already_there` | Old folders that are already at their target, not verified. A run of a saved plan reads and records them, and doesn't copy them: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all. Those with a verified copy there in the record of moves are left out, and so are folders that would be `kept-beside` although such a copy of them is still there. `message` counts both and names the latter |
+| `already_there` | Old folders that are already at their target, not verified. A run of a saved plan reads and records them, and doesn't copy them: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all. Those with a verified copy there in the record of moves are left out unless it was copied back, and so are folders that would be `kept-beside` although such a copy of them is still there. `message` counts both and names the latter. While a copy back of a folder isn't finished and its staging folder is there, that folder is left out of the whole plan, and `message` names it with the ID for `diskmap back` |
 | `not_planned` | Old folders that a person has to decide on: `total_count`, `truncated` and `rows`, the first 10, or all with `--all` |
 | `undecided_count` | As in `report`: folders not judged. They are in none of these lists |
 | `saved_plan` | `{"path"}` of the plan file with `--save`, otherwise null |
