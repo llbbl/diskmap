@@ -152,6 +152,7 @@ type model struct {
 	applying *applying      // nil unless Reports shows the saved plans
 	moved    *moved         // nil unless Reports shows the moved folders
 	run      *applyRun      // nil unless a copy, removal or copy back runs or its result wasn't left yet
+	moveMode bool           // off at every start
 	saving   *preview       // whose plan is being saved, until the page has shown how that ended
 	closing  sync.WaitGroup // reports, comparisons and previews
 

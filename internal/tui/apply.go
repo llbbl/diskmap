@@ -12,6 +12,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/apply"
 	"github.com/llbbl/diskmap/internal/config"
+	record "github.com/llbbl/diskmap/internal/moves"
 	moves "github.com/llbbl/diskmap/internal/plan"
 )
 
@@ -40,6 +41,7 @@ type checkResult struct {
 	code        string       // that approves copying the plan as it was checked, empty if there is nothing to copy
 	removalCode string       // that approves deleting the originals in removals, empty if there are none
 	work        string       // what code approves, empty if that is only copying
+	earlier     int          // folders in removals whose originals aren't all gone yet
 }
 
 type (
@@ -158,7 +160,13 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 		uses = append(uses, "Nothing starts before you confirm it. The codes are only for diskmap apply.")
 		lines = append(lines, apply.Line{}, apply.Line{Text: strings.Join(uses, " ")})
 	}
-	return checkResult{lines, removals, code, checked.RemovalCode, work}
+	earlier := 0
+	for _, mv := range checked.Removable {
+		if mv.State != record.Done {
+			earlier++
+		}
+	}
+	return checkResult{lines, removals, code, checked.RemovalCode, work, earlier}
 }
 
 // problem keeps the lines of an error from apply.Explain.
@@ -224,6 +232,9 @@ func (m *model) applyKey(key string) tea.Cmd {
 		return nil
 	case v.check != nil && v.check.asks:
 		return m.answer(key)
+	case key == "M":
+		m.moveMode, m.scroll = !m.moveMode, 0 // what the mode changes on a check is at its top
+		return nil
 	case key == "c" && v.check != nil:
 		m.ask(false)
 		return nil
@@ -305,7 +316,7 @@ func (m *model) applyView() (lines []string, focus int, hints string) {
 		return m.wrap("No saved plans yet.", "To save one, press p on the report and then s."), -1, hints
 	}
 	lines, focus = m.listLines(v.at, v.skip, len(v.files), m.savedPlanRow)
-	return lines, focus, "esc back  ↑↓ move  enter check  r read again  ? help  q quit"
+	return lines, focus, "esc back  ↑↓ move  enter check  M move mode  r read again  ? help  q quit"
 }
 
 // savedPlanRow is one line, and more below it if the row is selected.
@@ -334,6 +345,9 @@ func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string
 		return append(lines, m.indent(0, "Checking the plan, the folders and earlier copies… This can take a while. Esc stops it.")...),
 			-1, "esc stop  ? help  tab next page  q quit"
 	}
+	if m.moveMode {
+		lines = slices.Concat(m.indent(0, c.moveText()), []string{""}, lines)
+	}
 	for _, l := range c.lines {
 		lines = append(lines, m.wrapLine(l)...)
 	}
@@ -345,6 +359,25 @@ func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string
 		hints += "D delete originals  "
 	}
 	return lines, -1, hints + "r check again  ? help  q quit"
+}
+
+// moveText says what y is for on this check in move mode.
+func (c *planCheck) moveText() string {
+	if c.code == "" {
+		text := "Move mode: there is nothing here that y could move."
+		if c.removalCode != "" {
+			text += " D deletes the originals of what was copied earlier, once you confirm it."
+		}
+		return text
+	}
+	text := "Move mode: y would copy what is in this plan, verify the copies, and then delete the originals."
+	if c.work != "" {
+		text += " What is already there would be compared instead of copied, and its originals deleted too."
+	}
+	if c.earlier > 0 {
+		text += " It would also delete the originals of " + count(int64(c.earlier), "folder") + " copied earlier with this plan."
+	}
+	return text + "\ny does nothing yet. The move itself comes with the next change."
 }
 
 // wrapLine cuts a Whole line anywhere, because breaking it between words would drop spaces, and names can differ only in those.
