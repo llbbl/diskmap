@@ -36,3 +36,7 @@ root = "/Volumes/Archive"
 [destinations.nas.mirror]
 "~/Downloads" = "/Volumes/Archive/Downloads"
 "~/Documents" = "/Volumes/Archive/Documents"
+# What to do when a name is already taken there, for folders listed in mirror: "refuse" (the default) or
+# "keep-both". It has no effect yet: diskmap checks that the setting is valid, but doesn't use it.
+# [destinations.nas.taken]
+# "~/Documents" = "keep-both"
