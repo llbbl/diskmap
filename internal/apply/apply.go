@@ -129,6 +129,8 @@ func start(req Request) (*run, error) {
 	return r, nil
 }
 
+var errNoUUIDs = errors.New("because it can't read the UUIDs of drives")
+
 func (r *run) mounted(root string) (*volume, error) {
 	var found mount.Volume
 	dev, ino, err := steady(root, func() (err error) {
@@ -142,7 +144,7 @@ func (r *run) mounted(root string) (*volume, error) {
 		return nil, fmt.Errorf("no drive is mounted at %q", root)
 	}
 	if found.UUIDUnknown {
-		return nil, fmt.Errorf("this system can't tell which drive is mounted at %q, because it can't read the UUIDs of drives", root)
+		return nil, fmt.Errorf("this system can't tell which drive is mounted at %q, %w", root, errNoUUIDs)
 	}
 	v := &volume{dev: dev, ino: ino, uuid: found.UUID, total: found.Total, local: found.Local}
 	if !v.local {
