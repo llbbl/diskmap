@@ -326,6 +326,11 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
   [records it](#record-what-is-already-there). Otherwise you see how many files are there,
   differ or are new. That takes one lookup for each file, which can be slow on a network share. It proves no copy, so
   keep the originals. If diskmap made the copy itself, `diskmap moves` says whether it was verified.
+- To copy such a folder anyway, set `"keep-both"` for its mirrored folder in `[destinations.<name>.taken]`. The folder then
+  goes beside what is there, under a name like `Old (diskmap 2024-05-31)`, dated by its newest file, and the plan warns about it.
+  Nothing there is replaced or merged, and diskmap never decides which side is newer. That takes the space twice. This is
+  for whole folders only: loose files directly in a mirrored folder are still left for you to decide. A folder is left out of
+  later plans while the record has a verified copy of the same contents and all its files are still there.
 - A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
   Destinations of the same total size are counted together, because they could share their space.
 - If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
