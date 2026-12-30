@@ -50,12 +50,9 @@ func TestLimits_CopyPublishDiscard(t *testing.T) {
 		t.Errorf("places %v", where)
 	}
 
-	root := snapshot(t, j.Root, true)
-	if err := Publish(j); err == nil || !strings.Contains(err.Error(), "no other way yet to put a folder in place") {
-		t.Errorf("Publish: %v", err)
-	}
-	equal(t, "destination after Publish", root, snapshot(t, j.Root, true))
+	must(t, Publish(j))
 	j.discarded(t)
+	equal(t, "target", plain, snapshot(t, j.Target, false))
 	equal(t, "original", before, snapshot(t, j.Source, true))
 }
 
