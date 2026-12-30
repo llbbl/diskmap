@@ -57,11 +57,25 @@ under that name. Nothing is tagged, uploaded or published.
 
 ## Benchmarks
 
-Only `-bench` runs these, so `just check` and CI don't. This one writes and compares made-up scans of a million files:
+The history benchmarks in `internal/diff/bench_test.go` are a tool to run by hand. Only `-bench` runs them, so `just check` and
+CI never do. Run them when you change how an index is written or how two are compared, both before and after the change, on the
+same machine.
 
 ```sh
 go test -run '^$' -bench History -benchtime=1x -timeout 15m ./internal/diff
 ```
+
+They make a tree of 168,000 folders, seven deep, with six files in each and some hard links. A second scan of it has lost about
+1% of the folders, gained about 1% and seen a file grow in 2%. Nothing is read from your disk.
+
+- `BenchmarkHistoryWrite` writes one index. `files` is how many it holds, `index-MB` its size and `index-B/file` that size for
+  each file.
+- `BenchmarkHistoryDiff` writes both scans and then times only opening the comparison of the two. `rows` is how many rows it has
+  and `peak-MB` the most memory that the Go runtime held, without the program itself and the memory of SQLite. It fails if fewer
+  than 840 rows are added, removed or changed, because then it no longer measures a real difference.
+- `ns/op` is the time of one write or one comparison, in nanoseconds. MB is a million bytes.
+- `-benchtime=1x` gives a single sample, which other work on the machine can move. Add `-count=5` to see how far the numbers
+  spread before you read a difference as real.
 
 One run on one machine, an Apple Silicon desktop that was also doing other work, with 999,180 files in 166,530 folders:
 

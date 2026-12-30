@@ -544,7 +544,7 @@ func TestTimeMachine_PromisesNothing(t *testing.T) {
 	shown += suggested
 	var files string
 	for _, part := range []struct{ path, start, end string }{
-		{"../../README.md", "\n### Time Machine\n", "\n##"}, {"../../README.md", "\n- On a Mac it also counts ", "\n- "},
+		{"../../docs/reports.md", "\n## Time Machine\n", "\n##"}, {"../../docs/getting-started.md", "\n- On a Mac it also counts ", "\n- "},
 		{"../../docs/json.md", "\n## timemachine\n", "\n## "}, {"../../docs/json.md", "\nOn a Mac, the finding ", "\n\n"},
 	} {
 		all, err := os.ReadFile(part.path)
