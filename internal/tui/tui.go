@@ -55,6 +55,7 @@ func run(ctx context.Context, stop func(), m *model, out io.Writer, opts ...tea.
 	m.dropReport()
 	m.dropComparison()
 	m.dropCheck()
+	m.dropBackCheck()
 	m.dropPreview()
 	if m.open != nil {
 		m.open.dropEstimate()
@@ -120,6 +121,7 @@ type model struct {
 	checker    func(context.Context, apply.Request) (apply.Checked, error)
 	copier     copier
 	remover    remover
+	returner   returner
 	volume     func(root string) (mount.Volume, error) // nil for the real ones
 
 	width, height int
@@ -148,7 +150,8 @@ type model struct {
 	days     int64          // the age that the user chose for it, 0 for nas_after_days
 	preview  *preview       // nil unless Reports shows one
 	applying *applying      // nil unless Reports shows the saved plans
-	run      *applyRun      // nil unless a copy or removal runs or its result wasn't left yet
+	moved    *moved         // nil unless Reports shows the moved folders
+	run      *applyRun      // nil unless a copy, removal or copy back runs or its result wasn't left yet
 	saving   *preview       // whose plan is being saved, until the page has shown how that ended
 	closing  sync.WaitGroup // reports, comparisons and previews
 
@@ -166,7 +169,8 @@ type model struct {
 
 func newModel() *model {
 	return &model{now: time.Now, checkup: doctor.Check, scanner: walk.Scan, importer: gduimport.Import,
-		classifier: classify.Run, checker: apply.Check, copier: apply.Run, remover: apply.Remove, lastUsed: report.Spotlight()}
+		classifier: classify.Run, checker: apply.Check, copier: apply.Run, remover: apply.Remove, returner: apply.CopyBack,
+		lastUsed: report.Spotlight()}
 }
 
 type (
@@ -298,6 +302,7 @@ func (m *model) show(p page) tea.Cmd {
 	if p != reportsPage {
 		m.leavePreview()
 		m.leaveCheck()
+		m.leaveBackCheck()
 	}
 	switch {
 	case p == doctorPage && m.findings == nil:
@@ -345,6 +350,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.listedPlans(msg)
 	case planCheckedMsg:
 		m.checkedPlan(msg)
+	case movedMsg:
+		m.listedMoved(msg)
+	case backCheckedMsg:
+		m.checkedBack(msg)
 	case runProgressMsg:
 		if msg.run == m.run && m.runs() {
 			m.run.progress = msg.runProgress
@@ -546,6 +555,9 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 			if m.applying != nil {
 				return tea.Batch(m.refresh(), m.applyAgain())
 			}
+			if m.moved != nil {
+				return tea.Batch(m.refresh(), m.movedAgain())
+			}
 			if m.preview != nil {
 				return tea.Batch(m.refresh(), m.loadPreview(m.preview.left))
 			}
@@ -568,6 +580,9 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 	case reportsPage:
 		if m.applying != nil {
 			return m.applyKey(key)
+		}
+		if m.moved != nil {
+			return m.movedKey(key)
 		}
 		if m.preview != nil {
 			return m.previewKey(key)
