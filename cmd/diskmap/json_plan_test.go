@@ -296,13 +296,13 @@ func TestJSON_Plan(t *testing.T) {
 		away = "it is not connected. Not known: its free space, and whether something is already at a target. This plan can't be saved."
 	)
 	const destinations = `{"name":"nas","path":"/mnt/nas","problem":null,"message":"It has 50 GiB free now.","free_bytes":53687091200,"needed_bytes":7516192768,"reclaimable_bytes":3221225472,"entries":[` +
-		`{"original":{"path":"/home/me/a"},"files_only":true,"copy":{"path":"/mnt/nas/a"},"length_bytes":1073741824,"allocated_bytes":2147483648,"file_count":2,"newest_file_at":"2023-12-31T23:00:00Z","age_days":790,"message":"Because.","warnings":[` +
+		`{"kind":"copy","original":{"path":"/home/me/a"},"files_only":true,"copy":{"path":"/mnt/nas/a"},"length_bytes":1073741824,"allocated_bytes":2147483648,"file_count":2,"newest_file_at":"2023-12-31T23:00:00Z","age_days":790,"message":"Because.","warnings":[` +
 		`{"code":"hard-linked-files","message":"some files are hard links to each other, which not every drive can store"},{"code":"links-left-out","message":"links and special files directly in this folder are not included"}]},` +
-		`{"original":{"path":"/home/me/b"},"files_only":false,"copy":{"path":"/mnt/nas/b"},"length_bytes":5368709120,"allocated_bytes":1073741824,"file_count":1,"newest_file_at":"2024-03-01T00:00:00Z","age_days":730,"message":"Because of b.","warnings":[]}]},` +
+		`{"kind":"copy","original":{"path":"/home/me/b"},"files_only":false,"copy":{"path":"/mnt/nas/b"},"length_bytes":5368709120,"allocated_bytes":1073741824,"file_count":1,"newest_file_at":"2024-03-01T00:00:00Z","age_days":730,"message":"Because of b.","warnings":[]}]},` +
 		`{"name":"small","path":"/mnt/small","problem":"not-enough-room","message":"` + room + `","free_bytes":2147483648,"needed_bytes":4294967296,"reclaimable_bytes":3221225472,"entries":[` +
-		`{"original":{"path":"/home/me/d"},"files_only":false,"copy":{"path":"/mnt/small/d"},"length_bytes":4294967296,"allocated_bytes":3221225472,"file_count":9,"newest_file_at":"2024-04-01T00:00:00Z","age_days":699,"message":"Because of d.","warnings":[]}]},` +
+		`{"kind":"copy","original":{"path":"/home/me/d"},"files_only":false,"copy":{"path":"/mnt/small/d"},"length_bytes":4294967296,"allocated_bytes":3221225472,"file_count":9,"newest_file_at":"2024-04-01T00:00:00Z","age_days":699,"message":"Because of d.","warnings":[]}]},` +
 		`{"name":"usb","path":"/mnt/usb","problem":"not-connected","message":"` + away + `","free_bytes":null,"needed_bytes":6442450944,"reclaimable_bytes":1610612736,"entries":[` +
-		`{"original":{"path":"/home/me/c"},"files_only":false,"copy":{"path":"/mnt/usb/c"},"length_bytes":6442450944,"allocated_bytes":1610612736,"file_count":6,"newest_file_at":"2024-02-01T00:00:00Z","age_days":759,"message":"Because of c.","warnings":[]}]}`
+		`{"kind":"copy","original":{"path":"/home/me/c"},"files_only":false,"copy":{"path":"/mnt/usb/c"},"length_bytes":6442450944,"allocated_bytes":1610612736,"file_count":6,"newest_file_at":"2024-02-01T00:00:00Z","age_days":759,"message":"Because of c.","warnings":[]}]}`
 	rows := []string{`{"path":"/home/me/u00","files_only":false,"allocated_bytes":20971520,"age_days":400,"reason":"last-use-unknown","last_use_unknown":"no-date","message":"Not in the plan: last use unknown: Spotlight has no date for some files.","at_target":null}`}
 	for i := 1; i < 12; i++ {
 		rows = append(rows, fmt.Sprintf(`{"path":"/home/me/u%02d","files_only":%t,"allocated_bytes":%d,"age_days":%d,"reason":"no-mirror","last_use_unknown":null,"message":"Not in the plan: no mirror in the config covers it.","at_target":null}`, i, i == 1, (20-i)<<20, 400+i))
@@ -438,7 +438,7 @@ func TestJSON_PlanSaves(t *testing.T) {
 	if after := tree(t, base); err != nil || !maps.Equal(before, after) {
 		t.Errorf("%v\nbefore %v\nafter  %v", err, before, after)
 	}
-	has(t, out, `"entries":[{"original":{"path":`+quoted(t, base+"/home/Documents/old")+`}`, `"saved_plan":null}`)
+	has(t, out, `"entries":[{"kind":"copy","original":{"path":`+quoted(t, base+"/home/Documents/old")+`}`, `"saved_plan":null}`)
 
 	out, err = plannedJSONOutput(t.Context(), t, longAgo, connected, "--save")
 	files := list(t, base+"/data/plans")
@@ -532,8 +532,8 @@ func TestJSON_Apply(t *testing.T) {
 	}
 	theirs, mine := `{"code":"staged-copy","message":`+message(theirsText)+`}`, `{"code":"staged-copy","message":`+message(mineText)+`}`
 	const (
-		interrupted = `"interrupted":[{"id":"MINE","state":"copying","original":{"path":"/home/Documents/mix"},"files_only":true,"copy":{"path":"/drive/Docs/mix"},"size_bytes":1}]`
-		removable   = `"removable":[{"id":"COPIED","state":"verified","original":{"path":"/home/Documents/old"},"files_only":false,"copy":{"path":"/drive/Docs/old"},"size_bytes":209715200,"drive_available":true,"message":""}]`
+		interrupted = `"interrupted":[{"id":"MINE","state":"copying","original":{"path":"/home/Documents/mix"},"files_only":true,"copy":{"path":"/drive/Docs/mix"},"size_bytes":1,"adopted":false}]`
+		removable   = `"removable":[{"id":"COPIED","state":"verified","original":{"path":"/home/Documents/old"},"files_only":false,"copy":{"path":"/drive/Docs/old"},"size_bytes":209715200,"adopted":false,"drive_available":true,"message":""}]`
 	)
 	out, err := check()
 	if err != nil {
@@ -541,8 +541,8 @@ func TestJSON_Apply(t *testing.T) {
 	}
 	equal(t, out, `{"schema":1,"command":"apply","status":"ok","data":{"outcome":"holds","refusals":[],"plan":{"index":{"path":"/data/index-DATE.db"},"finished_at":"TIME","ages_until":"TIME","needed_bytes":209715200,"reclaimable_bytes":0,`+
 		`"destinations":[{"name":"nas","path":"/drive","problem":null,"message":"It has 100 GiB free now.","free_bytes":107374182400,"needed_bytes":209715200,"reclaimable_bytes":0,"entries":[`+
-		`{"original":{"path":"/home/Documents/mix"},"files_only":true,"copy":{"path":"/drive/Docs/mix"},"length_bytes":209715200,"allocated_bytes":0,"file_count":1,"newest_file_at":"TIME","age_days":800,`+
-		`"message":"Newest file DATE. Spotlight says now: newest last use DATE, for 1 of 1 files over 100 MB. Smaller files were not checked.","warnings":[]}]}]},`+
+		`{"kind":"copy","original":{"path":"/home/Documents/mix"},"files_only":true,"copy":{"path":"/drive/Docs/mix"},"length_bytes":209715200,"allocated_bytes":0,"file_count":1,"newest_file_at":"TIME","age_days":800,`+
+		`"message":"Newest file DATE. Spotlight says now: newest last use DATE, for 1 of 1 files over 100 MB. Smaller files were not checked.","warnings":[]}]}],`+nothingSeen+`},`+
 		interrupted+`,`+removable+`},"warnings":[`+theirs+`],"error":null}`+"\n")
 
 	a.write("home/Documents/mix/added", "x")
@@ -619,7 +619,7 @@ func TestJSON_ApplyOnlyInterrupted(t *testing.T) {
 	m := moves.Move{ID: "A", Source: "/home/me/caf\xe9", Destination: "/mnt/archive/caf\xe8", State: moves.Verified, Bytes: 3, Root: "/mnt/archive"}
 	result, err := checkJSON(t.Context(), apply.Request{File: file, Volume: missing}, apply.Checked{Interrupted: []moves.Move{m}, Removable: []moves.Move{m}, RemovalCode: "0123456789ab"}, nil)
 	a.must(err)
-	const move = `{"id":"A","state":"verified","original":{"path":"/home/me/caf` + "\ufffd" + `","path_base64":"L2hvbWUvbWUvY2Fm6Q=="},"files_only":false,"copy":{"path":"/mnt/archive/caf` + "\ufffd" + `","path_base64":"L21udC9hcmNoaXZlL2NhZug="},"size_bytes":3`
+	const move = `{"id":"A","state":"verified","original":{"path":"/home/me/caf` + "\ufffd" + `","path_base64":"L2hvbWUvbWUvY2Fm6Q=="},"files_only":false,"copy":{"path":"/mnt/archive/caf` + "\ufffd" + `","path_base64":"L21udC9hcmNoaXZlL2NhZug="},"size_bytes":3,"adopted":false`
 	equal(t, written(t, result), `{"schema":1,"command":"apply","status":"ok","data":{"outcome":"only-interrupted","refusals":[],"plan":null,"interrupted":[`+move+`}],"removable":[`+move+
 		`,"drive_available":false,"message":"The drive with this copy isn't at its recorded place now. Without it, a removal leaves this entry as it is."}]},"warnings":[],"error":null}`+"\n")
 }

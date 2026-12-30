@@ -642,8 +642,8 @@ func TestEachSameSize_OnlyRegularFilesThatShareTheirSize(t *testing.T) {
 		{Dir: 1, Name: "device", Mode: unix.S_IFCHR},
 	})
 	r := openIndex(t, path)
-	b, a := Sized{4, 20, "b", 2, 1<<64 - 1}, Sized{4, 20, "a", 2, 1<<64 - 1}
-	w, x, y, z := Sized{2, 9, "w", 0, 0}, Sized{1, 9, "x", 1, 4}, Sized{3, 9, "y\xff", 1, 5}, Sized{4, 9, "z", 1, 5}
+	b, a := Sized{4, 20, "b", 2, 1<<64 - 1, 7}, Sized{4, 20, "a", 2, 1<<64 - 1, 7}
+	w, x, y, z := Sized{2, 9, "w", 0, 0, 7}, Sized{1, 9, "x", 1, 4, 7}, Sized{3, 9, "y\xff", 1, 5, 7}, Sized{4, 9, "z", 1, 5, 7}
 	for _, tc := range []struct {
 		folders []int64
 		empty   int64

@@ -34,6 +34,7 @@ sample of the longest tables. CI always runs all of them.
 | What is checked before an entry is copied, in `apply.go` | `just test-apply check` |
 | Copying, recording and publishing, in `apply.go` | `just test-apply run` |
 | Earlier copies and what an interrupted run left, in `earlier.go` | `just test-apply earlier` |
+| Recording what is already there, in `adopt.go` | `go test -run Adopt ./internal/transfer ./internal/apply` |
 | Removing originals, in `remove.go` | `just test-apply remove`, and the [recovery tests](#recovery-tests) |
 | `internal/transfer`, `internal/moves` or `internal/plan` | the tests of that package, then `just test-short ./internal/apply` |
 | Anything, before a pull request | `just check` |

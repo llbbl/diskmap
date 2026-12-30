@@ -234,7 +234,7 @@ func (a *Audited) compare(ctx context.Context, full bool, files []moves.File) er
 	if err == nil {
 		defer func() { _ = p.root.Close() }() // it was only read
 		staging := transfer.Job{ID: m.ID, Root: "."}.Staging()
-		if at, err := p.way(staging); err == nil && at == all {
+		if at, err := p.way(staging); !m.Adopted && err == nil && at == all {
 			a.Staging = filepath.Join(m.Root, staging)
 		}
 		// Up to the target itself, because some names sort before the "." that stands for it in the list.
