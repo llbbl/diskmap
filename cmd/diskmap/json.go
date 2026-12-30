@@ -32,6 +32,7 @@ const (
 	codeUsage        = "usage"
 	codeInterrupted  = "interrupted"
 	codeUnclassified = "unclassified"
+	codeNotSupported = "not-supported"
 
 	codeNote        = "note"
 	codeScanEnd     = "scan-end-unknown"
@@ -147,6 +148,8 @@ func errorJSON(err error) *jsonMessage {
 		code = codeInterrupted
 	} else if errors.Is(err, index.ErrUnclassified) {
 		code = codeUnclassified
+	} else if _, ok := errors.AsType[notSupportedError](err); ok {
+		code = codeNotSupported
 	}
 	return &jsonMessage{code, err.Error()}
 }

@@ -22,6 +22,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/doctor"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/mount"
@@ -38,6 +39,7 @@ const (
 	usageApply       = "diskmap apply <plan> [--json | --approve code | --remove code]"
 	usageAudit       = "diskmap audit [--full] [--json] [move ID]"
 	usageClassify    = "diskmap classify [index]"
+	usageDev         = "diskmap dev [--all] [--json] [index]"
 	usageDiff        = "diskmap diff [--all] [--json] [old.db new.db]"
 	usageDoctor      = "diskmap doctor [--links [--all]] [--json]"
 	usageDuplicates  = "diskmap duplicates [--check [--max-read SIZE] [--all]] [--min-size SIZE] [--json] [folder...]"
@@ -53,6 +55,7 @@ const (
 	usageRustTargets = "diskmap rust-targets [--apply] [path...]"
 	usageScan        = "diskmap scan [folder...]"
 	usageScanTo      = "diskmap scan --destination <name>"
+	usageTimeMachine = "diskmap timemachine [--json] [path...]"
 	usageTUI         = "diskmap tui"
 	usageUnpin       = "diskmap unpin <scan>"
 )
@@ -69,6 +72,9 @@ func main() {
 		},
 		"classify": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return classifyIndex(ctx, args, os.Stdout) })
+		},
+		"dev": func(args []string) error {
+			return withJSONError(os.Stdout, "dev", args, stoppable(func(ctx context.Context) error { return printDev(ctx, args, os.Stdout) }))
 		},
 		"diff": func(args []string) error {
 			return withJSONError(os.Stdout, "diff", args, stoppable(func(ctx context.Context) error { return printDiff(ctx, args, os.Stdout) }))
@@ -108,6 +114,9 @@ func main() {
 		"scan": func(args []string) error {
 			return stoppable(func(ctx context.Context) error { return scanFolders(ctx, args, os.Stdout) })
 		},
+		"timemachine": func(args []string) error {
+			return withJSONError(os.Stdout, "timemachine", args, stoppable(func(ctx context.Context) error { return printBackups(ctx, args, doctor.TimeMachine(), os.Stdout) }))
+		},
 		"tui":   openViewer,
 		"unpin": func(args []string) error { return pinScan(args, false, os.Stdout) },
 	}
@@ -120,6 +129,7 @@ func main() {
 			usageApply,
 			usageAudit,
 			usageClassify,
+			usageDev,
 			usageDiff,
 			usageDoctor,
 			usageDuplicates,
@@ -135,6 +145,7 @@ func main() {
 			usageRustTargets,
 			usageScan,
 			usageScanTo,
+			usageTimeMachine,
 			usageTUI,
 			usageUnpin,
 		}, "\n       "))

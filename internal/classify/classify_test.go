@@ -127,7 +127,7 @@ func stored(t *testing.T, path string) (projects, tags []string) {
 		}
 		projects = append(projects, fmt.Sprintf("%s: %s, %s", p.Path, p.Kind, activity))
 	}
-	for _, kind := range []index.TagKind{index.BuildOutput, index.ToolCache, index.UserData, index.ManualReview} {
+	for _, kind := range []index.TagKind{index.BuildOutput, index.ToolCache, index.UserData, index.ManualReview, index.Toolchain, index.ToolData} {
 		found, err := r.Tags(t.Context(), kind, 0, index.MaxPage)
 		if err != nil {
 			t.Fatal(err)
@@ -332,6 +332,62 @@ func TestRun_HomeFolder(t *testing.T) {
 	})
 }
 
+func TestRun_Tooling(t *testing.T) {
+	check(t, map[string]testCase{
+		"versions": {
+			entries: []string{home + "/.rustup/toolchains/1.79/x@1", home + "/.rustup/toolchains/1.80/!unreadable", home + "/.rustup/toolchains/file@1", home + "/.rustup/tmp/x@1",
+				home + "/.nvm/.git/HEAD@1", home + "/.nvm/package.json@1", home + "/.nvm/versions/node/v20/package.json@1", home + "/.nvm/versions/node/v20/lib/node_modules/x@1",
+				home + "/.pyenv/versions/3.12/go.mod@1", home + "/.pyenv/versions/3.12/envs/x@1", home + "/.rbenv/versions/3.3/x@1",
+				home + "/.local/share/uv/python/cpython-3.12/x@1", home + "/.local/share/uv/python/.temp/x@1"},
+			tags: []string{
+				home + "/.local/share/uv/python/cpython-3.12: toolchain uv",
+				home + "/.nvm/versions/node/v20/lib/node_modules: build node_modules of unknown",
+				home + "/.nvm/versions/node/v20: toolchain nvm",
+				home + "/.pyenv/versions/3.12: toolchain pyenv",
+				home + "/.rbenv/versions/3.3: toolchain rbenv",
+				home + "/.rustup/toolchains/1.79: toolchain rustup",
+				home + "/.rustup/toolchains/1.80: toolchain rustup (incomplete)"}},
+		"loose files next to a tool": {
+			entries: []string{home + "/.rustup/toolchains/1.79/x@1", home + "/.rustup/backup@800", home + "/.rbenv/shims/x@800", home + "/.local/share/uv/x@800",
+				home + "/.local/share/x@800", home + "/sdk/go1.22.1/x@1", home + "/sdk/x@800"},
+			tags: []string{home + "/.local/share: user files", home + "/.rustup/toolchains/1.79: toolchain rustup",
+				home + "/sdk/go1.22.1: toolchain go", home + "/sdk: user files"}},
+		"only Go in ~/sdk": {
+			entries: []string{home + "/sdk/go1.22.1/src/go.mod@1", home + "/sdk/go1.23rc1/x@1", home + "/sdk/go1.18beta2/x@1", home + "/sdk/gotip/.git/HEAD@1", home + "/sdk/gotip/go.mod@1",
+				home + "/sdk/go2/go.mod@8", home + "/sdk/go2rtc/go.mod@9", home + "/sdk/go101/x@1", home + "/sdk/other/x@1", home + "/sdk/go/x@1"},
+			projects: []string{home + "/sdk/go2: go, 8 days", home + "/sdk/go2rtc: go, 9 days"},
+			tags: []string{home + "/sdk/go1.18beta2: toolchain go", home + "/sdk/go1.22.1: toolchain go", home + "/sdk/go1.23rc1: toolchain go", home + "/sdk/go101: user folder", home + "/sdk/go: user folder",
+				home + "/sdk/gotip: toolchain go", home + "/sdk/other: user folder"}},
+		"other folders": {
+			entries: []string{home + "/.local/share/virtualenvs/app/pyproject.toml@1", home + "/.local/share/virtualenvs/app/__pycache__/x@1",
+				home + "/Library/Developer/Xcode/DerivedData/x@1", home + "/Library/Developer/CoreSimulator/x@1", home + "/Library/Containers/com.docker.docker/x@1", home + "/Library/Containers/x/y@1"},
+			tags: []string{
+				home + "/.local/share/virtualenvs/app/__pycache__: build __pycache__ of unknown",
+				home + "/.local/share/virtualenvs: tool-data virtualenvs",
+				home + "/Library/Containers/com.docker.docker: tool-data docker",
+				home + "/Library/Developer/CoreSimulator: tool-data simulators",
+				home + "/Library/Developer/Xcode/DerivedData: tool-data xcode-derived"}},
+		"the same names elsewhere": {
+			entries: []string{"/homes/other/.rustup/toolchains/1.79/x@1", "/srv/sdk/go1.22.1/go.mod@9", home + "/work/sdk/go1.22.1/go.mod@9",
+				home + "/work/.pyenv/versions/3.12/x@1", home + "/virtualenvs/x@1"},
+			projects: []string{home + "/work/sdk/go1.22.1: go, 9 days", "/srv/sdk/go1.22.1: go, 9 days"},
+			tags:     []string{home + "/virtualenvs: user folder", home + "/work/.pyenv: user folder"}},
+		"scan of a folder with versions": {
+			roots: []string{home + "/.rustup/toolchains"}, entries: []string{home + "/.rustup/toolchains/1.79/x@1"},
+			tags: []string{home + "/.rustup/toolchains/1.79: toolchain rustup"}},
+		"scan of a version": {
+			roots: []string{home + "/sdk/go1.22.1"}, entries: []string{home + "/sdk/go1.22.1/go.mod@1"},
+			tags: []string{home + "/sdk/go1.22.1: toolchain go"}},
+		"scan of a part of a version": {
+			roots:   []string{home + "/sdk/go1.22.1/src", home + "/.nvm/versions/node/v20/lib/node_modules"},
+			entries: []string{home + "/sdk/go1.22.1/src/go.mod@1", home + "/.nvm/versions/node/v20/lib/node_modules/x@1"},
+			tags:    []string{home + "/.nvm/versions/node/v20/lib/node_modules: build node_modules of unknown"}},
+		"scan of the data volume": {
+			roots: []string{dataVolume}, entries: []string{dataVolume + home + "/.rbenv/versions/3.3/x@1"},
+			tags: []string{dataVolume + home + "/.rbenv/versions/3.3: toolchain rbenv"}},
+	})
+}
+
 func TestRun_RootsInsideSomething(t *testing.T) {
 	check(t, map[string]testCase{
 		"below node_modules": {
@@ -381,12 +437,12 @@ func TestRun_RootsInsideSomething(t *testing.T) {
 func TestRun_LetterCase(t *testing.T) {
 	before := foldCase
 	t.Cleanup(func() { foldCase = before })
-	entries := []string{"/HOMES/Me/library/caches/x/y@1", "/a/cargo.toml@5", "/a/Target/cachedir.tag@1", "/a/.GIT/LOGS/head@2"}
+	entries := []string{"/HOMES/Me/library/caches/x/y@1", "/a/cargo.toml@5", "/a/Target/cachedir.tag@1", "/a/.GIT/LOGS/head@2", "/HOMES/Me/SDK/Go1.22RC1/x@1"}
 	foldCase = true
 	check(t, map[string]testCase{"ignored": {entries: entries, projects: []string{"/a: git, 2 days"},
-		tags: []string{"/HOMES/Me/library/caches/x: cache other", "/a/Target: build target of /a"}}})
+		tags: []string{"/HOMES/Me/SDK/Go1.22RC1: toolchain go", "/HOMES/Me/library/caches/x: cache other", "/a/Target: build target of /a"}}})
 	foldCase = false
-	check(t, map[string]testCase{"exact": {entries: entries}})
+	check(t, map[string]testCase{"exact": {entries: append(entries, home+"/sdk/Go1.22.1/x@1"), tags: []string{home + ": user folder"}}})
 }
 
 func TestRun_HomeThroughASymlink(t *testing.T) {
