@@ -14,6 +14,7 @@ import (
 	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/text"
+	"github.com/llbbl/diskmap/internal/transfer"
 )
 
 // Untouched is only about the run that says it, because earlier runs can have removed originals, and so can anyone else.
@@ -116,9 +117,25 @@ func (c Checked) Removals(home string, volume func(root string) (mount.Volume, e
 		Line{Text: "The code changes when another entry is copied."})
 }
 
+// meaning says what the limits of a destination mean for a copy.
+func meaning(root string, limits transfer.Limits) string {
+	says := fmt.Sprintf("The destination %q has limits.", root)
+	if limits.NoExclusiveRename {
+		says += " It can't rename without the risk of replacing something, so diskmap makes an empty folder at the target and puts the copy of a folder in its place. " +
+			"Single files are not copied there."
+	}
+	if limits.NoHardLinks {
+		says += " It has no hard links, so folders with files that are hard links of each other are not copied there."
+	}
+	return says
+}
+
 // Lines says how a run ended that returned r and err. The error it returns says why it ended early, and is safe to print.
 func (r Result) Lines(ctx context.Context, home string, err error) ([]Line, error) {
 	lines := Warnings(r.Notes)
+	for _, limited := range r.Limited {
+		lines = append(lines, Line{Text: text.Clean(limited)})
+	}
 	if err != nil && len(r.Before)+len(r.Copied)+len(r.Adopted)+len(r.Refused)+len(r.Left) == 0 {
 		return lines, fmt.Errorf("nothing was copied: %w", Explain(ctx, "stopped", err))
 	}

@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -182,6 +183,31 @@ func TestHolder_KilledAtEveryStep(t *testing.T) {
 	}
 }
 
+func noBirth(int, string, *unix.Stat_t) (unix.Timespec, uint32, error) {
+	return unix.Timespec{}, 0, nil
+}
+
+// reborn gives the holder in the marker another birth time, as if its number was used again for the folder at the target.
+func reborn(j Job, born func(int64) int64) error {
+	text, err := os.ReadFile(j.entry() + "/marker")
+	if err != nil {
+		return err
+	}
+	start := strings.LastIndex(string(text), "holder ")
+	var id identity
+	if _, err := fmt.Sscanf(string(text[start:]), "holder %d %d\n", &id.ino, &id.born); err != nil {
+		return err
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(j.Target, &st); err != nil {
+		return err
+	} else if st.Ino != id.ino || id.born <= 0 {
+		return fmt.Errorf("the marker has %+v for number %d", id, st.Ino)
+	}
+	id.born = born(id.born)
+	return os.WriteFile(j.entry()+"/marker", append(text[:start], holderLine(id)...), 0o600)
+}
+
 // Someone changes the target between two runs.
 func TestHolder_ChangedBetweenRuns(t *testing.T) {
 	put := func(name, content string) func(Job) error {
@@ -204,6 +230,8 @@ func TestHolder_ChangedBetweenRuns(t *testing.T) {
 		"._ file":                       {"held", put("._new", double), errFolderInUse, errFolderInUse},
 		"Finder file":                   {"held", put(".DS_Store", "x"), errFolderInUse, errFolderInUse},
 		"other empty folder":            {"held", swap(folder), errUnknownFolder, errUnknownFolder},
+		"same number, other birth time": {"held", func(j Job) error { return reborn(j, func(at int64) int64 { return at - 1 }) }, errUnknownFolder, errUnknownFolder},
+		"same number, no birth time":    {"held", func(j Job) error { return reborn(j, func(int64) int64 { return 0 }) }, errUnknownFolder, errUnknownFolder},
 		"other full folder":             {"held", swap(func(path string) error { return errors.Join(folder(path), write(path+"/a", "mine")) }), fs.ErrExist, nil},
 		"file for the folder":           {"held", swap(func(path string) error { return write(path, "mine") }), fs.ErrExist, nil},
 		"link to the folder":            {"held", swap(func(path string) error { return os.Symlink("../../away", path) }), fs.ErrExist, nil},
@@ -242,6 +270,66 @@ func TestHolder_ChangedBetweenRuns(t *testing.T) {
 			equal(t, "folder of the target", theirs, snapshot(t, filepath.Dir(j.Target), true))
 		})
 	}
+}
+
+// Without a birth time, the number alone must not do, neither for a new holder nor for an earlier one.
+func TestHolder_BirthTimeUnknown(t *testing.T) {
+	for name, c := range map[string]struct {
+		step string
+		want error
+	}{"new": {"", errNoBirth}, "earlier": {"held", errUnknownFolder}} {
+		t.Run(name, func(t *testing.T) {
+			j := limitedCopy(t, c.step)
+			replace(t, &birth, noBirth)
+			replace(t, &renameOver, func(int, string, int, string) error {
+				t.Error("it tried to rename")
+				return unix.EIO
+			})
+			if err := Publish(j); !errors.Is(err, c.want) {
+				t.Errorf("Publish: %v, want %v", err, c.want)
+			}
+			if empty, ours, err := AtTarget(j); !empty || ours || err != nil {
+				t.Errorf("empty %v, ours %v, %v", empty, ours, err)
+			}
+			replace(t, &renameOver, unix.Renameat)
+			j.leavesFolder(t, errUnknownFolder)
+			if !exists(j.Target) {
+				t.Error("the folder at the target is gone")
+			}
+		})
+	}
+}
+
+func TestHolder_AtTarget(t *testing.T) {
+	for name, c := range map[string]struct {
+		step        string
+		change      func(Job) error
+		empty, ours bool
+		fails       bool
+	}{
+		"nothing":                   {"publish", func(Job) error { return nil }, false, false, false},
+		"holder":                    {"held", func(Job) error { return nil }, true, true, false},
+		"unknown":                   {"holding", func(Job) error { return nil }, true, false, false},
+		"same number":               {"held", func(j Job) error { return reborn(j, func(at int64) int64 { return at + 1 }) }, true, false, false},
+		"in use":                    {"held", func(j Job) error { return write(j.Target+"/new", "mine") }, false, false, false},
+		"way is a link":             {"publish", linkWay, false, false, false},
+		"way of a holder is a link": {"held", linkWay, false, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := limitedCopy(t, c.step)
+			must(t, c.change(j))
+			before := snapshot(t, j.Root, true)
+			empty, ours, err := AtTarget(j)
+			if empty != c.empty || ours != c.ours || (err != nil) != c.fails {
+				t.Errorf("empty %v, ours %v, %v", empty, ours, err)
+			}
+			equal(t, "destination", before, snapshot(t, j.Root, true))
+		})
+	}
+}
+
+func linkWay(j Job) error {
+	return errors.Join(os.Rename(j.Root+"/archive", j.Root+"/away"), os.Symlink("away", j.Root+"/archive"))
 }
 
 // Someone changes the target while Publish works.

@@ -17,9 +17,28 @@ import (
 var (
 	errUnknownFolder = errors.New("an empty folder is at the target, and nothing shows that diskmap made it. You can remove it if you didn't make it")
 	errFolderInUse   = errors.New("diskmap made the folder at the target to put the copy in its place, but something else is in it now, so diskmap leaves it alone")
+	errNoBirth       = errors.New("the destination doesn't say when a folder was made, so diskmap couldn't tell its own empty folder from another one later")
 )
 
 func holderLine(id identity) string { return fmt.Sprintf("holder %d %d\n", id.ino, id.born) }
+
+// holderID is like identify, but has the birth time on every system, because a share can use the number of a deleted
+// folder again. born is 0 if the time is unknown, and then nothing may count as the holder.
+func holderID(dir *os.File, name string, st *unix.Stat_t) (identity, error) {
+	at, _, err := birth(fd(dir), name, st)
+	return identity{st.Ino, max(0, at.Nano())}, err
+}
+
+func openHolderID(f *os.File) (identity, error) {
+	st, err := fstat(f)
+	if err != nil {
+		return identity{}, err
+	}
+	return holderID(f, "", &st)
+}
+
+// holds reports whether id is that of the last holder in the marker.
+func (s *staged) holds(id identity) bool { return id == s.held && id.born != 0 }
 
 // holder opens the holder that an earlier Publish left as name in to. It returns nil if there is nothing, or
 // something that can't be a holder.
@@ -32,28 +51,28 @@ func (s *staged) holder(to *os.File, name string) (*os.File, error) {
 	}
 	f, err := openFolder(to, name, s.dev)
 	if errors.Is(err, fs.ErrPermission) {
-		if id, err := identify(to, name, &st); err != nil {
+		if id, err := holderID(to, name, &st); err != nil {
 			return nil, err
-		} else if id != s.held {
+		} else if !s.holds(id) {
 			return nil, nil
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	id, err := identityOf(f)
+	id, err := openHolderID(f)
 	if err != nil {
 		shut(f)
 		return nil, err
 	}
 	err = vacant(to, name, f)
-	if err == nil && id == s.held {
+	if err == nil && s.holds(id) {
 		return f, nil
 	}
 	shut(f)
 	if err == nil {
 		err = errUnknownFolder
-	} else if id != s.held && (errors.Is(err, errFolderInUse) || errors.Is(err, fs.ErrPermission)) {
+	} else if !s.holds(id) && (errors.Is(err, errFolderInUse) || errors.Is(err, fs.ErrPermission)) {
 		err = nil // someone else's folder, as on any other destination
 	}
 	return nil, err
@@ -67,7 +86,59 @@ func vacant(to *os.File, name string, f *os.File) error {
 	} else if len(found) > 0 {
 		return fmt.Errorf("%w: it has %q", errFolderInUse, found[0])
 	}
-	return leadsTo(to, name, f)
+	if err := leadsTo(to, name, f); err != nil {
+		return err
+	}
+	// A folder that was made since can have the same number.
+	st, err := lstatAt(to, name)
+	if err != nil {
+		return err
+	}
+	if now, err := holderID(to, name, &st); err != nil {
+		return err
+	} else if was, err := openHolderID(f); err != nil {
+		return err
+	} else if now != was {
+		return fmt.Errorf("%q was replaced", name)
+	}
+	return nil
+}
+
+// AtTarget looks at the target of a folder that is still staged, and changes nothing. empty reports whether an empty
+// folder is there, and ours whether it is the one that Publish made for this copy, by the comparison of Publish itself.
+func AtTarget(j Job) (empty, ours bool, err error) {
+	way, err := j.way()
+	if err != nil || len(way) == 0 || j.Kind != plan.Folder {
+		return false, false, err
+	}
+	root, err := j.open()
+	if err != nil {
+		return false, false, err
+	}
+	defer shut(root)
+	s, err := j.staged(root)
+	if err != nil {
+		return false, false, err
+	}
+	defer s.close()
+	last := len(way) - 1
+	to, err := j.reach(way[:last])
+	if err == nil {
+		defer shut(to)
+		var holder *os.File
+		if holder, err = s.holder(to, way[last]); holder != nil {
+			shut(holder)
+			return true, true, nil
+		}
+	}
+	switch {
+	case errors.Is(err, errUnknownFolder):
+		return true, false, nil
+	// Without a line for a holder there is none, so the check of the plan can say what is wrong at the target.
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errFolderInUse), s.held == identity{}:
+		return false, false, nil
+	}
+	return false, false, err
 }
 
 // hold makes the holder and writes it to the marker.
@@ -85,9 +156,11 @@ func (j Job) hold(s *staged, to *os.File, name string) (_ *os.File, err error) {
 			shut(f)
 		}
 	}()
-	id, err := identityOf(f)
+	id, err := openHolderID(f)
 	if err != nil {
 		return nil, err
+	} else if id.born == 0 {
+		return nil, errNoBirth
 	}
 	if err := vacant(to, name, f); err != nil {
 		return nil, err

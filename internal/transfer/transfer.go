@@ -88,6 +88,7 @@ var (
 	renameOver  = unix.Renameat
 	sameVolume  = func(a, b uint64) bool { return a == b }
 	forget      = invalidate
+	birth       = details
 	flushOne    = func(f *os.File, drive bool) error {
 		if drive {
 			return f.Sync() // on macOS, this also flushes the cache of the drive itself

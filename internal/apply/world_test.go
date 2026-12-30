@@ -27,6 +27,7 @@ import (
 	"github.com/llbbl/diskmap/internal/moves"
 	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
+	"github.com/llbbl/diskmap/internal/transfer"
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
@@ -42,6 +43,8 @@ var (
 	transferNoCache func(f *os.File) error
 	//go:linkname transferSameVolume github.com/llbbl/diskmap/internal/transfer.sameVolume
 	transferSameVolume func(a, b uint64) bool
+	//go:linkname transferRename github.com/llbbl/diskmap/internal/transfer.rename
+	transferRename func(from int, name string, to int, newName string) error
 )
 
 const (
@@ -88,6 +91,11 @@ type world struct {
 	progress                func(Progress)
 	kinds                   []plan.Kind // of the entries
 	skip                    string      // the entry that a run leaves out, although the plan has it
+
+	// What a test of the destination returns, and how many there were.
+	limits transfer.Limits
+	broken error
+	tests  int
 }
 
 func must(t *testing.T, errs ...error) {
@@ -140,7 +148,7 @@ func newWorld(t *testing.T, kinds ...plan.Kind) *world {
 
 	var st unix.Stat_t
 	must(t, planLstat(w.drive, &st))
-	w.volume = mount.Volume{Mounted: true, UUID: "U-1", Device: uint64(st.Dev), Free: 100 << 30, Total: 200 << 30}
+	w.volume = mount.Volume{Mounted: true, Local: true, UUID: "U-1", Device: uint64(st.Dev), Free: 100 << 30, Total: 200 << 30}
 
 	w.file(w.home+"/new", 1, 1)
 	w.file(w.home+"/Documents/new", 1, 1)
@@ -232,7 +240,17 @@ func (w *world) request() Request {
 	f, err := plan.Read(w.t.Context(), w.path)
 	must(w.t, err)
 	f = f.Without(func(e plan.Entry) bool { return e.ID == w.skip })
-	return Request{File: f, config: w.base + "/conf/config.toml", Home: w.home, LastUsed: longAgo, Volume: w.lookup, Progress: w.progress, step: w.step}
+	return Request{File: f, config: w.base + "/conf/config.toml", Home: w.home, LastUsed: longAgo, Volume: w.lookup, Progress: w.progress, step: w.step,
+		probe: w.test}
+}
+
+// test stands in for transfer.Probe, which would find nothing missing here.
+func (w *world) test(job transfer.Job) (transfer.Limits, error) {
+	if w.volume.Local {
+		w.t.Error("a local drive was tested")
+	}
+	w.tests++
+	return w.limits, w.broken
 }
 
 func (w *world) run(ctx context.Context) (Result, error) {
@@ -382,9 +400,12 @@ func (w *world) fails(err error, wants ...string) {
 
 func (w *world) check() (Checked, error) {
 	w.t.Helper()
-	before := snapshot(w.t, w.base)
+	before, tests := snapshot(w.t, w.base), w.tests
 	res, err := Check(w.t.Context(), w.request())
 	equal(w.t, "files before a check", before, snapshot(w.t, w.base))
+	if w.tests != tests {
+		w.t.Error("the check tested the destination, which writes there")
+	}
 	return res, err
 }
 

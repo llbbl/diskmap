@@ -27,7 +27,7 @@ func copied(t *testing.T, kinds ...plan.Kind) *world {
 	t.Helper()
 	base := must1(filepath.EvalSymlinks(t.TempDir()))
 	w := &world{t: t, base: base, home: base + "/home", drive: base + "/archive", data: base + "/data", path: base + "/plan.json", kinds: kinds,
-		volume: mount.Volume{Mounted: true, UUID: "U-1"}}
+		volume: mount.Volume{Mounted: true, Local: true, UUID: "U-1"}}
 	must(t, os.Mkdir(w.drive, 0o755), os.Mkdir(base+"/conf", 0o755))
 	w.file(w.data+"/index", 1, 1) // the record refuses an empty data_dir
 	w.config("")

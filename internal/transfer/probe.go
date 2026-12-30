@@ -151,6 +151,20 @@ func (p *probe) plain(file sample) error {
 	if err != nil {
 		return err
 	}
+	// Publish has the empty folder open during its rename, which a server can refuse.
+	held, err := openFolder(p.dir, empty.name, p.dev)
+	if err != nil {
+		return err
+	}
+	defer shut(held)
+	if id, err := openHolderID(held); err != nil {
+		return err
+	} else if id.born == 0 {
+		return errNoBirth
+	}
+	if err := vacant(p.dir, empty.name, held); err != nil {
+		return fmt.Errorf("looking at an empty folder: %w", err)
+	}
 	err = p.rename(full.name, empty.name)
 	if err == nil {
 		full.name = empty.name

@@ -52,6 +52,20 @@ func isFolder(dir int, name string) bool {
 	return unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && kindOf(&st) == unix.S_IFDIR
 }
 
+// isOpen reports whether this process has the item open.
+func isOpen(dir int, name string) bool {
+	var want, st unix.Stat_t
+	if unix.Fstatat(dir, name, &want, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	for n := range 256 {
+		if unix.Fstat(n, &st) == nil && idOf(&st) == idOf(&want) {
+			return true
+		}
+	}
+	return false
+}
+
 // create makes a new file with some content.
 func create(dir int, name, content string) error {
 	f, err := openAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o600)
@@ -144,6 +158,12 @@ func TestProbe_RefusesBrokenRule(t *testing.T) {
 		}, want: "renaming a folder over a folder that is not empty must be refused, but failed in another way: "},
 		"plain rename fails": {over: func(int, string, int, string) error { return unix.EIO },
 			want: "renaming a folder over an empty folder: "},
+		"plain rename needs the empty folder closed": {over: func(from int, name string, to int, newName string) error {
+			if isOpen(to, newName) {
+				return unix.EBUSY
+			}
+			return unix.Renameat(from, name, to, newName)
+		}, want: "renaming a folder over an empty folder: "},
 		"folder replaces a full folder": {over: func(from int, name string, to int, newName string) error {
 			err := unix.Renameat(from, name, to, newName)
 			if errors.Is(err, fs.ErrExist) {
@@ -204,6 +224,17 @@ func TestProbe_RefusesBrokenRule(t *testing.T) {
 			equal(t, "destination", before, rest(t, j))
 		})
 	}
+}
+
+func TestProbe_NeedsBirthTime(t *testing.T) {
+	j := probeJob(t)
+	replace(t, &rename, unsupported)
+	replace(t, &birth, noBirth)
+	before := rest(t, j)
+	if _, err := Probe(j); !errors.Is(err, errNoBirth) {
+		t.Errorf("err = %v", err)
+	}
+	equal(t, "destination", before, rest(t, j))
 }
 
 // Each case is alone in the folder at the end, because macOS deletes a folder that has only ._ files.
