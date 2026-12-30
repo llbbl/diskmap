@@ -89,7 +89,7 @@ func (r *run) covered(ctx context.Context, gone []moves.Move, left *plan.File) (
 func (r *run) stay(ctx context.Context, list ...moves.Move) {
 	for _, m := range list {
 		job, _ := r.job(m)
-		if ctx.Err() != nil || !exists(job.Staging()) {
+		if ctx.Err() != nil || !staged(m, job) {
 			continue
 		}
 		how := "It is unfinished, so files in it can be missing or incomplete"
@@ -141,13 +141,19 @@ func proven(m moves.Move) error {
 	if m.VolumeUUID != "" {
 		return nil
 	}
-	return fmt.Errorf("%q was copied to %q before, but it isn't there now, and the drive has no UUID to show that it is the same one. "+
-		"Nothing was changed there. If you removed the copy on purpose, make a new plan with: diskmap plan --save", m.Source, m.Destination)
+	return fmt.Errorf("%q was %s %q before, but it isn't there now, and the drive has no UUID to show that it is the same one. "+
+		"Nothing was changed there. If you removed the copy on purpose, make a new plan with: diskmap plan --save", m.Source, happened(m), m.Destination)
 }
 
 // giveUp records that a move failed and removes its staged copy. If it is stopped in between, the next
-// run removes the rest.
+// run removes the rest. An adopted one has none, and what is at its target stays.
 func (r *run) giveUp(m moves.Move, job transfer.Job) error {
+	if m.Adopted {
+		if m.State == moves.Failed {
+			return nil
+		}
+		return r.record.Change(m.ID, moves.Failed)
+	}
 	if m.State != moves.Failed {
 		job.Discarding = func() error {
 			if err := r.record.Change(m.ID, moves.Failed); err != nil {
@@ -181,7 +187,7 @@ func stays(job transfer.Job, err error) error {
 // of this file, all or none say whether its copy is at the target. In every other case, there is nothing more to do,
 // and it returns some.
 func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (extent, error) {
-	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
+	mine, staged := m.Plan == r.File.Hash, staged(m, job)
 	if staged {
 		if err := r.held(m, job, false, nil); err != nil {
 			return some, err
@@ -227,7 +233,7 @@ func (r *run) settle(ctx context.Context, m moves.Move, job transfer.Job) (exten
 // preview says how much of a move is at its target, or will be after settle. It finds the errors of settle
 // that show without writing, and changes nothing. For moves of other plans, it returns the same as settle.
 func (r *run) preview(ctx context.Context, m moves.Move, job transfer.Job) (extent, error) {
-	mine, staged := m.Plan == r.File.Hash, exists(job.Staging())
+	mine, staged := m.Plan == r.File.Hash, staged(m, job)
 	if !mine && !staged {
 		return some, nil
 	}
@@ -235,6 +241,9 @@ func (r *run) preview(ctx context.Context, m moves.Move, job transfer.Job) (exte
 		if err := r.held(m, job, false, nil); err != nil {
 			return some, err
 		}
+	}
+	if m.State != moves.Verified && m.Adopted {
+		return none, nil
 	}
 	if m.State != moves.Verified {
 		return none, disposable(job)
@@ -323,8 +332,16 @@ func unfinished(m moves.Move, job transfer.Job, err error) error {
 }
 
 func incomplete(m moves.Move) error {
-	return fmt.Errorf("%q was copied to %q before, but what is there now isn't all as it was recorded. Nothing was changed there. "+
-		"Look at both, and then make a new plan with: diskmap plan --save", m.Source, m.Destination)
+	return fmt.Errorf("%q was %s %q before, but what is there now isn't all as it was recorded. Nothing was changed there. "+
+		"Look at both, and then make a new plan with: diskmap plan --save", m.Source, happened(m), m.Destination)
+}
+
+// happened goes between the source and the destination of a move.
+func happened(m moves.Move) string {
+	if m.Adopted {
+		return "recorded at"
+	}
+	return "copied to"
 }
 
 // extent says how much of a move is at its target.
@@ -558,7 +575,7 @@ func digest(ctx context.Context, root *os.Root, path string) (sum [sha256.Size]b
 // wasChecked says whether the staging folder has a copy that was complete once. A move that failed after that can
 // still have it, because Discard renames it before it removes anything.
 func wasChecked(m moves.Move, job transfer.Job) bool {
-	return m.At[moves.Verified] != 0 && exists(job.Checked())
+	return staged(m, job) && m.At[moves.Verified] != 0 && exists(job.Checked())
 }
 
 // reads returns an error if the source no longer gives the content of a checked copy that is still staged. The check

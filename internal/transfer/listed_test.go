@@ -27,7 +27,7 @@ func TestListed_OpensNothingInTheCloud(t *testing.T) {
 		must(t, unix.Lstat(root+path, &cloud))
 		replace(t, &placeholder, func(st *unix.Stat_t) bool { return st.Ino == cloud.Ino })
 		_, err := l.Open()
-		if _, changed := errors.AsType[Changed](err); err == nil || changed || err.Error() != want {
+		if _, cloud := errors.AsType[InCloud](err); !cloud || err.Error() != want {
 			t.Errorf("%s: err = %v", path, err)
 		}
 	}

@@ -59,11 +59,11 @@ func TestRun_NoProjectsInLibraryOrDotFolders(t *testing.T) {
 	check(t, map[string]testCase{
 		"scanned from the top": {
 			entries: []string{
-				home + "/.vscode/ext/package.json@200", home + "/.vscode/ext/dist/x@200", home + "/.nvm/.git/", home + "/.nvm/package.json@200",
+				home + "/.vscode/ext/package.json@200", home + "/.vscode/ext/dist/x@200", home + "/.shell/.git/", home + "/.shell/package.json@200",
 				home + "/Library/tool/go.mod@200", home + "/Library/tool/node_modules/x@200",
 				home + "/a/.hidden/go.mod@200", "/homes/other/.tool/go.mod@200"},
 			projects: []string{home + "/a/.hidden: go, 200 days", "/homes/other/.tool: go, 200 days"},
-			tags: []string{home + "/.nvm: user folder", home + "/.vscode/ext/dist: build dist of unknown",
+			tags: []string{home + "/.shell: user folder", home + "/.vscode/ext/dist: build dist of unknown",
 				home + "/.vscode/ext: user files", home + "/Library/tool/node_modules: build node_modules of unknown"}},
 		"scanned below a dot-folder": {
 			roots:   []string{home + "/.vscode/ext"},

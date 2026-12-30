@@ -19,6 +19,9 @@ import (
 // Untouched is only about the run that says it, because earlier runs can have removed originals, and so can anyone else.
 const Untouched = "This run didn't change or delete any original."
 
+// Adopted tells a move whose copy was there before from one that diskmap copied.
+const Adopted = "Adopted: diskmap did not make this copy, but read and compared both sides."
+
 // Line is a line for the user. It is safe to print.
 type Line struct {
 	Indent int
@@ -54,7 +57,7 @@ func (c Checked) Earlier(home string) []Line {
 // line says when it changes. It is only for a Check of file that returned no error.
 func (c Checked) Approval(file *plan.File) (lines []Line, code string) {
 	if len(c.Before) == len(file.Entries()) {
-		return []Line{{Text: "Everything in this plan was copied before."}, {Text: Untouched}}, ""
+		return []Line{{Text: everything(c.Before)}, {Text: Untouched}}, ""
 	}
 	if c.Plan != nil {
 		lines = []Line{{}, {Text: "The plan still holds. Approval code: " + file.Code}}
@@ -116,7 +119,7 @@ func (c Checked) Removals(home string, volume func(root string) (mount.Volume, e
 // Lines says how a run ended that returned r and err. The error it returns says why it ended early, and is safe to print.
 func (r Result) Lines(ctx context.Context, home string, err error) ([]Line, error) {
 	lines := Warnings(r.Notes)
-	if err != nil && len(r.Before)+len(r.Copied)+len(r.Left) == 0 {
+	if err != nil && len(r.Before)+len(r.Copied)+len(r.Adopted)+len(r.Refused)+len(r.Left) == 0 {
 		return lines, fmt.Errorf("nothing was copied: %w", Explain(ctx, "stopped", err))
 	}
 	lines = append(lines, ListCopied(home, "Copied before with this file", r.Before, nil)...)
@@ -127,17 +130,13 @@ func (r Result) Lines(ctx context.Context, home string, err error) ([]Line, erro
 	switch {
 	case len(r.Copied) > 0:
 		lines = append(lines, Line{Text: fmt.Sprintf("Copied and checked %s with %s.", text.Count(int64(len(r.Copied)), "folder"), text.Size(size))})
+	case len(r.Adopted)+len(r.Refused) > 0:
 	case err != nil:
 		lines = append(lines, Line{Text: "Nothing was copied."})
 	default:
-		lines = append(lines, Line{Text: "Everything in this plan was copied before."})
+		lines = append(lines, Line{Text: everything(r.Before)})
 	}
-	if len(r.Left) > 0 {
-		lines = append(lines, Line{Text: "Not copied:"})
-		for _, e := range r.Left {
-			lines = append(lines, Line{Indent: 2, Text: text.Clean(e.Place(home)), Whole: true})
-		}
-	}
+	lines = append(lines, r.recorded(home)...)
 	lines = append(lines, Line{Text: Untouched})
 	if err != nil {
 		err = Explain(ctx, "stopped before everything was copied", err)
@@ -219,8 +218,14 @@ func (o Originals) lines(home string, left bool) []Line {
 	return lines
 }
 
-// Copying says which entry is being copied, and where to.
+// Copying says which entry is being copied, and where to, or what is being compared to adopt it.
 func (p Progress) Copying(home string) []Line {
+	if p.Entry.Adopt {
+		return []Line{
+			{Text: fmt.Sprintf("Comparing %s, %s", text.Clean(p.Entry.Place(home)), text.Size(p.Entry.Logical)), Whole: true},
+			{Indent: 2, Text: "with what is at " + text.Clean(p.Entry.Destination), Whole: true},
+		}
+	}
 	return []Line{
 		{Text: fmt.Sprintf("Copying %s, %s", text.Clean(p.Entry.Place(home)), text.Size(p.Entry.Logical)), Whole: true},
 		{Indent: 2, Text: text.Clean(p.Entry.Target()), Whole: true},
@@ -229,19 +234,27 @@ func (p Progress) Copying(home string) []Line {
 
 // Comparing says whose originals are being removed, and where their copy is.
 func (p Progress) Comparing(home string) []Line {
+	at := "copied " + p.Entry.Target()
+	if p.Entry.Adopt {
+		at = "recorded at " + p.Entry.Destination
+	}
 	return []Line{
 		{Text: fmt.Sprintf("Comparing the originals and the copy of %s, %s", text.Clean(p.Entry.Place(home)), text.Size(p.Entry.Logical)), Whole: true},
-		{Indent: 2, Text: "copied " + text.Clean(p.Entry.Target()), Whole: true},
+		{Indent: 2, Text: text.Clean(at), Whole: true},
 	}
 }
 
 // Read says how much was read in a phase that reads.
 func (p Progress) Read() string {
 	done := "copied"
-	switch p.Phase {
-	case Reading:
+	switch {
+	case p.Entry.Adopt && p.Phase == Copying:
+		done = "read at the source"
+	case p.Entry.Adopt && p.Phase == Reading:
+		done = "read at the destination"
+	case p.Phase == Reading:
 		done = "read back"
-	case Removing:
+	case p.Phase == Removing:
 		done = "read again while removing"
 	}
 	return fmt.Sprintf("%s of %s %s", text.Size(p.Bytes), text.Size(p.Entry.Logical), done)
@@ -304,8 +317,13 @@ func ListMoves(home, title string, list []moves.Move, away func(moves.Move) stri
 // MoveLines says what was moved and where to.
 func MoveLines(home string, m moves.Move) []Line {
 	source := plan.Entry{Source: m.Source, Kind: m.Kind}.Place(home)
-	return []Line{
+	lines := []Line{
 		{Indent: 2, Text: fmt.Sprintf("%10s  %s", text.Size(m.Bytes), text.Clean(source)), Whole: true},
 		{Indent: 14, Text: "to " + text.Clean(m.Destination), Whole: true},
 	}
+	if m.Adopted {
+		lines[1].Text = "at " + text.Clean(m.Destination)
+		lines = append(lines, Line{Indent: 14, Text: Adopted})
+	}
+	return lines
 }

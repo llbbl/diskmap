@@ -225,8 +225,16 @@ func TestPreview_ShowsWhatIsAlreadyThere(t *testing.T) {
 	a.shows("Already at the destination, not verified: 1 folder\n", a.preview.plan.SeenNote(), e.Line(home)+"  (1 warning)")
 	a.hides("Warning: links")
 	a.seekRow("~/Music/album")
-	a.shows(`at /mnt/nas/album\x1b on nas, 3 files`, "Warning: "+moves.WarnLeftOut+".")
-	a.hides("space leave out")
+	a.shows(`at /mnt/nas/album\x1b on nas, 3 files`, "Warning: "+moves.WarnLeftOut+".", "space leave out")
+	a.press("space")
+	a.shows("(left out)  "+e.Line(home), "space put back")
+	if left := a.preview.plan.Without(a.preview.leftOut); len(left.Seen) != 0 {
+		t.Errorf("would save %+v", left.Seen)
+	}
+	a.press("space")
+	a.hides("(left out)")
+	a.preview.plan.RecordNote = "Left out\x1b: 1 folder."
+	a.shows(`Left out\x1b: 1 folder.`)
 	a.press("enter")
 	if a.page != browsePage || a.open.sel.path() != home+"/Music/album" {
 		t.Errorf("page %d, selected %s", a.page, a.open.sel.path())

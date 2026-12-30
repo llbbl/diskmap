@@ -77,9 +77,9 @@ func read(path string) (*File, error) {
 	}
 	switch {
 	case made.Format > format:
-		return nil, fmt.Errorf("it has format %d, from a newer diskmap. This one reads format %d", made.Format, format)
-	case made.Format != format:
-		return nil, fmt.Errorf("it has format %d, and this diskmap reads format %d. %s", made.Format, format, makeNew)
+		return nil, fmt.Errorf("it has format %d, from a newer diskmap. This one reads formats %d and %d", made.Format, copyFormat, format)
+	case made.Format < copyFormat:
+		return nil, fmt.Errorf("it has format %d, and this diskmap reads formats %d and %d. %s", made.Format, copyFormat, format, makeNew)
 	}
 	hash := fmt.Sprintf("%x", sha256.Sum256(data))
 	f := &File{Hash: hash, Code: hash[:12]}
@@ -96,6 +96,9 @@ func read(path string) (*File, error) {
 			return nil, fmt.Errorf("it has two entries with the ID %s", e.ID)
 		}
 		seen[e.ID] = true
+		if e.Adopt && made.Format != format {
+			return nil, fmt.Errorf("it has format %d, which can't have an entry to record. %s", made.Format, makeNew)
+		}
 	}
 	clear(seen)
 	for _, d := range f.plan.Destinations {
@@ -135,7 +138,12 @@ func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 	if path, err := filepath.Abs(old.Index); err != nil || path != old.Index {
 		return nil, Refused{"The path of its index was changed to " + old.Index + ". " + makeNew}
 	}
-	req.Index, req.File, req.checking = old.Index, nil, true
+	req.Index, req.File, req.checking, req.adopts = old.Index, nil, true, map[string]bool{}
+	for _, e := range old.Entries {
+		if e.Adopt {
+			req.adopts[e.ID] = true
+		}
+	}
 	made, err := Make(ctx, req)
 	switch {
 	case ctx.Err() != nil:
@@ -152,6 +160,9 @@ func (f *File) Check(ctx context.Context, req Request) (*Plan, error) {
 	var kept []Entry
 	for _, e := range old.Entries {
 		now, reason := made.find(e)
+		if slices.ContainsFunc(made.Destinations, func(d *Destination) bool { return d.Name == now.DestinationName && d.Problem != "" }) {
+			now.Adopt = e.Adopt // nothing is known about its target, and complete refuses the plan for that
+		}
 		if reason == "" {
 			reason = e.changes(now)
 		}
@@ -200,8 +211,9 @@ func (p *Plan) find(e Entry) (now Entry, why string) {
 		func(o Entry) bool { return o.ID == e.ID },
 		func(o Entry) bool { return o.Source == e.Source }, // the ID depends on the target
 	} {
-		if i := slices.IndexFunc(p.Entries, same); i >= 0 {
-			return p.Entries[i], ""
+		all := p.All()
+		if i := slices.IndexFunc(all, same); i >= 0 {
+			return all[i], ""
 		}
 	}
 	for _, c := range p.Undecided {
@@ -226,6 +238,8 @@ func (e Entry) changes(now Entry) string {
 	differs(e.Destination != now.Destination || e.DestinationName != now.DestinationName,
 		fmt.Sprintf("its target is now %s on %s", now.Destination, now.DestinationName))
 	differs(e.Kind != now.Kind, fmt.Sprintf("its kind is now %q", now.Kind))
+	differs(e.Adopt && !now.Adopt, "it is no longer at its target, so it can't be recorded there")
+	differs(!e.Adopt && now.Adopt, "it is at its target by now, so it can't be copied there")
 	differs(e.Files != now.Files || e.Folders != now.Folders || e.Links != now.Links || e.Logical != now.Logical ||
 		e.Allocated != now.Allocated || !e.Newest.Equal(now.Newest), fmt.Sprintf("its files changed, and are now %s, %s and %s with %s, %s allocated, the newest from %s",
 		text.Count(now.Files, "file"), text.Count(now.Folders, "folder"), text.Count(now.Links, "link"),
@@ -239,7 +253,7 @@ func (e Entry) changes(now Entry) string {
 // keep leaves only these entries of the plan, with the destinations that they need.
 func (p *Plan) keep(entries []Entry) {
 	known := p.Destinations
-	p.Entries, p.Destinations = nil, nil
+	p.Entries, p.Seen, p.Destinations = nil, nil, nil
 	for _, d := range known {
 		d.Need = 0
 	}

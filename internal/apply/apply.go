@@ -15,6 +15,7 @@ import (
 	"github.com/llbbl/diskmap/internal/moves"
 	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
+	"github.com/llbbl/diskmap/internal/text"
 	"github.com/llbbl/diskmap/internal/transfer"
 	"github.com/llbbl/diskmap/internal/walk"
 )
@@ -62,10 +63,12 @@ type Checked struct {
 
 // Result says how far a run got.
 type Result struct {
-	Before []moves.Move // as in Checked
-	Copied []plan.Entry // in this run
-	Left   []plan.Entry // not copied, first the one that stopped the run
-	Notes  []string     // which staged copies stay
+	Before  []moves.Move // as in Checked
+	Copied  []plan.Entry // in this run
+	Adopted []plan.Entry // in this run, so recorded without a copy
+	Refused []Refusal
+	Left    []plan.Entry // not copied or recorded, first the one that stopped the run
+	Notes   []string     // which staged copies stay
 }
 
 func (r Request) hook(step string) {
@@ -239,7 +242,7 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 	rest := req.File.Without(func(e plan.Entry) bool { return !left[e.ID] })
 	gone = r.covered(ctx, gone, rest)
 	for _, m := range gone {
-		if job, _ := r.job(m); exists(job.Staging()) {
+		if job, _ := r.job(m); staged(m, job) {
 			res.Interrupted = append(res.Interrupted, m)
 		}
 	}
@@ -254,15 +257,16 @@ func (r *run) check(ctx context.Context, left *plan.File, gone []moves.Move) (*p
 	req := r.planRequest(r.cfg)
 	req.Freed = map[uint64]int64{}
 	for _, m := range gone {
-		job, _ := r.job(m)
-		req.Freed[r.volumes[m.Root].total] += taken(ctx, job.Staging())
+		if job, _ := r.job(m); staged(m, job) {
+			req.Freed[r.volumes[m.Root].total] += taken(ctx, job.Staging())
+		}
 	}
 	checked, err := left.Check(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	// Each copy checks this again, but nothing should be copied first if a later entry can't be.
-	for _, d := range checked.Destinations {
+	for _, d := range checked.Targets() {
 		if err := stagingKept(r.cfg, d.Root); err != nil {
 			return nil, err
 		}
@@ -284,7 +288,8 @@ func (r *run) check(ctx context.Context, left *plan.File, gone []moves.Move) (*p
 	return checked, nil
 }
 
-// Run copies the entries of the plan if code approves its file. It stops at the first failure. If ctx is
+// Run copies the entries of the plan if code approves its file, and then adopts those that are at their target already.
+// It stops at the first failure, except that an entry it refuses to adopt doesn't keep it from the next. If ctx is
 // cancelled, it stops during a copy or before the next one.
 func Run(ctx context.Context, req Request, code string) (res Result, err error) {
 	if code != req.File.Code {
@@ -327,7 +332,7 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 	if err != nil {
 		return res, err
 	}
-	res.Left = checked.Entries
+	res.Left = checked.All()
 	for len(gone) > 0 {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -339,18 +344,30 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 			return res, err
 		}
 	}
-	for _, e := range checked.Entries {
+	for _, e := range checked.All() {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
 		copied, err := r.copy(ctx, e)
+		if why, ok := errors.AsType[refused](err); ok && ctx.Err() == nil {
+			res.Refused, res.Left = append(res.Refused, Refusal{e, why.error}), res.Left[1:]
+			continue
+		}
 		if copied {
-			res.Copied, res.Left = append(res.Copied, e), res.Left[1:]
+			res.Left = res.Left[1:]
+			if e.Adopt {
+				res.Adopted = append(res.Adopted, e)
+			} else {
+				res.Copied = append(res.Copied, e)
+			}
 			r.report(e, Copied, e.Logical)
 		}
 		if err != nil {
 			return res, err
 		}
+	}
+	if n := len(res.Refused); n > 0 {
+		return res, fmt.Errorf("%s could not be recorded as a copy", text.Count(int64(n), "folder"))
 	}
 	return res, nil
 }
@@ -376,7 +393,8 @@ func (r *run) reading(e plan.Entry, first Phase) func(back bool, n int) {
 	}
 }
 
-// copy checks and copies one entry. Even with an error, copied is true if only the staging folder is left to remove.
+// copy checks one entry, and copies or adopts it. Even with an error, copied is true if only the staging folder is left
+// to remove.
 func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 	r.report(e, Started, 0)
 	cfg, err := r.reload()
@@ -388,18 +406,23 @@ func (r *run) copy(ctx context.Context, e plan.Entry) (copied bool, err error) {
 		now, err = r.File.CheckEntry(ctx, r.planRequest(cfg), e)
 		return err
 	})
-	if err != nil {
+	if err != nil && e.Adopt {
+		return false, refused{err}
+	} else if err != nil {
 		return false, err
 	}
 	r.hook("rechecked")
-	e = now.Entries[0]
+	e = now.All()[0]
 	d := now.Destinations[0]
-	if err := stagingKept(cfg, d.Root); err != nil {
+	if err := stagingKept(cfg, d.Root); err != nil && !e.Adopt {
 		return false, err
 	}
 
 	m := moves.Move{Plan: r.File.Hash, Entry: e.ID, Source: e.Source, DestinationName: d.Name, Root: d.Root, Destination: e.Destination,
-		VolumeUUID: d.VolumeUUID, Kind: e.Kind, Files: e.Files, Bytes: e.Named}
+		VolumeUUID: d.VolumeUUID, Kind: e.Kind, Files: e.Files, Bytes: e.Named, Adopted: e.Adopt}
+	if e.Adopt {
+		return r.adopt(ctx, e, m, dev, ino)
+	}
 	if m.ID, err = r.record.Begin(m); err != nil {
 		return false, err
 	}
