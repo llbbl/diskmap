@@ -30,7 +30,7 @@ diskmap doctor
   where that isn't known. This takes 5 seconds at most and never counts as failed, and the viewer's Doctor page doesn't show it.
 - To make sure a drive is always the same one, copy the UUID that `doctor` prints into `volume_uuid` for
   that destination. Some network shares don't report one.
-- On macOS, it warns if a destination says that it can't rename without replacing, because `diskmap apply` can't copy there yet.
+- On macOS, it warns if a destination says that it can't rename without replacing, because `diskmap apply` only copies folders to such a share, not single files, and nothing to such a local drive.
 - `diskmap doctor --links` also lists broken symlinks among those in the current index. It never changes them.
   Following a symlink can mount a share that is set up to mount on demand, wake a disk or make the system fetch the listing of a cloud folder.
 
@@ -343,8 +343,15 @@ diskmap apply <plan> --remove <code>    # delete the originals of what was copie
 - The file is a selection: you can remove entries first, or add some from a newer plan of the same scan. Each entry must be
   exactly as in a plan made now, or the file is refused with the reason. The code is only good for the file as it is.
 - Each folder is checked once more right before its turn, copied to `.diskmap-staging` on the destination, read back and compared,
-  and only then renamed to its target. Nothing at the destination is ever replaced. A destination that can't promise that
-  is refused.
+  and only then renamed to its target. Nothing at the destination is ever replaced, except on the kind of share below.
+- Some network shares, such as SMB shares on macOS, can't rename without the risk of replacing something. A run tests that once
+  on each network destination, in `.diskmap-staging`. There it makes an empty folder at the target, records it, and puts the
+  copy in its place. An empty folder that someone else makes at that exact path in the instant before the rename is replaced; a
+  folder with anything in it never is. Single files and folders with files that are hard links of each other aren't copied there,
+  and the plan is refused with that reason. A share that doesn't say when a folder was made is refused too.
+- If a run to such a share stops and leaves an empty folder at the target, the next run finishes with it if it is the recorded one.
+  An empty folder that isn't recorded is never removed: the run names it, and you can remove it if it isn't yours. The checked
+  copy stays in the staging folder meanwhile and isn't copied again.
 - The first failure stops the run. So does Ctrl-C, which removes the unfinished copy. After that, or after a crash, run the same
   command again: it cleans up, leaves out what was copied before and copies the rest. After a power loss or if the drive was
   pulled out, it can stop instead. Then it names the staging folder and says what to check before you delete that by hand.
