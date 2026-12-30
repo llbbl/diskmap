@@ -257,6 +257,43 @@ func TestCheck_LeftoverFolderIsNotCheckedFurther(t *testing.T) {
 	}
 }
 
+func TestCheck_VolumeWithoutExclusiveRename(t *testing.T) {
+	want := Finding{Warn, "destinations.nas", "diskmap apply can't copy to it yet, because the volume can't rename without the risk of replacing something. " +
+		"Scanning it, diskmap present and plans still work", "To copy with diskmap apply, use a destination without this warning."}
+	for name, tc := range map[string]struct {
+		change func(*Volume)
+		warns  int
+	}{
+		"no exclusive rename":       {func(v *Volume) { v.NoRenameExcl, v.NoHardLinks = true, true }, 1},
+		"only no hard links":        {func(v *Volume) { v.NoHardLinks = true }, 0},
+		"has it, or doesn't say so": {func(*Volume) {}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, p := healthy()
+			cfg.Destinations["nas"] = config.Destination{Root: "/mnt/archive"}
+			setVolume(p, "/mnt/archive", func(v *Volume) {
+				v.Mounted, v.MountPoint, v.FileSystem, v.Local, v.UUID = true, "/mnt/archive", "smbfs", false, ""
+				tc.change(v)
+			})
+			findings := check(cfg, *p)
+			warns := 0
+			for _, f := range findings {
+				if f == want {
+					warns++
+				} else if f.Level != OK {
+					t.Errorf("unexpected finding %+v", f)
+				}
+			}
+			if warns != tc.warns {
+				t.Errorf("%d warnings, want %d: %+v", warns, tc.warns, findings)
+			}
+			if code := Report(io.Discard, findings); code != 0 {
+				t.Errorf("exit code %d, want 0", code)
+			}
+		})
+	}
+}
+
 func TestCheck_OneFailureDoesNotStopTheRest(t *testing.T) {
 	cfg, p := healthy()
 	cfg.DataDir = ""

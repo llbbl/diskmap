@@ -28,6 +28,22 @@ func TestLookup(t *testing.T) {
 	}
 }
 
+func TestLookup_LocalVolumeCanRenameWithoutReplacing(t *testing.T) {
+	v, err := Lookup(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err = Lookup(v.MountPoint); err != nil {
+		t.Fatal(err)
+	}
+	if !v.Local || v.FileSystem != "apfs" && v.FileSystem != "ext4" {
+		t.Skipf("the temp folder is on %s", v.FileSystem)
+	}
+	if v.NoRenameExcl || v.NoHardLinks {
+		t.Errorf("%+v", v)
+	}
+}
+
 func TestCanonical(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

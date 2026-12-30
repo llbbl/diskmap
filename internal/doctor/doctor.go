@@ -354,6 +354,10 @@ func (c *checker) destination(subject string, d config.Destination) {
 	if !c.identity(subject, d, vol) {
 		return
 	}
+	if vol.NoRenameExcl {
+		c.add(Warn, subject, "diskmap apply can't copy to it yet, because the volume can't rename without the risk of replacing something. "+
+			"Scanning it, diskmap present and plans still work", "To copy with diskmap apply, use a destination without this warning.")
+	}
 	c.space(subject, vol)
 	privacy := filesAndFolders("Removable Volumes")
 	if !vol.Local {
