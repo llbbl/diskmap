@@ -185,11 +185,13 @@ func warningsJSON(e plan.Entry) []jsonMessage {
 }
 
 func warnCode(warning string) string {
-	switch warning {
-	case plan.WarnHardLinked:
+	switch {
+	case warning == plan.WarnHardLinked:
 		return "hard-linked-files"
-	case plan.WarnLeftOut:
+	case warning == plan.WarnLeftOut:
 		return "links-left-out"
+	case strings.HasPrefix(warning, plan.WarnKeptBeside):
+		return "kept-beside"
 	}
 	return codeNote
 }

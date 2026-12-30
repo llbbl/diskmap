@@ -42,7 +42,13 @@ func printPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	if err != nil {
 		return err
 	}
-	made, err := plan.Make(ctx, plan.Request{Index: path, Home: home, Config: cfg, LastUsed: lastUsed, Volume: volume})
+	made, err := plan.Wait(ctx, func() (*plan.Plan, error) {
+		made, err := plan.Make(ctx, plan.Request{Index: path, Home: home, Config: cfg, LastUsed: lastUsed, Volume: volume})
+		if err != nil {
+			return nil, err
+		}
+		return apply.Unrecorded(ctx, made, cfg), nil
+	})
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("plan stopped, and nothing was written: %w", ctx.Err())
@@ -51,7 +57,6 @@ func printPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	case err != nil:
 		return err
 	}
-	made = apply.Unrecorded(made, cfg)
 	// Text comes before the save, because it is still of use if that fails.
 	if !*asJSON {
 		p := printer{home: home, all: *all}
