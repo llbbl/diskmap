@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 )
 
 // item is a file, or a folder whose contents are missing if skip is set.
@@ -189,5 +190,16 @@ func TestFind_Stops(t *testing.T) {
 		if _, err := Find(ctx, Request{Index: path, Least: 1, Folders: folders}); !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v", err)
 		}
+	}
+}
+
+func TestMemory_LimitStopsASearch(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "off") // so that the soft limit of the tests stays
+	req := Request{Index: build(t, home(), file("/home/me/a", 5), file("/home/me/b", 5)), Least: 1}
+	if r, err := Find(memlimit.With(t.Context(), 1), req); !errors.Is(err, memlimit.ErrReached) || r != nil {
+		t.Errorf("%+v, %v", r, err)
+	}
+	if r, err := Find(memlimit.With(t.Context(), 1<<40), req); err != nil || r.Files != 2 {
+		t.Errorf("with a generous limit: %+v, %v", r, err)
 	}
 }

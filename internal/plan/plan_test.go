@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +18,8 @@ import (
 
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
+	"github.com/llbbl/diskmap/internal/memlimit"
+	"github.com/llbbl/diskmap/internal/memstats"
 	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/walk"
@@ -425,5 +429,29 @@ func TestMake_LeavesOut(t *testing.T) {
 				t.Errorf("entries %q, undecided %q, want %q", got, w.why(p), tc.want)
 			}
 		})
+	}
+}
+
+// The memory runs out while a source is listed, which must not look like a folder that can't be moved.
+func TestMemory_LimitWhileASourceIsListed(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "off") // so that the soft limit of the tests stays
+	w := newWorld(t)
+	req := w.request(w.scan(w.home))
+	if p, err := Make(memlimit.With(t.Context(), 1<<40), req); err != nil || len(p.Entries) != 1 {
+		t.Fatalf("with a generous limit: %+v, %v", p, err)
+	}
+	if p, err := Make(memlimit.With(t.Context(), 1), req); !errors.Is(err, memlimit.ErrReached) || p != nil {
+		t.Errorf("%+v, %v", p, err)
+	}
+	debug.FreeOSMemory()
+	var ballast []byte
+	w.during = func() { ballast = make([]byte, 1<<30) }
+	p, err := Make(memlimit.With(t.Context(), config.Size(memstats.Held()+256<<20)), req)
+	runtime.KeepAlive(ballast)
+	if !errors.Is(err, memlimit.ErrReached) || p != nil {
+		t.Errorf("late: %+v, %v", p, err)
+	}
+	if len(ballast) == 0 {
+		t.Error("it stopped before the source was listed")
 	}
 }

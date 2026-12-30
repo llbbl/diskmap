@@ -20,6 +20,26 @@ diskmap reads the file that `$DISKMAP_CONFIG` names, or else `diskmap/config.tom
 The folder in `data_dir` holds diskmap's own files and must already exist. To keep files and folders from being moved, see
 [Protect files and projects](moves.md#protect-files-and-projects).
 
+### Memory limit
+
+By default, diskmap sets no limit on its memory. To have a command stop with an error when it uses too much, add this:
+
+```toml
+[memory]
+limit = "4 GiB"
+```
+
+- It applies to `scan`, `classify`, `report`, `files`, `dev`, `diff`, `duplicates` and `plan`. A command that stops leaves nothing
+  half done: the unfinished index is removed, earlier ones stay as they are, and no plan is saved. If a scan stops only while it
+  classifies its new index, that index stays and the message has the command to classify it.
+- The limit counts only the memory that Go manages. SQLite has its own, and the limit can't catch that. In our
+  [measurements](development.md#memory), most of the growth of `scan`, `classify`, `report` and `duplicates` with the number of
+  files was outside Go memory. diskmap can also use more between two checks. So this is no cap on what the whole program takes up in RAM.
+- `apply`, `audit`, `back` and the viewer ignore it, also for the scans and reports in the viewer. So do all commands that aren't
+  listed above, except that `diskmap doctor` shows the limit if one is set.
+- It is also Go's soft limit: close to it, the commands get slower because they clean up memory more often. If the environment
+  variable `GOMEMLIMIT` is set, that is the soft limit instead, and the commands still stop at the one in the config.
+
 ## Doctor
 
 Check the setup first. `doctor` only reads and changes nothing:

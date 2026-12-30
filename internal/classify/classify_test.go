@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +20,8 @@ import (
 
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
+	"github.com/llbbl/diskmap/internal/memstats"
 )
 
 const (
@@ -766,5 +771,42 @@ func TestReader_PagesOfResults(t *testing.T) {
 	}
 	if _, err := r.Projects(t.Context(), 0, index.MaxPage+1); err == nil {
 		t.Error("a page that is too large was accepted")
+	}
+}
+
+func TestMemory_LimitLeavesTheIndex(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "off") // so that the soft limit of the tests stays
+	path := build(t, []string{home}, home+"/app/go.mod", home+"/app/node_modules/x")
+	req := Request{Path: path, Home: home, Rules: rules, Now: now}
+	if _, err := Run(memlimit.With(t.Context(), 1<<40), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := listing(t, path)
+	debug.FreeOSMemory()
+	enough := config.Size(memstats.Held() + 256<<20)
+	var ballast []byte
+	for name, tc := range map[string]struct {
+		limit config.Size
+		fill  Phase
+	}{"at once": {1, ""}, "while reading": {enough, Reading}} {
+		stored := false
+		_, err := Run(memlimit.With(t.Context(), tc.limit), req, func(p Progress) {
+			if p.Phase == tc.fill {
+				defer func() { ballast = make([]byte, 1<<30) }()
+			}
+			stored = stored || p.Phase == Storing
+		})
+		runtime.KeepAlive(ballast)
+		ballast = nil
+		if !errors.Is(err, memlimit.ErrReached) || stored {
+			t.Errorf("%s: %v, stored = %v", name, err, stored)
+		}
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) || !slices.Equal(names, listing(t, path)) {
+		t.Errorf("the index or its folder changed: %v", err)
 	}
 }

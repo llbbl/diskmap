@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 )
 
 type node struct {
@@ -57,6 +58,11 @@ func (s *side) read(ctx context.Context, r *index.Reader) error {
 		if parent < 0 || id <= parent || parent >= int64(len(s.nodes)) {
 			return fmt.Errorf("folder %d has an invalid parent %d", id, parent)
 		}
+		if id%1024 == 1 {
+			if err := memlimit.Check(ctx); err != nil {
+				return err
+			}
+		}
 		s.nodes = append(s.nodes, make([]node, int(id)+1-len(s.nodes))...)
 		if parent == 0 {
 			name = filepath.Clean(name)
@@ -94,6 +100,9 @@ func (s *side) read(ctx context.Context, r *index.Reader) error {
 	for id := len(s.nodes) - 1; id > 0; id-- {
 		p := &s.nodes[s.nodes[id].parent]
 		p.incomplete = p.incomplete || s.nodes[id].incomplete
+	}
+	if err := memlimit.Check(ctx); err != nil {
+		return err
 	}
 	return ctx.Err()
 }
@@ -198,6 +207,9 @@ func compare(ctx context.Context, before, after *side) (*Comparison, error) {
 	}
 	c.warn(mounted, linked)
 	c.arrange(k.rows)
+	if err := memlimit.Check(ctx); err != nil {
+		return nil, err
+	}
 	return c, ctx.Err()
 }
 

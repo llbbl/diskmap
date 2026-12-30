@@ -67,6 +67,8 @@ Largest increases: 1 folder
      +12 GiB  added    ~/Documents/holiday-videos
 ```
 
+- Two indexes named by path need no config. If there is a config, it must be readable and valid TOML, because it can set a
+  [memory limit](getting-started.md#memory-limit).
 - A folder that is in only one index is one row, with everything below it. A folder in both is a row for the files
   directly in it, so a single new or deleted file shows up in the row of its folder, if it changes the size.
 - Only sizes and names are compared, not contents. A renamed folder is one removed and one added row. Files of the same

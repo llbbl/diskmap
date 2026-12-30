@@ -11,6 +11,7 @@ import (
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
@@ -34,6 +35,7 @@ func printPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	if err != nil {
 		return err
 	}
+	ctx = memlimit.With(ctx, cfg.Memory.Limit)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err

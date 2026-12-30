@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
@@ -588,4 +589,37 @@ func equal(a, b *Comparison) bool {
 	x, y := *a, *b
 	x.OldFile, x.NewFile, y.OldFile, y.NewFile = nil, nil, nil, nil
 	return reflect.DeepEqual(x, y) && index.SameFile(a.OldFile, b.OldFile) && index.SameFile(a.NewFile, b.NewFile)
+}
+
+func TestMemory_LimitStopsAComparison(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "off") // so that the soft limit of the tests stays
+	old, new := sample()
+	before, after := scan{roots: []string{"/r"}}.build(t, old...), scan{roots: []string{"/r"}}.build(t, new...)
+	if c, err := Open(memlimit.With(t.Context(), 1), before, after); !errors.Is(err, memlimit.ErrReached) || c != nil {
+		t.Errorf("%+v, %v", c, err)
+	}
+	c, err := Open(memlimit.With(t.Context(), 1<<40), before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equal(c, open(t, before, after)) {
+		t.Error("a generous limit changes the result")
+	}
+
+	var sides []*side
+	for _, path := range []string{before, after} {
+		r, err := index.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close() }()
+		s, err := load(t.Context(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sides = append(sides, s)
+	}
+	if c, err := compare(memlimit.With(t.Context(), 1), sides[0], sides[1]); !errors.Is(err, memlimit.ErrReached) || c != nil {
+		t.Errorf("after the rows: %+v, %v", c, err)
+	}
 }

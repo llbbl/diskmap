@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/present"
 	"github.com/llbbl/diskmap/internal/text"
@@ -91,7 +92,14 @@ func (result *Result) count(ctx context.Context, r *index.Reader, folders []int6
 // eachSize calls fn with all files of one size, the largest size first. fn must not keep the slice, or use r.
 func eachSize(ctx context.Context, r *index.Reader, folders []int64, least int64, fn func([]index.Sized) error) error {
 	var rows []index.Sized
+	read := 0
 	if err := r.EachSameSize(ctx, folders, least, func(f index.Sized) error {
+		if read%1024 == 0 {
+			if err := memlimit.Check(ctx); err != nil {
+				return err
+			}
+		}
+		read++
 		if len(rows) > 0 && f.Size != rows[0].Size {
 			if err := fn(rows); err != nil {
 				return err

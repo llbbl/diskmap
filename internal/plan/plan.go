@@ -21,6 +21,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/walk"
@@ -251,6 +252,8 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 			indexed := row.Path
 			if err := p.add(ctx, &row); ctx.Err() != nil {
 				return nil, ctx.Err()
+			} else if errors.Is(err, memlimit.ErrReached) {
+				return nil, err
 			} else if err != nil {
 				c := Candidate{Row: row, Why: err.Error(), Indexed: indexed}
 				if t, ok := errors.AsType[*takenError](err); ok {
@@ -268,6 +271,9 @@ func prepare(ctx context.Context, req Request) (*Plan, error) {
 		return nil, err
 	}
 	p.confirm()
+	if err := memlimit.Check(ctx); err != nil {
+		return nil, err
+	}
 	return p.Plan, nil
 }
 

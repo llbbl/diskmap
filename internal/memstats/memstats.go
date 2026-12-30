@@ -6,18 +6,23 @@ import (
 	"time"
 )
 
-// Peak watches the memory that the Go runtime holds until the returned function is called, which must be once.
-// The program itself and the memory of SQLite come on top.
+// Held returns the memory that the Go runtime holds, which is what its soft limit counts. The program
+// itself and the memory of SQLite come on top.
+func Held() uint64 {
+	held := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
+	metrics.Read(held)
+	return held[0].Value.Uint64() - held[1].Value.Uint64()
+}
+
+// Peak watches Held until the returned function is called, which must be once.
 func Peak() func() uint64 {
 	stop, result := make(chan struct{}), make(chan uint64)
 	go func() {
-		held := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
 		tick := time.NewTicker(5 * time.Millisecond)
 		defer tick.Stop()
 		var peak uint64
 		for stopped := false; ; {
-			metrics.Read(held)
-			peak = max(peak, held[0].Value.Uint64()-held[1].Value.Uint64())
+			peak = max(peak, Held())
 			if stopped {
 				result <- peak
 				return

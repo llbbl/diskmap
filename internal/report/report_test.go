@@ -18,6 +18,7 @@ import (
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 )
 
 const (
@@ -590,5 +591,24 @@ func TestEstimate_ReturnsErrors(t *testing.T) {
 	}
 	if _, above, _ := r.Text(Stale); len(above) != 0 {
 		t.Errorf("Text says %q without an estimate", above)
+	}
+}
+
+func TestMemory_LimitStopsAReport(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "off") // so that the soft limit of the tests stays
+	path := build(t, now, []string{"/"}, file("/old/go.mod", 1, 100), file("/old/node_modules/x", 10, 100))
+	classified(t, path, rules)
+	req := Request{Path: path, Home: home, Rules: rules}
+	if _, err := Open(memlimit.With(t.Context(), 1), req); !errors.Is(err, memlimit.ErrReached) {
+		t.Errorf("err = %v", err)
+	}
+	r, err := Open(memlimit.With(t.Context(), 1<<40), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	same(t, "stale", lines(page(t, r, Stale)), "/old 10")
+	if _, err := r.Page(memlimit.With(t.Context(), 1), Stale, 0, 1); !errors.Is(err, memlimit.ErrReached) {
+		t.Errorf("a page: %v", err)
 	}
 }

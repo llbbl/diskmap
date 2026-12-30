@@ -650,3 +650,28 @@ func TestConfigProblem_TimeoutOnLinux(t *testing.T) {
 		t.Errorf("finding %+v", f)
 	}
 }
+
+func TestMemory_LimitIsShownIfSet(t *testing.T) {
+	cfg, p := healthy()
+	limits := func() (found []Finding) {
+		for _, f := range check(cfg, *p) {
+			if f.Subject == "memory.limit" {
+				found = append(found, f)
+			}
+		}
+		return found
+	}
+	if found := limits(); len(found) != 0 {
+		t.Errorf("without a limit: %+v", found)
+	}
+	cfg.Memory.Limit = 4 << 30
+	if found := limits(); len(found) != 1 || found[0].Level != OK || !strings.HasPrefix(found[0].Message, "4.0 GiB of Go memory. ") {
+		t.Errorf("found %+v", found)
+	}
+	for limit, want := range map[config.Size]Level{4 << 20: Warn, 16<<20 - 1: Warn, 16 << 20: OK} {
+		cfg.Memory.Limit = limit
+		if found := limits(); len(found) != 1 || found[0].Level != want || (found[0].Fix != "") != (want == Warn) {
+			t.Errorf("%d: found %+v", limit, found)
+		}
+	}
+}

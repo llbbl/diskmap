@@ -19,6 +19,7 @@ import (
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/text"
 )
 
@@ -303,6 +304,9 @@ func (r *Report) protect(ctx context.Context) error {
 // each calls fn for every entry of all pages until fn returns false.
 func each[T any](ctx context.Context, page func(offset, limit int) ([]T, error), fn func(T) bool) error {
 	for offset := 0; ; offset += index.MaxPage {
+		if err := memlimit.Check(ctx); err != nil {
+			return err
+		}
 		entries, err := page(offset, index.MaxPage)
 		if err != nil {
 			return err
@@ -509,6 +513,11 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search 
 		if parent < 0 || id <= parent || parent >= int64(len(nodes)) {
 			return fmt.Errorf("folder %d has an invalid parent %d", id, parent)
 		}
+		if id%1024 == 1 {
+			if err := memlimit.Check(ctx); err != nil {
+				return err
+			}
+		}
 		nodes = append(nodes, make([]node, int(id)+1-len(nodes))...)
 		n := node{parent: parent, allocated: allocated, newest: newest, unclear: !r.recorded()}
 		path, checked := "", parent == 0
@@ -556,6 +565,11 @@ func (r *Report) loadFolders(ctx context.Context, owners map[int64]*Row, search 
 		}
 		if f.Ino != 0 {
 			r.links = append(r.links, link{dev: f.Dev, ino: f.Ino, dir: f.Dir, allocated: f.Allocated, mtime: f.Mtime})
+			if len(r.links)%1024 == 0 {
+				if err := memlimit.Check(ctx); err != nil {
+					return err
+				}
+			}
 		}
 		if strings.EqualFold(f.Name, ".git") {
 			nodes[f.Dir].unit, nodes[f.Dir].owning = true, true
@@ -806,6 +820,9 @@ func (r *Report) allocated(rows []*Row) (total int64) {
 func (r *Report) Page(ctx context.Context, s Section, offset, limit int) ([]Row, error) {
 	if s < 0 || s >= sections || offset < 0 || limit < 1 || limit > index.MaxPage || offset > math.MaxInt-limit {
 		return nil, fmt.Errorf("invalid page: section %d, offset %d, limit %d", s, offset, limit)
+	}
+	if err := memlimit.Check(ctx); err != nil {
+		return nil, err
 	}
 	if s == Unused || s == LargeFiles {
 		if err := r.checkUse(ctx, s, offset+limit); err != nil {

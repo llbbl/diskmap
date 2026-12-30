@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +21,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
+	"github.com/llbbl/diskmap/internal/memstats"
 )
 
 func must(t *testing.T, err error) {
@@ -959,5 +963,48 @@ func TestWorkers_FewerOnAShare(t *testing.T) {
 	}
 	if n := (&plan{Request: Request{Destination: &Destination{Name: "external", Local: true}}}).workers(); n != maxWorkers {
 		t.Errorf("%d workers on a local drive", n)
+	}
+}
+
+func TestMemory_LimitStopsLikeACancel(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "off") // so that the soft limit of the tests stays
+	names := []string{"top"}
+	for i := range 300 {
+		names = append(names, fmt.Sprintf("wide/%d/in/f", i))
+	}
+	req := Request{Roots: []string{tree(t, names...)}, DataDir: t.TempDir()}
+	res, err := Scan(memlimit.With(t.Context(), 1<<40), req, nil)
+	must(t, err)
+	if res.Files != 301 {
+		t.Errorf("%d files with a generous limit", res.Files)
+	}
+	before := contents(t, req.DataDir)
+	if _, err := Scan(memlimit.With(t.Context(), 1), req, nil); !errors.Is(err, memlimit.ErrReached) {
+		t.Errorf("err = %v", err)
+	}
+	if after := contents(t, req.DataDir); !maps.Equal(before, after) {
+		t.Errorf("data_dir has %q, had %q", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
+	}
+
+	// Late, so that folders are queued and rows written.
+	debug.FreeOSMemory()
+	var ballast []byte
+	ctx := memlimit.With(t.Context(), config.Size(memstats.Held()+256<<20))
+	real := fstatat
+	defer func() { fstatat = real }()
+	var once sync.Once
+	fstatat = func(dir int, name string, st *unix.Stat_t, flags int) error {
+		if name == "in" {
+			once.Do(func() { ballast = make([]byte, 1<<30) })
+		}
+		return real(dir, name, st, flags)
+	}
+	_, err = Scan(ctx, req, nil)
+	runtime.KeepAlive(ballast)
+	if !errors.Is(err, memlimit.ErrReached) {
+		t.Errorf("late: err = %v", err)
+	}
+	if after := contents(t, req.DataDir); !maps.Equal(before, after) {
+		t.Errorf("late: data_dir has %q, had %q", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
 	}
 }
