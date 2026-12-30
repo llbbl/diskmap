@@ -269,6 +269,8 @@ func list(name string, values []string, none string) (lines []string) {
 	return lines
 }
 
+var orderNames = [...]string{index.BySize: "size", index.ByDate: "date", index.ByName: "name"}
+
 func (m *model) browse() (lines []string, focus int, hints string) {
 	t := m.open
 	if t == nil {
@@ -277,10 +279,7 @@ func (m *model) browse() (lines []string, focus int, hints string) {
 	if t.inspect {
 		return m.inspect(t.sel), -1, "? help  esc back  ↑↓ scroll  q quit"
 	}
-	order := "size"
-	if t.by == index.ByName {
-		order = "name"
-	}
+	order := orderNames[t.by]
 	hints = "? help  ↑↓ move  → open  ← back  i details  e estimate  s sort (by " + order + ")  q quit"
 	if m.back != homePage {
 		from := map[page]string{reportsPage: "reports", historyPage: "comparison"}[m.back]
@@ -383,7 +382,7 @@ func (m *model) entry(r row) string {
 	if labels {
 		line += fmt.Sprintf("%-17s  ", ansi.Truncate(labelText(r.n.label), 17, "…"))
 	}
-	if wide {
+	if wide || m.open.by == index.ByDate {
 		line += fmt.Sprintf("%-10s  ", date(e.Mtime))
 	}
 	name := clean(e.Name)
@@ -741,7 +740,7 @@ Browse
   enter                show the details of a file, or load more
   i                    show the details of a file or folder
   e                    estimate what removing the folder would free
-  s                    sort by size or name
+  s                    sort by size, by date with the longest unchanged first, or by name
 Reports
   ↑ ↓ j k              move, and show the evidence of a row
   enter                show the folder in Browse, or load more. esc leads back
@@ -787,6 +786,7 @@ New scan
   x                    stop a running scan or import
   o, n                 open the result, or start over
 
+The date in Browse is the last change of a file, or of the newest file in a folder. A scan doesn't record when a file was last opened.
 In a classified scan, Browse shows the tag of a folder, or when a project was last active.
 Only a scan, an import, saving a plan, a copy and a removal write anything. Only a removal deletes originals, once you confirm it.
 diskmap never runs the commands in a report.

@@ -307,6 +307,7 @@ type Order int
 
 const (
 	BySize Order = iota // most allocated bytes first
+	ByDate              // oldest Mtime first, unknown ones last
 	ByName              // by the bytes of the name, so upper case comes first
 )
 
@@ -331,7 +332,10 @@ func (r *Reader) Children(ctx context.Context, dir int64, by Order, offset, limi
 		return nil, fmt.Errorf("invalid page: offset %d, limit %d", offset, limit)
 	}
 	order := "allocated DESC, name, id, row"
-	if by == ByName {
+	switch by {
+	case ByDate:
+		order = "newest_mtime NULLS LAST, " + order
+	case ByName:
 		order = "name, id, row"
 	}
 	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(childrenQuery, r.reason)+order+" LIMIT ? OFFSET ?", dir, dir, limit, offset)

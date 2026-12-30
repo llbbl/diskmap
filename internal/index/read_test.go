@@ -85,14 +85,24 @@ func TestChildren_PagesHaveNoGapsOrRepeats(t *testing.T) {
 		dirs = append(dirs, Dir{ID: id, Parent: 2, Name: "same"})
 		files = append(files,
 			File{Dir: id, Name: "below", Size: 100 + i, Allocated: 7},
-			File{Dir: 2, Name: "same", Size: 200 + i, Allocated: 7},
-			File{Dir: 2, Name: string(rune('a' + i)), Size: 300 + i, Allocated: i / 3})
+			File{Dir: 2, Name: "same", Size: 200 + i, Allocated: 7, Mtime: i%3 - 1}, // 0 is unknown
+			File{Dir: 2, Name: string(rune('a' + i)), Size: 300 + i, Allocated: i / 3, Mtime: i % 4})
+	}
+	unknown := func(e Entry) int {
+		if e.Mtime.IsZero() {
+			return 1
+		}
+		return 0
+	}
+	bySize := func(a, b Entry) int {
+		return cmp.Or(cmp.Compare(b.Allocated, a.Allocated), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Dir, b.Dir), cmp.Compare(a.Size, b.Size))
 	}
 	r := openIndex(t, buildPath(t, t.TempDir(), dirs, files))
 	for by, before := range map[Order]func(a, b Entry) int{
 		// Equal entries keep the order they were added in, files first.
-		BySize: func(a, b Entry) int {
-			return cmp.Or(cmp.Compare(b.Allocated, a.Allocated), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Dir, b.Dir), cmp.Compare(a.Size, b.Size))
+		BySize: bySize,
+		ByDate: func(a, b Entry) int {
+			return cmp.Or(cmp.Compare(unknown(a), unknown(b)), a.Mtime.Compare(b.Mtime), bySize(a, b))
 		},
 		ByName: func(a, b Entry) int {
 			return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Dir, b.Dir), cmp.Compare(a.Size, b.Size))

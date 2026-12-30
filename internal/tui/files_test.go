@@ -172,7 +172,7 @@ func TestFiles_EnterFindsAFileFarDown(t *testing.T) {
 	a, _, path := setupReport(t, manyNewer)
 	want := os.Getenv("HOME") + "/Downloads/z-old.mov"
 	for _, order := range []index.Order{index.BySize, index.ByName} {
-		if a.press("2"); a.open.by != order {
+		for a.press("2"); a.open.by != order; {
 			a.press("s")
 		}
 		a.press("3")
