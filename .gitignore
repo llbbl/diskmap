@@ -2,6 +2,7 @@
 _/
 data/
 /bin/
+/dist/
 # LLM context files and tool dot-directories stay local.
 CLAUDE.md
 AGENTS.md

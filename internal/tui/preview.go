@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/dustin/go-humanize"
 
+	"github.com/llbbl/diskmap/internal/apply"
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
@@ -85,7 +86,9 @@ func (m *model) loadPreview(left map[string]bool) tea.Cmd {
 			return msg
 		}
 		msg.dataDir = req.Config.DataDir
-		msg.plan, msg.err = moves.Make(ctx, req)
+		if msg.plan, msg.err = moves.Make(ctx, req); msg.err == nil {
+			msg.plan = apply.Unrecorded(msg.plan, req.Config)
+		}
 		return msg
 	}
 }
@@ -121,7 +124,7 @@ func (m *model) checked(msg checkedMsg) {
 	v.plan, v.dataDir, v.err = msg.plan, msg.dataDir, msg.err
 	if v.plan != nil {
 		maps.DeleteFunc(v.left, func(id string, _ bool) bool {
-			return !slices.ContainsFunc(v.plan.Entries, func(e moves.Entry) bool { return e.ID == id })
+			return !slices.ContainsFunc(v.plan.All(), func(e moves.Entry) bool { return e.ID == id })
 		})
 	}
 }
@@ -295,21 +298,23 @@ func (m *model) previewBlocks() (blocks []block) {
 		}
 		return "  (" + count(int64(len(e.Warnings)), "warning") + ")"
 	}
+	listed := func(e moves.Entry) string {
+		if v.leftOut(e) {
+			return "(left out)  " + e.Line(v.home) // first, because a small screen cuts off the end
+		}
+		return e.Line(v.home)
+	}
 	kept := p.Without(v.leftOut)
-	for _, d := range p.Destinations {
+	for _, d := range p.Targets() {
 		title := wrapped(0, kept.Title(&moves.Destination{Name: d.Name, Root: d.Root}))
-		for _, now := range kept.Destinations {
+		for _, now := range kept.Targets() {
 			if now.Name == d.Name {
 				title = append(wrapped(0, kept.Title(now)), wrapped(2, now.Status(), kept.Frees(now))...)
 			}
 		}
 		blocks = append(blocks, block{lines: title, title: true, gap: true})
 		for _, e := range p.To(d) {
-			line := e.Line(v.home)
-			if v.leftOut(e) {
-				line = "(left out)  " + line // first, because a small screen cuts off the end
-			}
-			row(line, warned(e), e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files},
+			row(listed(e), warned(e), e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files},
 				append([]string{e.Target()}, e.Evidence()...)...)
 			blocks[len(blocks)-1].entry = e.ID
 		}
@@ -318,7 +323,11 @@ func (m *model) previewBlocks() (blocks []block) {
 		blocks = append(blocks, block{lines: append(wrapped(0, title), wrapped(2, p.SeenNote())...), title: true, gap: true})
 	}
 	for _, e := range p.Seen {
-		row(e.Line(v.home), warned(e), e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files}, e.SeenAt()...)
+		row(listed(e), warned(e), e.Place(v.home), &target{dir: e.Dir, path: e.Indexed, open: e.Kind == moves.Files}, e.SeenAt()...)
+		blocks[len(blocks)-1].entry = e.ID
+	}
+	if p.RecordNote != "" {
+		blocks = append(blocks, block{lines: wrapped(0, p.RecordNote), title: true, gap: true})
 	}
 	if title := p.UndecidedTitle(); title != "" {
 		blocks = append(blocks, block{lines: wrapped(0, title), title: true, gap: true})

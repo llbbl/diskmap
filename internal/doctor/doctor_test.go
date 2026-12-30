@@ -40,7 +40,7 @@ func healthy() (*config.Config, *Probes) {
 			return Volume{Mounted: path == "/ext", MountPoint: "/ext", FileSystem: "apfs", Local: true,
 				UUID: uuidA, Free: 50 * gib, Total: 100 * gib}, nil
 		},
-		Resolve:        func(path string) (Location, error) { return Location{path, 1}, nil },
+		Resolve:        func(path string) (Location, error) { return Location{Path: path, Device: 1}, nil },
 		SameFile:       func(string, string) (bool, error) { return false, nil },
 		FullDiskAccess: func() error { return nil },
 	}
@@ -210,18 +210,18 @@ func TestCheck_EachProblem(t *testing.T) {
 				if path == "/ext/rust" {
 					path = "/elsewhere"
 				}
-				return Location{path, 1}, nil
+				return Location{Path: path, Device: 1}, nil
 			}
 		}, Fail, rust, "leads to /elsewhere", "really on that drive"},
 		{"another volume inside root", func(_ *config.Config, p *Probes) {
-			p.Resolve = func(path string) (Location, error) { return Location{path, uint64(len(path))}, nil }
+			p.Resolve = func(path string) (Location, error) { return Location{Path: path, Device: uint64(len(path))}, nil }
 		}, Fail, rust, "not on the drive", "really on that drive"},
 		{"root can't be resolved", func(_ *config.Config, p *Probes) {
 			p.Resolve = func(string) (Location, error) { return Location{}, syscall.EIO }
 		}, Unknown, rust, "/ext could not be checked", "Finder"},
 		{"rust_targets is a broken link", func(_ *config.Config, p *Probes) {
 			p.Resolve = func(path string) (Location, error) {
-				return Location{path, 1}, failAt("/ext/rust", syscall.ENOENT)(path)
+				return Location{Path: path, Device: 1}, failAt("/ext/rust", syscall.ENOENT)(path)
 			}
 		}, Fail, rust, "/ext/rust does not exist", "Create the folder"},
 		{"rust_targets is a file", func(_ *config.Config, p *Probes) { p.List = failAt("/ext/rust", syscall.ENOTDIR) }, Fail, rust, "is not a folder", "Correct the path"},
@@ -254,6 +254,43 @@ func TestCheck_LeftoverFolderIsNotCheckedFurther(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("%d findings about a drive that isn't there, want 1", count)
+	}
+}
+
+func TestCheck_VolumeWithoutExclusiveRename(t *testing.T) {
+	want := Finding{Warn, "destinations.nas", "diskmap apply can't copy to it yet, because the volume can't rename without the risk of replacing something. " +
+		"Scanning it, diskmap present and plans still work", "To copy with diskmap apply, use a destination without this warning."}
+	for name, tc := range map[string]struct {
+		change func(*Volume)
+		warns  int
+	}{
+		"no exclusive rename":       {func(v *Volume) { v.NoRenameExcl, v.NoHardLinks = true, true }, 1},
+		"only no hard links":        {func(v *Volume) { v.NoHardLinks = true }, 0},
+		"has it, or doesn't say so": {func(*Volume) {}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, p := healthy()
+			cfg.Destinations["nas"] = config.Destination{Root: "/mnt/archive"}
+			setVolume(p, "/mnt/archive", func(v *Volume) {
+				v.Mounted, v.MountPoint, v.FileSystem, v.Local, v.UUID = true, "/mnt/archive", "smbfs", false, ""
+				tc.change(v)
+			})
+			findings := check(cfg, *p)
+			warns := 0
+			for _, f := range findings {
+				if f == want {
+					warns++
+				} else if f.Level != OK {
+					t.Errorf("unexpected finding %+v", f)
+				}
+			}
+			if warns != tc.warns {
+				t.Errorf("%d warnings, want %d: %+v", warns, tc.warns, findings)
+			}
+			if code := Report(io.Discard, findings); code != 0 {
+				t.Errorf("exit code %d, want 0", code)
+			}
+		})
 	}
 }
 
@@ -406,7 +443,7 @@ func TestCheck_LinkInVolumesIsNotAnUnpluggedDrive(t *testing.T) {
 	cfg, p := healthy()
 	cfg.Scan.Roots = []string{"/Volumes/Internal/src"}
 	p.Resolve = func(path string) (Location, error) {
-		return Location{strings.TrimPrefix(path, "/Volumes/Internal"), 1}, nil
+		return Location{Path: strings.TrimPrefix(path, "/Volumes/Internal"), Device: 1}, nil
 	}
 	for _, f := range check(cfg, *p) {
 		if f.Level != OK {
@@ -539,7 +576,7 @@ func TestCheck_EachProblemOnLinux(t *testing.T) {
 		{"size not reported", func(_ *config.Config, p *Probes) { setVolume(p, "/ext", func(v *Volume) { v.Free, v.Total = 0, 0 }) }, Unknown, dest, "does not report", "df -h"},
 		{"read-only drive", func(_ *config.Config, p *Probes) { p.Writable = failAt("/ext", syscall.EROFS) }, Fail, dest, "read-only volume", "system log"},
 		{"subvolume inside root", func(_ *config.Config, p *Probes) {
-			p.Resolve = func(path string) (Location, error) { return Location{path, uint64(len(path))}, nil }
+			p.Resolve = func(path string) (Location, error) { return Location{Path: path, Device: uint64(len(path))}, nil }
 		}, Fail, rust, "not inside /ext on the same file system", "btrfs subvolume"},
 		{"scan root on an unmounted drive", func(c *config.Config, p *Probes) {
 			c.Scan.Roots = []string{"/run/media/me/X"}

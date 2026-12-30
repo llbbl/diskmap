@@ -39,7 +39,12 @@ func (p *Plan) Save(ctx context.Context, dataDir string) (path string, err error
 	enc := json.NewEncoder(&data)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(p); err != nil {
+	whole := *p
+	whole.Format, whole.Entries = copyFormat, p.All()
+	if len(p.Seen) > 0 {
+		whole.Format = format
+	}
+	if err := enc.Encode(whole); err != nil {
 		return "", err
 	}
 	if err := index.CheckDataDir(dataDir); err != nil {
@@ -149,7 +154,7 @@ func (p *Plan) complete(ctx context.Context) error {
 	if err := p.refresh(ctx); err != nil {
 		return err
 	}
-	if len(p.Entries) == 0 {
+	if len(p.Entries)+len(p.Seen) == 0 {
 		return errors.New("there is nothing to move")
 	}
 	if p.RulesChanged {

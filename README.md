@@ -18,6 +18,7 @@ Check the setup first. `doctor` only reads and changes nothing:
 
 ```sh
 go install ./cmd/diskmap   # needs Go 1.27
+diskmap version            # works without a config
 diskmap doctor
 ```
 
@@ -25,8 +26,11 @@ diskmap doctor
   space. Each line says `ok`, `warn`, `fail` or `unknown`, and how to fix anything that isn't ok.
 - The exit code is 1 if anything failed and 0 otherwise. `unknown` doesn't count as failed, so a share that never
   answered still gives 0. Read the summary line too.
+- On a Mac it also counts the places that diskmap expects to be kept but [Time Machine](#time-machine) reports as excluded, and those
+  where that isn't known. This takes 5 seconds at most and never counts as failed, and the viewer's Doctor page doesn't show it.
 - To make sure a drive is always the same one, copy the UUID that `doctor` prints into `volume_uuid` for
   that destination. Some network shares don't report one.
+- On macOS, it warns if a destination says that it can't rename without replacing, because `diskmap apply` can't copy there yet.
 - `diskmap doctor --links` also lists broken symlinks among those in the current index. It never changes them.
   Following a symlink can mount a share that is set up to mount on demand, wake a disk or make the system fetch the listing of a cloud folder.
 
@@ -93,7 +97,7 @@ diskmap scan --destination nas
 - The index is a list of names, sizes and times, only as new as the scan. It doesn't say that a copy is intact.
 - It covers the whole `root`, without other drives mounted below it, `data_dir`, unfinished copies in `.diskmap-staging` and
   what `scan.exclude` lists.
-- `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `plan` and `classify` refuse it. `diskmap history`
+- `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `dev`, `plan` and `classify` refuse it. `diskmap history`
   shows it as `destination nas`, the viewer can browse it, and `diskmap diff` compares it if you name it.
 
 Then see which files of your mirrored folders are listed there. Without `--check`, this only reads the two indexes, so the drive or share can be away:
@@ -164,7 +168,9 @@ if a newer diskmap with other built-in rules says that an index is not classifie
   `/Library`, `/System`, `/opt`, `/usr` or `/nix` is a project. Build output there has no known owner, unless the `.app` is
   in a project.
 - A gdu export doesn't say which folders gdu was told to ignore, so activity there goes unnoticed.
-- Caches are looked for in their default places in your home folder, not where a tool's settings may have moved them.
+- Installed toolchains, and everything else in `~/.rustup`, `~/.nvm`, `~/.pyenv`, `~/.rbenv` and `~/.local/share/uv`, aren't projects or
+  your own data, so nothing suggests moving them.
+- Caches and toolchains are looked for in their default places in your home folder, not where a tool's settings may have moved them.
 - The result goes into a copy that then replaces the index, so an open viewer isn't disturbed. This needs free space
   for a second copy for a moment. Ctrl-C keeps the earlier result. A crash can leave an `index-*.db.partial-*` folder,
   which you can delete.
@@ -206,7 +212,7 @@ User data that may be unused: 1 folder, 12 GiB
   `nas_after_days`. A folder with missing contents or file times, or with a file in `scan.exclude`, isn't listed, only
   counted as undecided.
 - A git repo, or a folder whose name has an extension such as `.photoslibrary`, is listed as a whole or not at all, because
-  its contents only work together. It isn't listed if it also holds a project or build output.
+  its contents only work together. It isn't listed if it also holds a project, build output or a toolchain.
 - On macOS, Spotlight is asked when each file over 100 MB in the folders shown was last used, for at most 50 files per
   folder, 500 files and 10 seconds in all. It isn't asked about a file in the cloud or behind a link, which can happen with
   an imported export of a linked folder. A recent use takes the folder off the list, and so does a recent change to one
@@ -214,6 +220,27 @@ User data that may be unused: 1 folder, 12 GiB
   now, not from the scan, and aren't stored.
 - Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the
   report says so and shows the command that applies the new ones.
+
+### Developer tooling
+See what developer tools keep on the disk and which project it belongs to. This only reads the index, and says what is there, not
+what could go:
+
+```sh
+diskmap dev          # the current index, the 10 largest rows of each category
+diskmap dev --all    # every row
+```
+
+- It lists project dependencies, build output, stores that several projects share, caches, and the installed versions of Rust (rustup),
+  Node (nvm), Python (pyenv and uv), Ruby (rbenv) and Go (`~/sdk`). The total counts each file once, also
+  if it has hard links in a store and in projects. Clones can't be seen, so with pnpm, uv or bun the total can be too high.
+- Xcode's build output, simulators, the data of Docker Desktop on macOS and `~/.local/share/virtualenvs` are there too.
+- "May be unused" adds up the dependencies and build output of projects that are idle for longer than `stale_days`, and of folders with no `go.mod`,
+  `package.json`, `Cargo.toml` or `pyproject.toml` in any folder above them. That is evidence, not advice. If the scan left out contents above a folder,
+  its owner stays unknown, and it isn't added. Neither is any store, cache or toolchain, nor these folders of a project if the config protects one of them.
+- Without a project, these are never added: `__pycache__`, folders in a repository, and those in `~/Library`, `~/Applications`, hidden folders in the home folder,
+  `/Applications`, `/Library`, `/System`, `/opt`, `/usr`, `/nix` or an `.app`. A project file directly in the home folder makes no project, but with one
+  there, no folder without a project is added anywhere in the home folder.
+- Everything is only looked for in its default place. An index from before toolchains were listed needs `diskmap classify` first.
 
 ### Large old files
 The report judges the files directly in a folder as a group, so one new file next to an old video hides the video. This lists
@@ -256,15 +283,24 @@ Large old files: 1 file, 10 GiB
   folders, not single files.
 
 ### Files with the same size
-Files with the same contents have the same size. This counts the files that could be duplicates. It only reads the current index and opens no file:
+Files with the same contents have the same size. This counts the files that could be duplicates. Without `--check`, it only reads the current index and opens no file:
 
 ```sh
 diskmap duplicates                       # files of 1 MiB or more
 diskmap duplicates --min-size "100 MB"   # only larger ones
 diskmap duplicates ~/Documents ~/Music   # only below these folders, compared with each other
+diskmap duplicates --check               # also read these files, and show which have the same content
+diskmap duplicates --check --max-read "50 GiB"  # stop before it is more than this, the largest files first
+diskmap duplicates --check --all         # every file, not only the first 10 of each list
 ```
 
 - The same size alone doesn't make a file a duplicate, so don't delete anything because of it.
+- `--check` reads the files in full, which can take long, but a file with several hard links only once. It first says how much there is to read. After Ctrl-C it shows no result, so use `--max-read` to
+  read only a part.
+- Files in a group had the same content when they were read. That is recorded nowhere and is not a verified copy, and diskmap doesn't say which
+  file to keep. The length of the extra copies is not what they take up, because clones share their space. That is a figure of its own:
+  the most they take up, without the smallest copy of each group. It can be too high on Linux, where clones aren't known.
+- Files that changed since the scan, can't be read or are only in the cloud are listed apart. Nothing is downloaded.
 - A file with several hard links counts once. Empty files have a count of their own. Symlinks and files without a recorded time are left out,
   and so is what the scan could not read.
 - Scans of destinations aren't used. It needs a scan made by this version or a later one, as `present` does.
@@ -286,7 +322,8 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
   or has something at its target already is listed for you to decide, with the reason. The
   exception is a folder that is at its target in full.
 - If something is at the target, it is compared by names, sizes and times, never by contents. A folder that is there in full is
-  listed as "Already at the destination, not verified" and left out of the plan. Otherwise you see how many files are there,
+  listed as "Already at the destination, not verified". A run of the saved plan doesn't copy it, but
+  [records it](#record-what-is-already-there). Otherwise you see how many files are there,
   differ or are new. That takes one lookup for each file, which can be slow on a network share. It proves no copy, so
   keep the originals. If diskmap made the copy itself, `diskmap moves` says whether it was verified.
 - A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
@@ -326,6 +363,8 @@ diskmap apply <plan> --remove <code>    # delete the originals of what was copie
   arrive. Permissions and owners are kept if the destination allows it.
 
 Saving a plan needs a scan made by this version or a later one, because older ones have no ID to tell them apart.
+This version still reads and finishes the plans that the last one saved. An earlier diskmap can't read a plan with a folder to
+[record](#record-what-is-already-there).
 
 `diskmap moves` lists the copies made from a plan, the newest first, and how far each one got. `verified` means that the copy was
 checked and diskmap left the original as it was, `removing` that a removal of the originals began, and `done` that it finished. The
@@ -341,6 +380,20 @@ It also looks for the originals, but never reads them. It names those that are g
 recorded either. Originals that are still there after a finished removal, or can't be looked at, are a problem too, and so are those
 that are gone before a removal while the drive with their copy isn't connected. If the copy is fine or its drive isn't connected,
 originals that changed since the copy are only listed.
+
+### Record what is already there
+A folder that is already at its destination can be recorded as a copy after both sides are read, and its originals are removed
+only by the usual [removal step](#remove-the-originals). `diskmap apply <plan> --approve <code>` does that after its copies:
+
+- Every file is read in full on both sides. Names, contents, sizes and link targets must be equal, and times up to 2 seconds,
+  also those of folders and links. What is at the destination is flushed to the drive and read back from there, and is never changed.
+- With any difference, such as a file less or more or a name in another case, that folder isn't recorded. diskmap changes nothing
+  on either side, the output says why, and the run goes on with the next one.
+- `diskmap moves` marks it as `adopted`.
+- If one side is a network share, it could lead back to the originals. So each file there must have a change time that shows that it is
+  another one, more than 2 seconds after its modification time and apart from that of the original. Not every share has such times,
+  and without them the folder isn't recorded.
+- A new plan leaves out what is recorded as a verified copy at the same place already, and says so.
 
 ### Remove the originals
 After that, the archive has the only copy, so look at the copies first. Without a flag, `diskmap apply <plan>` lists what is
@@ -384,7 +437,7 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
   also after a scan or import. Nothing is deleted on its own.
-- For scripts, `report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply` and `prune` can print [JSON](docs/json.md) with `--json`.
+- For scripts, `report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply`, `prune` and `timemachine` can print [JSON](docs/json.md) with `--json`.
   `apply` and `prune` do so only for the check and the preview.
 
 Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
@@ -449,6 +502,34 @@ Largest increases: 1 folder
 - A decrease says how much less is allocated in that folder, not how much free space the drive gained.
 - The viewer shows the same comparison: press `c` on two scans in its History.
 
+### Time Machine
+On a Mac, see which paths Time Machine excludes. This only asks, and changes no setting:
+
+```sh
+diskmap timemachine ~/Projects/app ~/Documents   # these paths
+diskmap timemachine                              # the places diskmap expects to be kept
+diskmap timemachine --suggest                    # build output that you could review for exclusion
+```
+
+- Each path is `included`, `excluded` or `unknown`, with the reason if it is unknown. `included` only means that Time Machine doesn't report
+  the path as excluded right now. It can say that of a path that it never copies, such as a system folder. It doesn't mean that a
+  backup exists, ran or can be restored.
+- diskmap can't tell whether Time Machine is turned on, nor which rule excludes a path.
+- This is only about the paths themselves. Something inside an included folder can still be excluded.
+- If a path leads elsewhere through a symlink, such as a `target` moved by `rust-targets`, the place it leads to is asked about and shown.
+- Without paths it covers the config file, protected paths, mirrored folders and their archives, the record of moves, saved plans, pinned
+  scans and the current index, the copies of finished moves, and the 500 largest project folders in the current index. It lists those
+  that are excluded or not known, each with why diskmap expects it to be kept, and counts the included ones. The text has up to 20 of each, and `--json` has all.
+- Each excluded one and the folders above it are worth reviewing in the Time Machine settings.
+- `rust_targets` folders are listed apart, because their contents can be built again.
+- `--suggest` lists folders of 1 GiB or more in the current index that belong to a known project, if Time Machine doesn't report them as
+  excluded: a `target` with a `CACHEDIR.TAG`, a virtual environment with a `pyvenv.cfg`, and `node_modules` with a `package.json` beside
+  it. That file has to be there now too. Their contents can usually be built again. `--min-size` changes the limit, and `--all` shows more than the 10 largest.
+- It leaves out and counts folders that are protected or could be in or around a place to keep, have contents missing from the scan,
+  hold a Git repository or changed since. Other build folders, such as `dist`, tool caches and `rust_targets` folders are never listed.
+- The scan can be old and the sizes are from then, so look at a folder first. Whether to exclude it is your choice, in the Time Machine settings.
+- The exit code is 0 whatever the answers are.
+
 ### Viewer
 Scan, browse and read the report in one place:
 
@@ -496,9 +577,10 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
   doesn't take the command away from the tool's other folders.
 
 ## Linux
-- These work: `scan`, `classify`, `report`, `files`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
+- These work: `scan`, `classify`, `report`, `files`, `dev`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
   ext4, xfs or btrfs drive.
 - `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
+- `timemachine` is refused, because Time Machine exists only on macOS.
 - `scan --destination` is refused, because diskmap can't check which drive or share is mounted. So `present` has nothing to compare with.
 - diskmap can't check which drive is mounted, so make sure that it is the right one before you use `rust-targets --apply`.
 - It builds and passes CI on Ubuntu (amd64, ext4), but hasn't been used on real hardware. xfs, btrfs, network shares and arm64

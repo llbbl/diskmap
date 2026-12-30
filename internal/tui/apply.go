@@ -39,6 +39,7 @@ type checkResult struct {
 	removals    []apply.Line // the part of it about removing originals
 	code        string       // that approves copying the plan as it was checked, empty if there is nothing to copy
 	removalCode string       // that approves deleting the originals in removals, empty if there are none
+	work        string       // what code approves, empty if that is only copying
 }
 
 type (
@@ -123,7 +124,10 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 	if ctx.Err() != nil {
 		return checkResult{lines: problem(apply.Explain(ctx, stopped, ctx.Err()))} // nobody waits for the drives anymore
 	}
-	lines, code := checked.Earlier(req.Home), ""
+	lines, code, work := checked.Earlier(req.Home), "", ""
+	if checked.Plan != nil && len(checked.Plan.Seen) > 0 {
+		work = checked.Work()
+	}
 	if err != nil {
 		lines = append(lines, problem(apply.Explain(ctx, stopped, err))...)
 	} else {
@@ -141,7 +145,11 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 	}
 	var uses []string
 	if code != "" {
-		uses = append(uses, "Press c to copy, which keeps the originals.")
+		use := "Press c to copy, which keeps the originals."
+		if work != "" {
+			use = "Press c to " + work + ". The originals stay."
+		}
+		uses = append(uses, use)
 	}
 	if checked.RemovalCode != "" {
 		uses = append(uses, "Press D to delete the originals of what was copied.")
@@ -150,7 +158,7 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 		uses = append(uses, "Nothing starts before you confirm it. The codes are only for diskmap apply.")
 		lines = append(lines, apply.Line{}, apply.Line{Text: strings.Join(uses, " ")})
 	}
-	return checkResult{lines, removals, code, checked.RemovalCode}
+	return checkResult{lines, removals, code, checked.RemovalCode, work}
 }
 
 // problem keeps the lines of an error from apply.Explain.
@@ -171,7 +179,11 @@ func planLines(p *moves.Plan, home string) (lines []apply.Line) {
 	}
 	whole(0, "Index "+p.Index)
 	add(0, p.About)
-	for _, d := range p.Destinations {
+	if len(p.Entries) == 0 {
+		add(0, "")
+		add(0, moves.Nothing)
+	}
+	for _, d := range p.Targets() {
 		add(0, "")
 		whole(0, p.Title(d))
 		add(2, d.Status())
@@ -185,6 +197,19 @@ func planLines(p *moves.Plan, home string) (lines []apply.Line) {
 		}
 	}
 	add(0, "")
+	if title := p.SeenTitle(); title != "" {
+		add(0, title)
+		add(2, p.SeenNote())
+	}
+	for _, e := range p.Seen {
+		whole(2, e.Line(home))
+		for i, line := range e.SeenAt() {
+			lines = append(lines, apply.Line{Indent: 14, Text: clean(line), Whole: i == 0})
+		}
+	}
+	if len(p.Seen) > 0 {
+		add(0, "")
+	}
 	for _, line := range append(p.Total(), moves.Note) {
 		add(0, line)
 	}

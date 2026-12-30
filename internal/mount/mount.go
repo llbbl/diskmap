@@ -16,6 +16,10 @@ type Volume struct {
 	UUIDUnknown bool   // this system can't read UUIDs, so an empty one doesn't show that it is the same volume
 	Device      uint64
 	Free, Total uint64
+
+	// What the volume says it can't do: rename without replacing, and hard links. False can also mean unknown, as
+	// always on Linux and if Mounted is false.
+	NoRenameExcl, NoHardLinks bool
 }
 
 // Point is a place where a file system, or a folder of one, is mounted.
