@@ -10,7 +10,8 @@ diskmap tui
 
 - **Browse** shows the folders of a scan with their sizes. In a classified scan it also shows what a folder is, such as build
   output or a tool cache, and when a project was last active. Press `e` on a folder to estimate what
-  removing it would free.
+  removing it would free. Press `s` to sort by size, by date or by name, where the date is the last change of a file or of the
+  newest file in a folder, the longest unchanged come first, and those without a known date come last.
 - **Reports** has the sections of `diskmap report`, with the evidence for the selected row. Enter shows its folder in Browse,
   and Esc leads back. Press `f` for the list of `diskmap files`, where Enter shows the file in Browse and `d` goes to
   the next age: 90, 180 or 365 days, or `nas_after_days`. Press `p` for the preview of `diskmap plan`: it checks the

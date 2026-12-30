@@ -59,6 +59,7 @@ type tree struct {
 	sel     *node
 	note    bool // the selection is the line below sel's children, such as "Enter loads more"
 	inspect bool
+	top     bool  // go to the first row once the new order is loaded, unless another key is pressed
 	goal    *goal // where the user wants to go, until it is reached or another key is pressed
 
 	estimate *estimate // for sel, nil until the user asks for it
@@ -124,7 +125,7 @@ func (t *tree) load(n *node, offset, limit int) tea.Cmd {
 }
 
 // add puts a loaded page into its folder. Children that were already there keep their
-// state, so changing the order doesn't collapse them or lose the selection.
+// state, so changing the order doesn't collapse them.
 func (t *tree) add(msg pageMsg) tea.Cmd {
 	n := msg.node
 	if msg.request != n.request {
@@ -166,6 +167,9 @@ func (t *tree) add(msg pageMsg) tea.Cmd {
 	}
 	for _, k := range before {
 		k.stop()
+	}
+	if n == t.root && t.top && len(kids) > 0 {
+		t.sel, t.note, t.top = kids[0], false, false
 	}
 	n.kids, n.all = kids, len(msg.entries) < msg.limit
 
@@ -385,7 +389,7 @@ func (m *model) seek() tea.Cmd {
 
 func (m *model) browseKey(key string) tea.Cmd {
 	t := m.open
-	t.goal = nil
+	t.goal, t.top = nil, false
 	if t.inspect {
 		if key == "esc" || key == "backspace" || key == "left" || key == "enter" {
 			t.inspect, m.scroll = false, 0
@@ -437,11 +441,8 @@ func (m *model) browseKey(key string) tea.Cmd {
 			return t.startEstimate()
 		}
 	case "s":
-		if t.by == index.BySize {
-			t.by = index.ByName
-		} else {
-			t.by = index.BySize
-		}
+		t.by = (t.by + 1) % index.Order(len(orderNames))
+		t.sel, t.note, t.top = rows[0].n, rows[0].note, true
 		return tea.Batch(t.resort(t.root)...)
 	case "esc":
 		return m.show(m.back)

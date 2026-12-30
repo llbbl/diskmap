@@ -648,10 +648,12 @@ func TestBrowse_PagesAndOrder(t *testing.T) {
 	if a.open.sel.Name != "inner" {
 		t.Fatalf("selected %q", a.open.sel.Name)
 	}
-	a.press("s")
-	if root.kids[0].Name != "f000" || a.open.sel.Name != "inner" || !a.open.sel.parent.open {
+	inner := a.open.sel
+	a.press("s", "s")
+	if root.kids[0].Name != "f000" || a.open.sel != root || !inner.parent.open {
 		t.Errorf("by name: first %q, selected %q", root.kids[0].Name, a.open.sel.Name)
 	}
+	a.choose("inner")
 	a.press("left")
 	if a.open.sel.Name != "sub" {
 		t.Errorf("left went to %q", a.open.sel.Name)
@@ -872,12 +874,12 @@ func TestClean(t *testing.T) {
 	}
 }
 
-// flat returns an export of n files whose order by size is the reverse of that by name.
+// flat returns an export of n files whose order by size is the reverse of those by date and by name.
 func flat(n int) string {
 	var b strings.Builder
 	b.WriteString(`[1,2,{},[{"name":"/r"}`)
 	for i := range n {
-		fmt.Fprintf(&b, `,{"name":"f%05d","dsize":%d}`, i, 512*(i+1))
+		fmt.Fprintf(&b, `,{"name":"f%05d","dsize":%d,"mtime":%d}`, i, 512*(i+1), i+1)
 	}
 	return b.String() + "]]"
 }
@@ -947,6 +949,124 @@ func TestBrowse_FailedSortLoadsAgain(t *testing.T) {
 			t.Errorf("%d different files are listed, want %d", len(names), n)
 		}
 	}
+}
+
+// dated has the same order by size and by name, and another one by date.
+func dated() string {
+	return homeExport(
+		gduFolder("a-docs", gduFile("new.txt", 1, 5), gduFile("old.txt", 0.5, 800), gduFile("tie-large", 0.4, 90), gduFile("tie-small", 0.3, 90)),
+		gduFile("b-video.mov", 1, 400),
+		`{"name":"c-undated","dsize":4096}`,
+		gduFolder("d-empty", `{"name":"undated"}`))
+}
+
+// kidNames returns what a folder shows, in order.
+func kidNames(n *node) (names []string) {
+	for _, k := range n.kids {
+		names = append(names, k.Name)
+	}
+	return names
+}
+
+func TestBrowse_SortsByDate(t *testing.T) {
+	a, _, _ := setupReport(t, dated)
+	a.send(tea.WindowSizeMsg{Width: 80, Height: 14})
+	a.press("2")
+	top := a.open.root.kids[0]
+	want := func(order string, names ...string) {
+		t.Helper()
+		if got := kidNames(top); !slices.Equal(got, names) {
+			t.Errorf("by %s: %q, want %q", order, got, names)
+		}
+		a.shows("s sort (by "+order+")", "q quit")
+		if a.open.sel != top || a.open.note {
+			t.Errorf("by %s: the cursor is at %q", order, a.selectedRow())
+		}
+	}
+	want("size", "a-docs", "b-video.mov", "c-undated", "d-empty")
+	t.Logf("by size:\n%s", a.text())
+
+	a.press("end", "s")
+	want("date", "b-video.mov", "a-docs", "c-undated", "d-empty")
+	t.Logf("by date:\n%s", a.text())
+	a.choose("a-docs/")
+	a.shows(date(time.Unix(scanEnd-5*24*60*60, 0)) + "    + a-docs/") // of its newest file
+	a.press("enter")
+	if got, want := kidNames(a.open.sel), []string{"old.txt", "tie-large", "tie-small", "new.txt"}; !slices.Equal(got, want) {
+		t.Errorf("in a folder: %q, want %q", got, want)
+	}
+	a.press("left", "1", "2")
+	a.shows("s sort (by date)")
+	a.choose("c-undated")
+	if !strings.Contains(a.selectedRow(), "unknown") {
+		t.Errorf("no word about the unknown date: %q", a.selectedRow())
+	}
+
+	a.press("s")
+	want("name", "a-docs", "b-video.mov", "c-undated", "d-empty")
+	a.press("s")
+	want("size", "a-docs", "b-video.mov", "c-undated", "d-empty")
+}
+
+func TestBrowse_SortGoesToTheTopOfSeveralRoots(t *testing.T) {
+	a, dataDir := setup(t)
+	w, err := index.Create(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"/large", "/old"} {
+		id := int64(i + 1)
+		err = errors.Join(err, w.AddDir(index.Dir{ID: id, Name: name}),
+			w.AddFile(index.File{Dir: id, Name: "f", Allocated: 4096 / id, Mtime: scanEnd / id}))
+	}
+	_, finish := w.Finish(index.Scan{Source: "walk", Roots: []string{"/large", "/old"}, FinishedAt: scanEnd, Scope: &index.Scope{}})
+	if err := errors.Join(err, finish); err != nil {
+		t.Fatal(err)
+	}
+	a.settle(a.Init())
+	a.press("2", "end")
+	for _, want := range []string{"/old", "/large"} {
+		if a.press("s"); a.open.sel.Name != want || a.open.sel != a.open.root.kids[0] {
+			t.Errorf("by %s: selected %q, want %q", orderNames[a.open.by], a.open.sel.Name, want)
+		}
+	}
+
+	// Once the user has gone on, the reply leaves the cursor where it is.
+	for _, next := range []string{"i", "e", "right"} {
+		for a.open.by != index.BySize {
+			a.press("s")
+		}
+		reload := a.send(key("s"))
+		a.press(next)
+		a.settle(reload)
+		if a.open.root.kids[0].Name != "/old" || a.open.sel.Name != "/large" {
+			t.Errorf("%s: selected %q above %q", next, a.open.sel.Name, a.open.root.kids[0].Name)
+		}
+		switch next {
+		case "i":
+			a.shows("Path         /large")
+			a.press("esc")
+		case "e":
+			a.shows("Would free about")
+		}
+	}
+}
+
+func TestBrowse_DatesFitTheScreen(t *testing.T) {
+	a, _, _ := setupReport(t, dated)
+	a.press("2", "s")
+	for _, width := range []int{40, 80} {
+		a.send(tea.WindowSizeMsg{Width: width, Height: 14})
+		a.shows(date(time.Unix(scanEnd-400*24*60*60, 0))+"      b-video", "unknown         c-undated")
+	}
+}
+
+func TestBrowse_SortIsInTheHelp(t *testing.T) {
+	a, _ := setup(t)
+	a.send(tea.WindowSizeMsg{Width: 200, Height: 100})
+	a.press("2", "?")
+	a.shows("s                    sort by size, by date with the longest unchanged first, or by name",
+		"A scan doesn't record when a file was last opened.")
 }
 
 func TestBrowse_NothingMoreKeepsTheCursor(t *testing.T) {
