@@ -62,7 +62,8 @@ diskmap plan --save        # also write the plan to plans/plan-<timestamp>.json 
   goes beside what is there, under a name like `Old (diskmap 2024-05-31)`, dated by its newest file, and the plan warns about it.
   Nothing there is replaced or merged, and diskmap never decides which side is newer. That takes the space twice. This is
   for whole folders only: loose files directly in a mirrored folder are still left for you to decide. A folder is left out of
-  later plans while the record has a verified copy of the same contents and all its files are still there.
+  later plans while the record has a verified copy of the same contents and all its files are still there, unless it was
+  [copied back](#copy-a-folder-back).
 - A plan is only saved if each destination is connected, is the volume in `volume_uuid` if that is set, and keeps 1 GiB free.
   Destinations of the same total size are counted together, because they could share their space.
 - If `[rules]` in the config has changed, run `diskmap classify` before you save a plan.
@@ -111,7 +112,7 @@ This version still reads and finishes the plans that the last one saved. An earl
 [record](#record-what-is-already-there).
 
 `diskmap moves` lists the copies made from a plan, the newest first, and how far each one got. `verified` means that the copy was
-checked and diskmap left the original as it was, `removing` that a removal of the originals began, and `done` that it finished. The
+checked and diskmap left the original as it was, `removing` that a removal of the originals began, `done` that it finished, and `returned` that the folder was [copied back](#copy-a-folder-back). The
 record is kept twice, as `moves.db` in `data_dir` and next to the config file, which must be different folders on file systems that
 support locks. Moves of `rust-targets` are not in it. As soon as this version runs an approved plan or a removal, even one
 that copies or removes nothing, an earlier diskmap refuses to use the record.
@@ -139,7 +140,8 @@ only by the usual [removal step](#remove-the-originals). `diskmap apply <plan> -
 - If one side is a network share, it could lead back to the originals. So each file there must have a change time that shows that it is
   another one, more than 2 seconds after its modification time and apart from that of the original. Not every share has such times,
   and without them the folder isn't recorded.
-- A new plan leaves out what is recorded as a verified copy at the same place already, and says so.
+- A new plan leaves out what is recorded as a verified copy at the same place already, unless it was
+  [copied back](#copy-a-folder-back), and says so.
 
 ## Remove the originals
 After that, the archive has the only copy, so look at the copies first. Without a flag, `diskmap apply <plan>` lists what is
@@ -152,7 +154,7 @@ diskmap apply <plan> --remove <code>   # compare them with their copies, then de
 ```
 
 - The code covers everything that was copied with this plan file, also if its drive isn't connected now. It changes when another
-  entry is copied. diskmap doesn't ask again.
+  entry is copied, or when a copy back of one begins. diskmap doesn't ask again.
 - All of the copy is read again and must still have the recorded content before anything of an entry is deleted. Each original must
   still be the file that was copied, and is read again too, right before it goes. This takes about as long as the copy did.
 - If anything differs, is [protected](#protect-files-and-projects) or can't be read, the entry stays and the next one follows. If an
@@ -164,6 +166,33 @@ diskmap apply <plan> --remove <code>   # compare them with their copies, then de
 - A crash after the last original went, but before that was recorded, can leave an entry as `removing` for good. diskmap can't tell
   that from a drive that isn't mounted. Nothing is lost then, and the other entries aren't held up.
 - Local Time Machine snapshots can hold the space for about a day.
+
+## Copy a folder back
+`diskmap back` copies a moved folder from the archive to where it came from. `diskmap moves` shows the IDs:
+
+```sh
+diskmap back <move ID>                    # check it and print the approval code
+diskmap back <move ID> --approve <code>   # copy it back
+```
+
+[The viewer](interactive.md) can do this too, without the ID and the code: press `m` on the report.
+
+- The archived copy stays as it is, and the record keeps the move as `returned`. A new plan can offer the folder again. To
+  keep it where it is now, [protect](#protect-files-and-projects) it.
+- Only the recorded files are copied, first to `.diskmap-staging` in the folder above the original place. The copy is read back,
+  its contents are compared with the record, and only then is it put in place. It gets the recorded times and permissions.
+  Extended attributes come from the archived copy, but the record can't show whether they are complete.
+- Nothing at the original place is replaced or merged. If anything has the name already, also in another case, it is refused.
+  Single files can go back into a folder with other files. A `.DS_Store` that is there stays.
+- It is also refused if anything in the archived copy is missing or differs, if its drive isn't connected, if there is too little
+  room, if the original place is protected, or if the folder that held the original isn't there. diskmap never makes that folder,
+  because it can be on a drive that isn't connected. The check lists every reason and what you can do.
+- Ctrl-C removes the unfinished copy. After that, a crash or a power loss, run the same command again: it finishes what is in place
+  already, or removes what is left in the staging folder and copies again. `diskmap back <move ID>` says first which of them it will do.
+  If it can do neither, it changes nothing and says what is left. Don't delete that staging folder by hand: files that aren't in place
+  yet can be in it.
+- Once a copy back has begun, its originals can't be removed with the old plan anymore. While it is interrupted and its staging folder
+  is there, new plans leave the folder out and say so.
 
 ## Protect files and projects
 List what has to stay where it is in the config:

@@ -196,13 +196,15 @@ const (
 )
 
 func backInterrupted(a apply.Audited) string {
+	const interrupted = "Copy back interrupted, unless it is still running. Files can already be at the original place"
+	finish := " To see how to finish it, run: diskmap back " + a.Move.ID
 	switch {
 	case a.Move.State == moves.Returned:
 		return "The copy back is finished, but its staging folder is still there."
 	case a.BackStaging != "":
-		return "Copy back interrupted, unless it is still running. Files can already be at the original place or in its staging folder, so keep both and the archived copy."
+		return interrupted + " or in its staging folder, so keep both and the archived copy." + finish
 	}
-	return "Copy back interrupted, unless it is still running. Files can already be at the original place, so keep them and the archived copy."
+	return interrupted + ", so keep them and the archived copy." + finish
 }
 
 func copyInterrupted(m moves.Move) string {

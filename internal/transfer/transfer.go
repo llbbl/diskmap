@@ -34,6 +34,11 @@ type Job struct {
 	Target   string // below Root
 	// Limits must be the same in every call for one move, because they change how its marker is read.
 	Limits Limits
+	// Only, unless nil, is the list of an earlier move whose copy is the source now: Copy takes just these items, with the
+	// permissions, owner, times, link targets and hard links of the list. In what it returns, Lost then compares owner,
+	// permissions and creation time with the list, but ACLs, attributes and flags with the source. Whether the contents
+	// are still those of the list is for the caller to compare. Publish then makes no folder that is missing on the way.
+	Only []moves.File
 	// Progress, unless nil, gets how many bytes were just read, from the original or back from the copy.
 	// The copy waits for it.
 	Progress func(back bool, n int)
@@ -326,7 +331,7 @@ func (j Job) stage(root *os.File, tree *node) (entry, top, journal *os.File, err
 	opened = append(opened, f)
 	w := bufio.NewWriter(f)
 	_, _ = fmt.Fprintln(w, j.title()) // Flush returns the first error
-	_, _ = fmt.Fprintf(w, "%o\n", uint32(tree.st.Mode)&0o7777)
+	_, _ = fmt.Fprintf(w, "%o\n", tree.asked().Mode)
 	tree.each(func(n *node) {
 		if n != tree {
 			_, _ = fmt.Fprintf(w, "%s %+q\n", n.kind(), n.path)
@@ -817,11 +822,11 @@ func Discard(j Job) (err error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return discarding()
 	} else if err != nil {
-		return byHand(err)
+		return Unrecognized{err}
 	}
 	defer s.close()
 	if err := s.walk(s.dir, "", check); err != nil {
-		return byHand(err)
+		return Unrecognized{err}
 	}
 	if s.found[data] {
 		if err := j.unpublished(s); err != nil {
@@ -876,10 +881,15 @@ func Discard(j Job) (err error) {
 	return flush(s.parent)
 }
 
-// byHand is for a staging folder that Discard doesn't recognize, which can also be its own after a power loss.
-func byHand(err error) error {
-	return fmt.Errorf("%w. You can delete that folder by hand if nothing in it is yours and you don't need this copy any more", err)
+// Unrecognized is for a staging folder that Discard doesn't recognize, which can also be its own after a power loss. What
+// it wraps leaves out the advice, which is wrong where that folder can have the last good copy.
+type Unrecognized struct{ error }
+
+func (e Unrecognized) Error() string {
+	return e.error.Error() + ". You can delete that folder by hand if nothing in it is yours and you don't need this copy any more"
 }
+
+func (e Unrecognized) Unwrap() error { return e.error }
 
 // unpublished returns an error if single files of the move are at the target already.
 func (j Job) unpublished(s *staged) error {
@@ -940,11 +950,12 @@ func Publish(j Job) (err error) {
 		return err
 	}
 	waiting := s.found[data] // or else it is at the target
+	create := waiting && j.Only == nil
 	if j.Kind == plan.Files {
 		if waiting && j.Limits.NoExclusiveRename { // before follow makes the folders on the way
 			return errSingleFiles
 		}
-		to, err := j.follow(root, way, waiting)
+		to, err := j.follow(root, way, create)
 		if err != nil {
 			return err
 		}
@@ -952,7 +963,7 @@ func Publish(j Job) (err error) {
 		return j.publishFiles(s, to, way, waiting)
 	}
 	last := len(way) - 1
-	to, err := j.follow(root, way[:last], waiting)
+	to, err := j.follow(root, way[:last], create)
 	if err != nil {
 		return err
 	}
