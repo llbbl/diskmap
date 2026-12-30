@@ -549,10 +549,11 @@ such as a system folder. It doesn't mean that a backup exists, ran or can be res
 
 | Field | Value |
 |---|---|
-| `mode` | `paths` for the paths you named, or `known` without any: the config file, protected paths, mirrored folders and their targets, `rust_targets` folders, and the copies of finished moves |
+| `mode` | `paths` for the paths you named, or `known` without any: the places that diskmap expects to be kept, and the `rust_targets` folders |
 | `message` | What the result is worth, for people |
 | `counts` | How many of `paths` are `included`, `excluded` and `unknown` |
-| `paths` | One for each path, in the order you named them |
+| `paths` | One for each path, in the order you named them. In `known`, places that lead to the same path are one |
+| `projects` | In `known`, how many project folders the current index has: `total_count`, and `truncated` if `paths` has only the 500 largest. Null in `paths`, or without a classified current index |
 | `suggestions` | Always null, until a later version has some |
 
 Each path has:
@@ -561,7 +562,8 @@ Each path has:
 - `resolved`: `{"path"}` of where it leads, which is the place that is asked about. It differs from `path` if a symlink is on the way, and can differ in letter case only. It is null if it isn't known
 - `status`: `included`, `excluded` or `unknown`
 - `reason`: null, or why the status is `unknown`. `detail` says it in words, and is empty otherwise
-- `expected` and `why`: always null, until a later version can say which paths should be kept
+- `expected`: in `known`, whether diskmap expects the path to be kept. It is false for a `rust_targets` folder, because its contents can be built again. Null in `paths`
+- `why`: in `known`, a list with all codes that apply, from the second table below. It can be empty if `expected` is false. Null in `paths`
 
 | Reason | Meaning |
 |---|---|
@@ -572,11 +574,26 @@ Each path has:
 | `tool-failed` | Time Machine could not be asked, or its answer can't be read |
 | `unmatched` | There is no clear answer for exactly this path, such as for a file with several names (hard links) or one that was replaced during the check |
 
+| Why | The path is |
+|---|---|
+| `config` | The config file |
+| `protected` | One of `paths` under `[protect]` in the config |
+| `mirror-source` | A folder with a mirror |
+| `archive` | Where a mirrored folder is archived |
+| `move-record` | One of the files `moves.db` and `moves.jsonl`, in `data_dir` and next to the config file. If only one of the two copies is missing, it is listed too |
+| `plans` | The folder with saved plans |
+| `pinned-scan` | A pinned scan |
+| `current-index` | The current index |
+| `moved-copy` | The copy of a finished move |
+| `project` | A project folder in the current index. One that is only this and was deleted or moved since the scan is left out |
+
 This is only about these paths. Something inside an `included` folder can still be excluded.
 The copy of a finished move is looked for at its recorded path, so another drive that is mounted there now is asked about instead, unless `volume_uuid` in the config tells them apart.
 
-`status` of the envelope is `ok` and the exit code 0 whatever was found, so look at `counts`. The warning `record-problem` is as in `moves`, or means that the record can't be read at all.
+`status` of the envelope is `ok` and the exit code 0 whatever was found, so look at `counts` in `paths`. In `known`, check the warnings instead, because `counts.excluded` also has `rust_targets` folders, which are not expected to be kept. The warning `record-problem` is as in `moves`, or means that the record can't be read at all.
 Then copies of finished moves can be missing from `known`.
+More warnings in `known`: `important-excluded` if an expected path is `excluded`, `status-unknown` if one is `unknown`, and `note` if scans or project folders are not covered, such as because the current index is not classified. Without a current index there is no warning, and `projects` is null.
+diskmap can't tell which rule excludes a path. Each excluded one and the folders above it are worth reviewing in the Time Machine settings.
 
 On Linux the command is refused with the code `not-supported`.
 
