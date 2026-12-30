@@ -294,6 +294,7 @@ func TestTimeMachine_KnownPlacesChangeNothing(t *testing.T) {
 	files, before := bytes(), tree(t, a.base)
 	a.backups(ask)
 	a.backups(ask, "--json")
+	a.finding(ask)
 	if !maps.Equal(before, tree(t, a.base)) || !maps.Equal(files, bytes()) {
 		t.Error("something changed")
 	}
@@ -511,7 +512,7 @@ func TestTimeMachine_NotSupported(t *testing.T) {
 	}
 	equal(t, out.String(), want)
 	if runtime.GOOS != "linux" {
-		return // the program itself would ask the real Time Machine
+		return // it is supported there
 	}
 	if out, stderr, code := diskmap(t, append([]string{"timemachine"}, args...)...); out != want || stderr != "diskmap: Time Machine exists only on macOS\n" || code != 1 {
 		t.Errorf("exit code %d, stderr %q, printed\n%s", code, stderr, out)
@@ -522,17 +523,24 @@ func TestTimeMachine_PromisesNothing(t *testing.T) {
 	a, _, _ := everyKept(t)
 	ask, _ := excluding(a.base + "/home/taxes")
 	shown := a.backups(ask) + a.backups(ask, "--json") + a.backups(ask, a.base+"/home/taxes", a.base+"/home/gone")
+	broken := func(context.Context, []string) ([]byte, error) { return nil, errors.New("tmutil: exit status 64") }
+	none, _ := excluding()
+	for _, ask := range []doctor.AskExcluded{ask, none, broken} {
+		shown += a.finding(ask)
+	}
 	var files string
-	for path, title := range map[string]string{"../../README.md": "\n### Time Machine\n", "../../docs/json.md": "\n## timemachine\n"} {
-		all, err := os.ReadFile(path)
+	for _, part := range []struct{ path, start, end string }{
+		{"../../README.md", "\n### Time Machine\n", "\n##"}, {"../../README.md", "\n- On a Mac it also counts ", "\n- "},
+		{"../../docs/json.md", "\n## timemachine\n", "\n## "}, {"../../docs/json.md", "\nOn a Mac, the finding ", "\n\n"},
+	} {
+		all, err := os.ReadFile(part.path)
 		a.must(err)
 		files += string(all)
-		_, section, ok := strings.Cut(string(all), title)
+		_, section, ok := strings.Cut(string(all), part.start)
 		if !ok {
-			t.Fatalf("%s has no section %q", path, title)
+			t.Fatalf("%s has no part %q", part.path, part.start)
 		}
-		section, _, _ = strings.Cut(section, "\n## ")
-		section, _, _ = strings.Cut(section, "\n### ")
+		section, _, _ = strings.Cut(section, part.end)
 		shown += section
 	}
 	for _, word := range []string{"backed up", "safe", "will be backed", "protected by time machine", "will be skipped", "will skip", "tmutil", "addexclusion", "removeexclusion"} {

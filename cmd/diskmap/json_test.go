@@ -33,6 +33,9 @@ const runsMain = "DISKMAP_TEST_RUNS_MAIN"
 
 // TestMain lets a test start this binary as diskmap, to see its real exit code and streams.
 func TestMain(m *testing.M) {
+	if timeMachine() != nil {
+		timeMachine = madeUpTimeMachine
+	}
 	if os.Getenv(runsMain) != "" {
 		main()
 		return

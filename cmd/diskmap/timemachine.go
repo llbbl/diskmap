@@ -137,9 +137,7 @@ func printBackups(ctx context.Context, args []string, ask doctor.AskExcluded, ou
 	var k *known
 	if len(paths) == 0 {
 		k = knownPlaces(ctx, cfg)
-		for _, p := range k.places {
-			paths = append(paths, p.path)
-		}
+		paths = k.paths()
 	}
 	found := doctor.BackupOf(ctx, cfg, paths, ask)
 	if ctx.Err() != nil {
@@ -175,6 +173,14 @@ func (k *known) place(path string) *kept {
 		k.places = append(k.places, place{path: path})
 	}
 	return &k.places[i].kept
+}
+
+func (k *known) paths() []string {
+	paths := make([]string, len(k.places))
+	for i, p := range k.places {
+		paths[i] = p.path
+	}
+	return paths
 }
 
 func (k *known) note(format string, args ...any) {

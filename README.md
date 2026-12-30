@@ -25,6 +25,8 @@ diskmap doctor
   space. Each line says `ok`, `warn`, `fail` or `unknown`, and how to fix anything that isn't ok.
 - The exit code is 1 if anything failed and 0 otherwise. `unknown` doesn't count as failed, so a share that never
   answered still gives 0. Read the summary line too.
+- On a Mac it also counts the places that diskmap expects to be kept but [Time Machine](#time-machine) reports as excluded, and those
+  where that isn't known. This takes 5 seconds at most and never counts as failed, and the viewer's Doctor page doesn't show it.
 - To make sure a drive is always the same one, copy the UUID that `doctor` prints into `volume_uuid` for
   that destination. Some network shares don't report one.
 - `diskmap doctor --links` also lists broken symlinks among those in the current index. It never changes them.
