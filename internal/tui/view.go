@@ -92,6 +92,9 @@ func (m *model) layout() layout {
 			l.foot = append(l.foot, bold.Render(s))
 		}
 	}
+	if m.moveMode { // next to the hints, because a small screen cuts the lines above
+		l.foot = append(l.foot, bold.Render("Move mode on. M on saved plans ends it."))
+	}
 	l.foot = append(l.foot, faint.Render(hints))
 	if estimates {
 		l.foot = append(m.estimateLines(m.height-1-len(l.foot)), l.foot...)
@@ -773,6 +776,8 @@ Saved plans
   enter                check a plan, and show its codes. This changes nothing
   c                    copy what is in the checked plan, once you press y. The originals stay
   D                    delete the originals of what was copied, once you press y. The copies stay
+  M                    switch move mode on or off. A line on every page shows that it is on. It is off at every start
+  y                    in move mode, on a checked plan: does nothing yet. The next change makes it copy, verify, then delete the originals
   r                    read the list or check the plan again
   esc                  stop the check, the copy or the removal, or go back
 Moved folders
