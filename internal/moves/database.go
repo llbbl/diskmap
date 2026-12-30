@@ -21,11 +21,8 @@ import (
 var schema string
 
 const (
-	schemaVersion = 2
+	schemaVersion = 3
 	applicationID = 0x646d6d76 // as in the schema
-
-	// upgrade makes a record of version 1 one of version 2.
-	upgrade = "ALTER TABLE moves ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0 CHECK (adopted IN (0, 1)); PRAGMA user_version = 2"
 
 	readOnly = "mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(memory)"
 	// A commit ends with emptying the journal. Only in this mode does SQLite flush that with
@@ -35,7 +32,22 @@ const (
 		"&_pragma=journal_mode(truncate)&_pragma=synchronous(full)&_pragma=fullfsync(1)"
 )
 
+// upgrades has the step from each version to the next one, the first from version 1.
+var upgrades = [schemaVersion - 1]string{
+	"ALTER TABLE moves ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0 CHECK (adopted IN (0, 1)); PRAGMA user_version = 2",
+	`ALTER TABLE moves ADD COLUMN returning_at INTEGER CHECK (returning_at IS NULL OR (verified_at IS NOT NULL AND failed_at IS NULL));
+	ALTER TABLE moves ADD COLUMN returned_at INTEGER CHECK (returned_at IS NULL OR returning_at IS NOT NULL); PRAGMA user_version = 3`,
+}
+
 var errInterrupted = errors.New("a change to it was interrupted, which the next move will undo")
+
+var errBusy = errors.New("it is being written right now, try again later")
+
+// busy says whether err only means that something else has the file locked.
+func busy(err error) bool {
+	failed, ok := errors.AsType[*sqlite.Error](err)
+	return errors.Is(err, errBusy) || ok && failed.Code()&0xff == sqlite3.SQLITE_BUSY
+}
 
 var errNoRecord = errors.New("it is damaged, or not a record of moves")
 
@@ -81,15 +93,15 @@ func open(path, mode string) (*database, error) {
 	var failed *sqlite.Error
 	err = db.QueryRow("SELECT user_version, application_id FROM pragma_user_version, pragma_application_id").Scan(&version, &application)
 	switch {
-	case errors.As(err, &failed) && failed.Code()&0xff == sqlite3.SQLITE_BUSY:
-		err = errors.New("it is being written right now, try again later")
+	case busy(err):
+		err = errBusy
 	case errors.As(err, &failed) && failed.Code() == sqlite3.SQLITE_READONLY_ROLLBACK:
 		err = errInterrupted
 	case err != nil:
 	case application != applicationID:
 		err = errNoRecord
 	case version > schemaVersion:
-		err = fmt.Errorf("it has version %d, from a newer diskmap. This one knows version %d", version, schemaVersion)
+		err = fmt.Errorf("it has version %d, from a newer diskmap. This one only knows version %d, so use the newer one", version, schemaVersion)
 	case version < 1:
 		err = errNoRecord
 	}
@@ -110,8 +122,10 @@ func (d *database) upgrade() error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // does nothing after Commit
-	if _, err := tx.Exec(upgrade); err != nil {
-		return err
+	for _, step := range upgrades[d.version-1:] {
+		if _, err := tx.Exec(step); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -244,20 +258,23 @@ func (d *database) flush() error {
 	return nil
 }
 
-// selectMoves is for scanMove. A record that is only read can still have version 1.
+// selectMoves is for scanMove. A record that is only read can still have an earlier version.
 func (d *database) selectMoves() string {
-	adopted := "adopted"
-	if d.version == 1 {
+	adopted, returned := "adopted", "IFNULL(returning_at, 0), IFNULL(returned_at, 0)"
+	if d.version < 2 {
 		adopted = "0"
 	}
+	if d.version < 3 {
+		returned = "0, 0"
+	}
 	return `SELECT id, plan, entry, source, destination_name, root, destination, volume_uuid, kind, files, bytes, ` + adopted + `,
-	copying_at, IFNULL(verified_at, 0), IFNULL(failed_at, 0), IFNULL(removing_at, 0), IFNULL(done_at, 0), manifest FROM moves`
+	copying_at, IFNULL(verified_at, 0), IFNULL(failed_at, 0), IFNULL(removing_at, 0), IFNULL(done_at, 0), ` + returned + `, manifest FROM moves`
 }
 
 func scanMove(row interface{ Scan(...any) error }) (m Move, err error) {
 	var sum []byte
 	err = row.Scan(&m.ID, &m.Plan, &m.Entry, &m.Source, &m.DestinationName, &m.Root, &m.Destination, &m.VolumeUUID, &m.Kind, &m.Files, &m.Bytes, &m.Adopted,
-		&m.At[Copying], &m.At[Verified], &m.At[Failed], &m.At[Removing], &m.At[Done], &sum)
+		&m.At[Copying], &m.At[Verified], &m.At[Failed], &m.At[Removing], &m.At[Done], &m.ReturningAt, &m.At[Returned], &sum)
 	copy(m.Manifest[:], sum)
 	for s, at := range m.At {
 		if at != 0 {
@@ -331,12 +348,13 @@ func (d *database) put(old, next Move, files iter.Seq2[File, error]) error {
 		return errors.New("something else changed this move meanwhile")
 	}
 	if _, err := tx.Exec(`INSERT INTO moves (id, plan, entry, source, destination_name, root, destination, volume_uuid, kind, files, bytes, adopted,
-			copying_at, verified_at, failed_at, removing_at, done_at, manifest)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,zeroblob(32)))
+			copying_at, verified_at, failed_at, removing_at, done_at, returning_at, returned_at, manifest)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,zeroblob(32)))
 		ON CONFLICT (id) DO UPDATE SET verified_at = excluded.verified_at, failed_at = excluded.failed_at,
-			removing_at = excluded.removing_at, done_at = excluded.done_at, manifest = excluded.manifest`,
+			removing_at = excluded.removing_at, done_at = excluded.done_at,
+			returning_at = excluded.returning_at, returned_at = excluded.returned_at, manifest = excluded.manifest`,
 		next.ID, next.Plan, next.Entry, []byte(next.Source), next.DestinationName, []byte(next.Root), []byte(next.Destination), next.VolumeUUID, next.Kind, next.Files, next.Bytes, next.Adopted,
-		next.At[Copying], next.At[Verified], next.At[Failed], next.At[Removing], next.At[Done], next.Manifest[:]); err != nil {
+		next.At[Copying], next.At[Verified], next.At[Failed], next.At[Removing], next.At[Done], next.ReturningAt, next.At[Returned], next.Manifest[:]); err != nil {
 		return err
 	}
 	if files != nil {

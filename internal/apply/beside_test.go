@@ -162,6 +162,8 @@ func TestUnrecorded_KeptBeside(t *testing.T) {
 		"an empty folder is left": {func(w *world, target string) { empty(w, target); must(w.t, os.Mkdir(target, 0o755)) }, " 2)", ""},
 		"a file has its name":     {func(w *world, target string) { empty(w, target); w.file(target, 1, 1) }, " 2)", ""},
 		"it was given up":         {func(w *world, target string) { extra(w, target); w.change(w.moves()[0].ID, moves.Failed) }, " 2)", ""},
+		"it was copied back":      {func(w *world, target string) { extra(w, target); w.returns(true, w.moves()[0].ID) }, " 2)", ""},
+		"a copy back began":       {func(w *world, target string) { extra(w, target); w.returns(false, w.moves()[0].ID) }, " 2)", ""},
 		"the copy is gone":        {func(w *world, target string) { must(w.t, os.Chmod(target, 0o755), os.Rename(target, w.base+"/away")) }, ")", ""},
 		"another volume":          {func(w *world, target string) { extra(w, target); w.volume.UUID = "U-2" }, " 2)", ""},
 		"the original changed": {func(w *world, _ string) {

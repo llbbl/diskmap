@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/llbbl/diskmap/internal/apply"
+	record "github.com/llbbl/diskmap/internal/moves"
 	moves "github.com/llbbl/diskmap/internal/plan"
 )
 
@@ -54,4 +55,17 @@ func TestApply_PlanWithWhatIsAlreadyThere(t *testing.T) {
 			a.hides("Nothing was copied.")
 		})
 	}
+}
+
+func TestApply_CopiedBack(t *testing.T) {
+	a, _, _ := setupCopy(t)
+	res, _ := everything("/home/me")
+	res.Before = []record.Move{
+		{Source: "/home/me/one", Destination: "/mnt/archive/one", Kind: moves.Folder, State: record.Returned, ReturningAt: 1},
+		{Source: "/home/me/two", Destination: "/mnt/archive/two", Kind: moves.Folder, State: record.Done, ReturningAt: 1},
+	}
+	a.checker = fake(res, nil)
+	a.press("r")
+	a.shows("Copied back, or a copy back began. This plan doesn't copy these again, and removes nothing at their original place:",
+		"/home/me/one", "/home/me/two", "A copy back to the original place began and isn't recorded as finished.")
 }

@@ -31,14 +31,16 @@ const (
 	Failed // given up, which is only possible before Removing
 	Removing
 	Done
+	Returned // copied back to the original place, and final like Failed
 )
 
 func (s State) String() string {
-	return [...]string{"copying", "verified", "failed", "removing", "done"}[s]
+	return [...]string{"copying", "verified", "failed", "removing", "done", "returned"}[s]
 }
 
 // before has the states that each state can follow.
-var before = map[State][]State{Verified: {Copying}, Failed: {Copying, Verified}, Removing: {Verified}, Done: {Removing}}
+var before = map[State][]State{Verified: {Copying}, Failed: {Copying, Verified}, Removing: {Verified}, Done: {Removing},
+	Returned: {Verified, Removing, Done}}
 
 // Move is one entry of a plan that is or was carried out. Its paths can hold control characters
 // or invalid UTF-8.
@@ -56,9 +58,23 @@ type Move struct {
 	Bytes           int64 // of files and links, for each name of a hard link
 	Adopted         bool  // the copy was there before and was only read, so nothing at the destination is diskmap's to change
 	State           State
-	At              [Done + 1]int64 // when each state began, in unix nanoseconds, 0 if it never did
+	At              [Returned + 1]int64 // when each state began, in unix nanoseconds, 0 if it never did
+	// ReturningAt is when a copy back to Source began, or 0. It isn't a state, because one that stopped changes nothing
+	// about how far the move itself got.
+	ReturningAt int64
 	// Manifest is a hash of the fields above State and of all files, zero before Verified.
 	Manifest [sha256.Size]byte
+}
+
+// Returning says whether a copy back began that isn't recorded as finished. Some of the files can be back at Source.
+func (m Move) Returning() bool { return m.ReturningAt != 0 && m.State != Returned }
+
+// Status is the state, and whether a copy back isn't finished.
+func (m Move) Status() string {
+	if m.Returning() {
+		return m.State.String() + ", copy back not finished"
+	}
+	return m.State.String()
 }
 
 // FileKind says what a File is.
@@ -239,10 +255,16 @@ func leads(b, a Move) bool {
 			return false
 		}
 	}
+	if a.ReturningAt != 0 { // then only Returned can follow, and all else stays
+		if a.At[Returned] == 0 && b.State == Returned {
+			a.State, a.At[Returned] = Returned, b.At[Returned]
+		}
+		return a == b
+	}
 	if a.At[Verified] == 0 {
 		a.Manifest = b.Manifest
 	}
-	a.State, a.At = b.State, b.At
+	a.State, a.At, a.ReturningAt = b.State, b.At, b.ReturningAt
 	return a == b
 }
 
@@ -383,24 +405,24 @@ func (r *Record) inPlace() error {
 func (r *Record) write(old, next Move, files iter.Seq2[File, error]) error {
 	for _, db := range r.dbs {
 		if err := db.put(old, next, files); err != nil {
-			r.broken = fmt.Errorf("write to %s that move %s is %s: %w", db.path, next.ID, next.State, err)
+			r.broken = fmt.Errorf("write to %s that move %s is %s: %w", db.path, next.ID, next.Status(), err)
 			return r.broken
 		}
 	}
 	// A file that lost its name meanwhile has taken the change with it.
 	if err := r.inPlace(); err != nil {
-		r.broken = fmt.Errorf("move %s is %s, but not in both files: %w", next.ID, next.State, err)
+		r.broken = fmt.Errorf("move %s is %s, but not in both files: %w", next.ID, next.Status(), err)
 	}
 	return r.broken
 }
 
 // Begin adds a move that is about to be copied, or an adopted one that is about to be verified, and returns its new ID.
-// It sets State and At itself.
+// It sets State, At and ReturningAt itself.
 func (r *Record) Begin(m Move) (string, error) {
 	if err := r.ready(); err != nil {
 		return "", err
 	}
-	m.ID, m.State, m.At, m.Manifest = rand.Text(), Copying, [Done + 1]int64{Copying: time.Now().UnixNano()}, [sha256.Size]byte{}
+	m.ID, m.State, m.At, m.ReturningAt, m.Manifest = rand.Text(), Copying, [Returned + 1]int64{Copying: time.Now().UnixNano()}, 0, [sha256.Size]byte{}
 	return m.ID, r.write(Move{}, m, nil)
 }
 
@@ -410,7 +432,36 @@ func (r *Record) Verify(id string, files []File) error {
 	return r.advance(id, Verified, files)
 }
 
-// Change makes a move Removing, Done or Failed.
+// BeginReturn records that a copy back to the source begins, which has to be known before anything is written there.
+// Change to Returned records its end, and nothing else can follow. It does nothing if one began before.
+func (r *Record) BeginReturn(id string) error {
+	if err := r.ready(); err != nil {
+		return err
+	}
+	old, err := r.find(id)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(before[Returned], old.State) {
+		return fmt.Errorf("move %s is %s, so it can't be copied back", id, old.State)
+	}
+	if old.Returning() {
+		return nil
+	}
+	next := old
+	next.ReturningAt = time.Now().UnixNano()
+	return r.write(old, next, nil)
+}
+
+func (r *Record) find(id string) (Move, error) {
+	m, err := scanMove(r.dbs[0].QueryRow(r.dbs[0].selectMoves()+" WHERE id = ?", id))
+	if err != nil {
+		return m, fmt.Errorf("find move %q: %w", id, err)
+	}
+	return m, nil
+}
+
+// Change makes a move Removing, Done, Failed or Returned.
 func (r *Record) Change(id string, to State) error {
 	if to == Verified {
 		return errors.New("a move can't become verified without its files")
@@ -422,12 +473,12 @@ func (r *Record) advance(id string, to State, files []File) error {
 	if err := r.ready(); err != nil {
 		return err
 	}
-	old, err := scanMove(r.dbs[0].QueryRow(r.dbs[0].selectMoves()+" WHERE id = ?", id))
+	old, err := r.find(id)
 	if err != nil {
-		return fmt.Errorf("find move %q: %w", id, err)
+		return err
 	}
-	if !slices.Contains(before[to], old.State) {
-		return fmt.Errorf("move %s is %s, so it can't become %s", id, old.State, to)
+	if !slices.Contains(before[to], old.State) || old.Returning() != (to == Returned) {
+		return fmt.Errorf("move %s is %s, so it can't become %s", id, old.Status(), to)
 	}
 	next := old
 	next.State, next.At[to] = to, time.Now().UnixNano()

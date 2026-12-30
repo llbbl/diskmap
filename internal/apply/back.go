@@ -22,18 +22,20 @@ import (
 
 // The codes of obstacles.
 const (
-	BackNotCopied = "not-copied"        // the state of the move
-	BackRecord    = "record-unusable"   // the list of files, or both files of the record
-	BackDrive     = "drive-unavailable" // the one with the archived copy
-	BackNoCopy    = "copy-missing"
-	BackDiffers   = "copy-differs"
-	BackNoParent  = "parent-missing" // or it is no longer a folder
-	BackTop       = "top-of-volume"
-	BackTaken     = "original-place-taken"
-	BackReadOnly  = "original-place-read-only"
-	BackUnchecked = "original-place-unchecked"
-	BackNoRoom    = "not-enough-room"
-	BackProtected = "protected"
+	BackNotCopied   = "not-copied" // the state of the move
+	BackAlready     = "already-copied-back"
+	BackInterrupted = "copy-back-interrupted"
+	BackRecord      = "record-unusable"   // the list of files, or a file of the record
+	BackDrive       = "drive-unavailable" // the one with the archived copy
+	BackNoCopy      = "copy-missing"
+	BackDiffers     = "copy-differs"
+	BackNoParent    = "parent-missing" // or it is no longer a folder
+	BackTop         = "top-of-volume"
+	BackTaken       = "original-place-taken"
+	BackReadOnly    = "original-place-read-only"
+	BackUnchecked   = "original-place-unchecked"
+	BackNoRoom      = "not-enough-room"
+	BackProtected   = "protected"
 )
 
 // The codes of warnings.
@@ -76,7 +78,15 @@ func CheckBack(ctx context.Context, cfg *config.Config, volume func(root string)
 	if i < 0 || id == "" {
 		return b, fmt.Errorf("the record has no move %q. To list the moves with their IDs, run: diskmap moves", id)
 	}
-	if b.Move = list.Moves[i]; !compared(b.Move) {
+	switch b.Move = list.Moves[i]; {
+	case b.Move.State == moves.Returned:
+		b.add(BackAlready, "To move it to the archive again, make a new plan with: diskmap plan --save", "This was already copied back to %q.", b.Move.Source)
+		return b, nil
+	case b.Move.Returning():
+		b.add(BackInterrupted, "Keep these files and the archived copy, because this version of diskmap can't finish a copy back.",
+			"An earlier copy back of this move was interrupted, or it is still running. Files can already be at the original place or in %q.", backStaging(b.Move))
+		return b, nil
+	case !compared(b.Move):
 		b.unfinished()
 		return b, nil
 	}
@@ -93,8 +103,13 @@ func CheckBack(ctx context.Context, cfg *config.Config, volume func(root string)
 	m := a.Move
 	b.Move = m
 
-	if list.Contradicting {
-		b.add(BackRecord, "Correct one of them or move it away, and check again.", "The two files of the record contradict each other, so nothing can be moved.")
+	switch {
+	case list.Busy:
+		b.add(BackRecord, "Try again once that is done.", "A file of the record is being written right now, as during a move, so nothing else can be moved.")
+	case list.Unusable:
+		b.add(BackRecord, "If data_dir isn't there, connect its drive. If a file is from a newer diskmap, use that one. Otherwise correct the file that is wrong "+
+			"or move it away. Then check again.",
+			"The two files of the record contradict each other, or one of them can't be used, so nothing can be moved. The warning about the record says which.")
 	}
 	var files []moves.File
 	unusable := a.NoList

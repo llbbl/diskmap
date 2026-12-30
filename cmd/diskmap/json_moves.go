@@ -13,6 +13,7 @@ import (
 // The kinds of findings of an audit.
 const (
 	findCopyInterrupted    = "copy-interrupted"
+	findBackInterrupted    = "copy-back-interrupted"
 	findRemovalInterrupted = "removal-interrupted"
 	findStillThere         = "original-still-there"
 	findNotFound           = "original-not-found"
@@ -43,7 +44,9 @@ type jsonMoves struct {
 
 type jsonListedMove struct {
 	jsonMove
-	StartedAt *time.Time `json:"started_at"`
+	StartedAt   *time.Time `json:"started_at"`
+	ReturningAt *time.Time `json:"returning_at"`
+	ReturnedAt  *time.Time `json:"returned_at"`
 }
 
 type jsonMove struct {
@@ -62,9 +65,14 @@ func moveJSON(m moves.Move) jsonMove {
 
 func movesJSON(list moves.List) envelope {
 	data := jsonMoves{Moves: []jsonListedMove{}}
+	at := func(nano int64) *time.Time {
+		if nano == 0 {
+			return nil
+		}
+		return jsonTime(time.Unix(0, nano).Truncate(time.Second)) // like other times
+	}
 	for _, m := range list.Moves {
-		began := time.Unix(0, m.At[moves.Copying]).Truncate(time.Second) // like other times
-		data.Moves = append(data.Moves, jsonListedMove{moveJSON(m), jsonTime(began)})
+		data.Moves = append(data.Moves, jsonListedMove{moveJSON(m), at(m.At[moves.Copying]), at(m.ReturningAt), at(m.At[moves.Returned])})
 	}
 	return envelope{Command: "moves", Status: statusOK, Data: data, Warnings: recordWarnings(list.Notes)}
 }
@@ -147,12 +155,21 @@ func findingsJSON(a apply.Audited) []jsonAuditFinding {
 	}
 	m := a.Move
 	if a.Staging != "" {
-		add(findCopyInterrupted, levelFail, copyInterrupted(m), 1, jsonAuditRow{jsonPath: newJSONPath(a.Staging)})
+		add(findCopyInterrupted, failLevel(m), copyInterrupted(m), 1, jsonAuditRow{jsonPath: newJSONPath(a.Staging)})
 	} else if m.State == moves.Copying {
 		add(findCopyInterrupted, levelFail, copyInterrupted(m), 0)
 	}
+	if a.BackStaging != "" {
+		add(findBackInterrupted, failLevel(m), backInterrupted(a), 1, jsonAuditRow{jsonPath: newJSONPath(a.BackStaging)})
+	} else if m.Returning() {
+		add(findBackInterrupted, levelFail, backInterrupted(a), 0)
+	}
 	if m.State == moves.Removing {
-		add(findRemovalInterrupted, levelFail, removalInterrupted, 0)
+		message := removalInterrupted
+		if m.Returning() {
+			message = removalBeforeBack
+		}
+		add(findRemovalInterrupted, levelFail, message, 0)
 	}
 	if m.State == moves.Done && a.Kept > 0 {
 		add(findStillThere, levelFail, stillThere(a), a.Kept)

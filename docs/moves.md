@@ -113,7 +113,8 @@ This version still reads and finishes the plans that the last one saved. An earl
 `diskmap moves` lists the copies made from a plan, the newest first, and how far each one got. `verified` means that the copy was
 checked and diskmap left the original as it was, `removing` that a removal of the originals began, and `done` that it finished. The
 record is kept twice, as `moves.db` in `data_dir` and next to the config file, which must be different folders on file systems that
-support locks. Moves of `rust-targets` are not in it.
+support locks. Moves of `rust-targets` are not in it. As soon as this version runs an approved plan or a removal, even one
+that copies or removes nothing, an earlier diskmap refuses to use the record.
 
 `diskmap audit [--full] [move ID]` compares the copies with that record and changes nothing. It looks at names, kinds, sizes, times
 and link targets, and with `--full` it also reads every copied file, which can take as long as the copy did. The exit code is 1 if it

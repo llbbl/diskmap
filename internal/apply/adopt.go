@@ -60,8 +60,9 @@ func (r *run) adopt(ctx context.Context, e plan.Entry, m moves.Move, dev, ino ui
 }
 
 // Unrecorded returns the plan without the entries to adopt that the record has as a verified copy at the same place, and
-// without those that would only repeat, beside it, a recorded copy that is still whole. It notes that in the plan. What
-// can't be read of the record is noted too, but is no reason to have no plan.
+// without those that would only repeat, beside it, a recorded copy that is still whole. A copy that went back, or began
+// to, doesn't count, so its folder can be moved again. The plan notes what was left out and what can't be read of the
+// record, which is no reason to have no plan.
 func Unrecorded(ctx context.Context, made *plan.Plan, cfg *config.Config) *plan.Plan {
 	if len(made.Seen) == 0 && !slices.ContainsFunc(made.Entries, isBeside) {
 		return made
@@ -80,7 +81,8 @@ func Unrecorded(ctx context.Context, made *plan.Plan, cfg *config.Config) *plan.
 	rest := made.Without(func(e plan.Entry) bool {
 		d := known[e.DestinationName]
 		recorded := slices.ContainsFunc(list.Moves, func(m moves.Move) bool {
-			if m.At[moves.Verified] == 0 || m.State == moves.Failed || m.Source != e.Source || m.Kind != e.Kind || m.VolumeUUID != d.VolumeUUID {
+			if m.At[moves.Verified] == 0 || m.State == moves.Failed || m.ReturningAt != 0 ||
+				m.Source != e.Source || m.Kind != e.Kind || m.VolumeUUID != d.VolumeUUID {
 				return false
 			}
 			if e.Adopt {

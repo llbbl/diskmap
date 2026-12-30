@@ -35,10 +35,11 @@ type Removal struct {
 }
 
 // removal returns the moves whose copy with the plan file was complete once, and the code that approves removing
-// their originals. It covers the recorded files, so it changes when another entry is copied.
+// their originals. It covers the recorded files, so it changes when another entry is copied. Once a copy back began,
+// what is at the source isn't the originals anymore, so such a move is left out.
 func removal(plan string, list []moves.Move) (copied []moves.Move, code string) {
 	for _, m := range list {
-		if m.Plan == plan && m.At[moves.Verified] != 0 && m.State != moves.Failed {
+		if m.Plan == plan && m.At[moves.Verified] != 0 && m.State != moves.Failed && m.ReturningAt == 0 {
 			copied = append(copied, m)
 		}
 	}
@@ -52,6 +53,9 @@ func removal(plan string, list []moves.Move) (copied []moves.Move, code string) 
 
 func approved(plan string, list []moves.Move, code string) ([]moves.Move, error) {
 	copied, want := removal(plan, list)
+	if len(copied) == 0 && slices.ContainsFunc(list, func(m moves.Move) bool { return m.Plan == plan && m.ReturningAt != 0 }) {
+		return nil, errors.New("what was copied with this file was copied back, or a copy back began, so nothing is removed at its original place")
+	}
 	if len(copied) == 0 {
 		return nil, errors.New("nothing was copied with this file as it is now, so it has no originals to remove")
 	}

@@ -48,10 +48,13 @@ func NewRequest(ctx context.Context, path string, lastUsed report.LastUsed, volu
 	return Request{File: file, Home: home, LastUsed: lastUsed, Volume: volume}, nil
 }
 
-// Earlier warns about the record of moves and lists what earlier runs left unfinished.
+// Earlier warns about the record of moves and lists what earlier runs left unfinished, and what is or was copied back,
+// which Removals doesn't have.
 func (c Checked) Earlier(home string) []Line {
-	return append(Warnings(c.Notes),
-		ListMoves(home, "Interrupted. A run finishes these, or cleans up if the originals pass its check", c.Interrupted, nil)...)
+	back := slices.DeleteFunc(slices.Clone(c.Before), func(m moves.Move) bool { return m.ReturningAt == 0 })
+	return slices.Concat(Warnings(c.Notes),
+		ListMoves(home, "Interrupted. A run finishes these, or cleans up if the originals pass its check", c.Interrupted, nil),
+		ListMoves(home, "Copied back, or a copy back began. This plan doesn't copy these again, and removes nothing at their original place", back, nil))
 }
 
 // Approval returns the code that approves copying file, or "" if all of it was copied before. If there is one, the last
@@ -310,7 +313,8 @@ func ListCopied(home, title string, list []moves.Move, away func(moves.Move) str
 	}
 	return slices.Concat(ListMoves(home, title, in(moves.Verified), away),
 		ListMoves(home, "Removal of the originals was interrupted", in(moves.Removing), away),
-		ListMoves(home, "Originals removed before", in(moves.Done), away))
+		ListMoves(home, "Originals removed before", in(moves.Done), away),
+		ListMoves(home, "Copied back before", in(moves.Returned), nil))
 }
 
 // ListMoves lists moves. away is nil, or returns what to note if the drive with the copy can't be used, or "".
@@ -321,6 +325,9 @@ func ListMoves(home, title string, list []moves.Move, away func(moves.Move) stri
 	lines := []Line{{Text: title + ":"}}
 	for _, m := range list {
 		lines = append(lines, MoveLines(home, m)...)
+		if m.Returning() {
+			lines = append(lines, Line{Indent: 14, Text: "A copy back to the original place began and isn't recorded as finished."})
+		}
 		if away == nil {
 			continue
 		}

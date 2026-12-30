@@ -16,8 +16,11 @@ type List struct {
 	// Notes says what is wrong with the two files, if anything. Like the paths of a move, it isn't
 	// safe to print yet.
 	Notes []string
-	// Contradicting is set if the files contradict each other about any move. Then Open refuses.
-	Contradicting bool
+	// Unusable is set if Read found that Open would refuse the files: they contradict each other about any move, or one
+	// can't be used. A missing file or an interrupted change doesn't count, because Open repairs that. Open alone also
+	// looks for damage in the whole of both files.
+	Unusable bool
+	Busy     bool // Unusable, but only because a file is being written right now
 }
 
 // Read reads the record without creating or changing anything. One usable file is enough. It is
@@ -61,7 +64,8 @@ func Read(dataDir, config string) (List, error) {
 		if gone(bad) {
 			reason = paths[bad] + " is missing"
 		}
-		return List{Moves: found[1-bad], Notes: []string{fmt.Sprintf("Only %s could be read: %s. The other file can be further ahead.", paths[1-bad], reason)}}, nil
+		return List{Moves: found[1-bad], Unusable: !gone(bad) && !errors.Is(why[bad], errInterrupted), Busy: busy(why[bad]),
+			Notes: []string{fmt.Sprintf("Only %s could be read: %s. The other file can be further ahead.", paths[1-bad], reason)}}, nil
 	}
 	if err := separate(dbs[0], dbs[1]); err != nil {
 		return List{}, err
@@ -119,12 +123,12 @@ func merge(paths [2]string, found [2][]Move) List {
 			continue
 		}
 		if ok && !leads(m, o) && !leads(o, m) {
-			list.Contradicting = true
+			list.Unusable = true
 			list.Notes = append(list.Notes, fmt.Sprintf("%s and %s contradict each other about move %s. Nothing can be moved until one of them is corrected or moved away.", paths[0], paths[1], m.ID))
 		} else {
 			differ++
 		}
-		if o.State > m.State {
+		if o.State > m.State || leads(o, m) {
 			list.Moves[i] = o
 		}
 	}

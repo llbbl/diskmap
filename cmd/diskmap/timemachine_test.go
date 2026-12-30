@@ -379,6 +379,17 @@ func TestTimeMachine_MovedCopyChanges(t *testing.T) {
 	holds(t, a.backups(after), row)
 }
 
+func TestTimeMachine_CopyStaysExpectedAfterACopyBack(t *testing.T) {
+	a := backupHome(t)
+	a.withKnownPlaces()
+	record, err := moves.Open(a.base+"/data", a.base+"/conf/config.toml")
+	a.must(err)
+	all, err := record.All()
+	a.must(err, record.BeginReturn(all[0].ID), record.Change(all[0].ID, moves.Returned), record.Close())
+	ask, _ := excluding(a.base + "/archive/photos")
+	holds(t, a.backups(ask), "\n  /archive/photos    copy of a finished move\n")
+}
+
 func TestTimeMachine_OnlyTheLargestProjects(t *testing.T) {
 	a := backupHome(t)
 	sizes := map[string]int64{}

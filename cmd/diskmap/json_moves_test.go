@@ -18,7 +18,10 @@ import (
 	"github.com/llbbl/diskmap/internal/plan"
 )
 
-// recorded has a move in each state, and returns them with the newest first. Nothing was really copied.
+// returning stands for the mark that a copy back began, which is no state.
+const returning moves.State = 100
+
+// recorded has a move in each state and one with that mark, and returns them with the newest first. Nothing was really copied.
 func recorded(t *testing.T) []moves.Move {
 	t.Helper()
 	base := t.TempDir()
@@ -32,7 +35,8 @@ func recorded(t *testing.T) []moves.Move {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, states := range [][]moves.State{{}, {moves.Verified}, {moves.Failed}, {moves.Verified, moves.Removing}, {moves.Verified, moves.Removing, moves.Done}} {
+	for i, states := range [][]moves.State{{}, {moves.Verified}, {moves.Failed}, {moves.Verified, moves.Removing}, {moves.Verified, moves.Removing, moves.Done},
+		{moves.Verified, returning}, {moves.Verified, moves.Removing, moves.Done, returning, moves.Returned}} {
 		m := moves.Move{Plan: "p", Entry: "e", Source: fmt.Sprintf("/home/me/old%d", i), DestinationName: "nas", Root: "/mnt/archive",
 			Destination: fmt.Sprintf("/mnt/archive/me/copy%d", i), Kind: plan.Folder, Files: 1, Bytes: int64(i+1) << 20}
 		if i == 1 {
@@ -40,9 +44,12 @@ func recorded(t *testing.T) []moves.Move {
 		}
 		id, err := r.Begin(m)
 		for _, state := range states {
-			if state == moves.Verified {
+			switch state {
+			case moves.Verified:
 				err = errors.Join(err, r.Verify(id, []moves.File{{Path: "a", Kind: moves.Regular, Size: m.Bytes, SHA256: [32]byte{1}}}))
-			} else {
+			case returning:
+				err = errors.Join(err, r.BeginReturn(id))
+			default:
 				err = errors.Join(err, r.Change(id, state))
 			}
 		}
@@ -55,7 +62,7 @@ func recorded(t *testing.T) []moves.Move {
 		t.Fatal(err)
 	}
 	list, err := moves.Read(data, conf)
-	if err != nil || len(list.Moves) != 5 {
+	if err != nil || len(list.Moves) != 7 {
 		t.Fatalf("err = %v, moves %v", err, list.Moves)
 	}
 	return list.Moves
@@ -66,6 +73,8 @@ func TestMoves_Text(t *testing.T) {
 	var want strings.Builder
 	all := recorded(t)
 	for i, row := range []string{
+		"returned     7.0 MiB  ID  ~/old6 to /mnt/archive/me/copy6",
+		"verified     6.0 MiB  ID  copy back not finished  ~/old5 to /mnt/archive/me/copy5",
 		"done         5.0 MiB  ID  ~/old4 to /mnt/archive/me/copy4",
 		"removing     4.0 MiB  ID  ~/old3 to /mnt/archive/me/copy3",
 		"failed       3.0 MiB  ID  ~/old2 to /mnt/archive/me/copy2",
@@ -209,14 +218,26 @@ func TestJSON_Moves(t *testing.T) {
 	t.Setenv("TZ", "Asia/Tokyo") // for the program that diskmap starts
 	all := recorded(t)
 	rows := []string{
+		`"state":"returned","original":{"path":"/home/me/old6"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy6"},"size_bytes":7340032,"adopted":false`,
+		`"state":"verified","original":{"path":"/home/me/old5"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy5"},"size_bytes":6291456,"adopted":false`,
 		`"state":"done","original":{"path":"/home/me/old4"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy4"},"size_bytes":5242880,"adopted":false`,
 		`"state":"removing","original":{"path":"/home/me/old3"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy3"},"size_bytes":4194304,"adopted":false`,
 		`"state":"failed","original":{"path":"/home/me/old2"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy2"},"size_bytes":3145728,"adopted":false`,
 		`"state":"verified","original":{"path":"/home/me/old1"},"files_only":true,"copy":{"path":"/mnt/archive/me/copy1"},"size_bytes":2097152,"adopted":false`,
 		`"state":"copying","original":{"path":"/home/me/old0"},"files_only":false,"copy":{"path":"/mnt/archive/me/copy0"},"size_bytes":1048576,"adopted":false`,
 	}
+	at := func(nano int64) string {
+		if nano == 0 {
+			return "null"
+		}
+		return time.Unix(0, nano).UTC().Format(`"2006-01-02T15:04:05Z"`)
+	}
 	for i, row := range rows {
-		rows[i] = `{"id":"` + all[i].ID + `",` + row + `,"started_at":"` + time.Unix(0, all[i].At[moves.Copying]).UTC().Format("2006-01-02T15:04:05Z") + `"}`
+		m := all[i]
+		if (m.ReturningAt != 0) != (i < 2) || (m.At[moves.Returned] != 0) != (i < 1) {
+			t.Errorf("move %+v", m)
+		}
+		rows[i] = `{"id":"` + m.ID + `",` + row + `,"started_at":` + at(m.At[moves.Copying]) + `,"returning_at":` + at(m.ReturningAt) + `,"returned_at":` + at(m.At[moves.Returned]) + `}`
 	}
 	want := `{"schema":1,"command":"moves","status":"ok","data":{"moves":[` + strings.Join(rows, ",") + `]},"warnings":[],"error":null}` + "\n"
 	out, stderr, code := diskmap(t, "moves", "--json")
@@ -316,12 +337,13 @@ func TestJSON_AuditFindings(t *testing.T) {
 func TestJSON_AuditFailsLikeWrong(t *testing.T) {
 	bad := []apply.Unreadable{{Path: "a", Err: errors.New("bad")}}
 	one := []string{"a"}
-	for state := moves.Copying; state <= moves.Done; state++ {
+	for state := moves.Copying; state <= moves.Returned; state++ {
 		for _, away := range []bool{false, true} {
 			for i, a := range []apply.Audited{
 				{}, {Unproven: true, Missing: one}, {Staging: "/mnt/archive/.diskmap-staging/A"}, {NoList: errors.New("bad")}, {NoList: apply.ErrNoList},
 				{Missing: one}, {Changed: one}, {Retimed: one}, {Elsewhere: one}, {Unreadable: bad}, {Kept: 1}, {Gone: one}, {Altered: one}, {Unseen: bad},
-				{Missing: one, Gone: one}, {Missing: one, Altered: one},
+				{Missing: one, Gone: one}, {Missing: one, Altered: one}, {BackStaging: "/home/me/.diskmap-staging/A", Move: moves.Move{ReturningAt: 1}},
+				{Move: moves.Move{ReturningAt: 1}},
 			} {
 				a.Move.State, a.Away = state, away
 				fails := slices.ContainsFunc(findingsJSON(a), func(f jsonAuditFinding) bool { return f.Level == "fail" })

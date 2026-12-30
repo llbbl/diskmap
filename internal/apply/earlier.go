@@ -43,8 +43,11 @@ func (r *run) left(m moves.Move) func(error) {
 	}
 }
 
-// removing reports whether originals of m can be gone, so that it must not be copied again.
-func removing(m moves.Move) bool { return m.State == moves.Removing || m.State == moves.Done }
+// removing reports whether originals of m can be gone, so that it must not be copied again. That includes one that was
+// copied back or is being copied back, because this only begins where they are gone.
+func removing(m moves.Move) bool {
+	return m.State == moves.Removing || m.State == moves.Done || m.ReturningAt != 0
+}
 
 // cleanUp ends what earlier runs didn't. It returns the moves that copied an entry of this file, and
 // those whose copy isn't at its target. They only fail once the check of the plan has looked at the
@@ -60,6 +63,9 @@ func (r *run) cleanUp(ctx context.Context) (before, gone []moves.Move, err error
 		}
 		if m.Plan == r.File.Hash && removing(m) {
 			before = append(before, m)
+			continue
+		}
+		if m.ReturningAt != 0 { // a copy back reads what is at the destination, so another plan leaves that alone
 			continue
 		}
 		job, ok := r.job(m)
