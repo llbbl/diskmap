@@ -241,7 +241,7 @@ func (m *model) applyKey(key string) tea.Cmd {
 		return nil
 	case v.check != nil && v.check.asks:
 		return m.answer(key)
-	case key == "M":
+	case key == "M" && (v.check == nil || v.check.lines != nil || m.moveMode): // during a check, y could follow before its page is seen
 		m.moveMode, m.scroll, v.modeOff = !m.moveMode, 0, false // what the mode changes on a check is at its top
 		return nil
 	case key == "y" && m.moveMode && v.check != nil && v.check.code != "":

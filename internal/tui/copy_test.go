@@ -164,7 +164,7 @@ func (a *app) onlyYStarts(open string, calls *int) {
 		a.leaving = false
 	}
 	// A key that neither answers nor scrolls takes the question back, so a word typed into the wrong window starts nothing.
-	for _, stray := range []string{map[string]string{"c": "D", "D": "c"}[open], "enter", "a", " "} {
+	for _, stray := range []string{map[string]string{"c": "D", "D": "c"}[open], "enter", "a", " ", "M"} {
 		a.backTo(check)
 		a.press(open, stray, "y")
 		if *calls != 0 {

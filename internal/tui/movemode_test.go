@@ -46,7 +46,7 @@ func setupMove(t *testing.T) (a *app, copies *pausedCopy, removals *pausedRemova
 	after = &res
 	after.Plan, after.Interrupted, after.RemovalCode = nil, nil, codeAfter
 	after.Removable = append([]record.Move{movedNow("tapes")}, after.Removable...)
-	a.press("esc", "M", "enter")
+	a.press("M")
 	a.checker = func(context.Context, apply.Request) (apply.Checked, error) { return *after, nil }
 	return a, copies, removals, after
 }
@@ -129,6 +129,12 @@ func TestMoveMode_SwitchesOnACheck(t *testing.T) {
 			t.Errorf("shows\n%s\nwant\n%s", a.text(), before)
 		}
 	}
+	checked := a.applying.check
+	a.applying.check = &planCheck{cancel: func() {}}
+	if a.press("M"); a.moveMode {
+		t.Error("M switched the mode on during a check")
+	}
+	a.applying.check = checked
 	a.press("y")
 	off()
 	a.press("M")
