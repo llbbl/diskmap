@@ -167,6 +167,9 @@ diskmap apply <plan> --remove <code>   # compare them with their copies, then de
   that from a drive that isn't mounted. Nothing is lost then, and the other entries aren't held up.
 - Local Time Machine snapshots can hold the space for about a day.
 
+In [the viewer](interactive.md), move mode copies a plan and then removes the originals with one key. A failed copy, a stop or a new
+warning before the removal keeps all originals.
+
 ## Copy a folder back
 `diskmap back` copies a moved folder from the archive to where it came from. `diskmap moves` shows the IDs:
 

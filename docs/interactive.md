@@ -19,9 +19,18 @@ diskmap tui
   `diskmap apply <plan>` does. There, press `c` and then `y` to copy, as `--approve` does, or `D` and then `y` to
   [delete the originals](moves.md#remove-the-originals) of what was copied, as `--remove` does. No code has to be typed.
   Esc stops a copy or a removal safely, and quitting asks first. Originals that are gone by then stay gone.
-- On the saved plans or a checked one, `M` switches **move mode** on or off. While it is on, a line on every page says so, and a
-  checked plan says what `y` would do: copy, verify, then delete the originals, also those of folders copied earlier with
-  the same plan. So far `y` does nothing there. The move itself comes with the next change. The mode is off at every start.
+- On the saved plans, `M` switches **move mode** on or off. On a checked plan it only switches it off. While it is on, a line on every
+  page says so, and `y` on a checked plan copies it, verifies the copies, checks the plan again and then
+  [deletes the originals](moves.md#remove-the-originals), without asking again. That includes the originals of folders copied
+  earlier with the same plan, and the page says how many these are. The mode is off at every start.
+  - `c` and `D` still ask first. A key that closes their question without an answer, such as the next letter of a typed word, also
+    switches move mode off, and the page says so. Esc keeps it on.
+  - No original is deleted if any folder can't be copied, if you press Esc or quit before the removal begins, if there is a
+    warning that the checked plan didn't have, or if the second check fails or doesn't find everything copied. The result says
+    what was copied, and `D` on the plan can delete those originals later.
+  - The removal has the same rules as with `D`: a folder whose original or copy changed stays, and the others go. Esc or quitting then
+    stops it before the next original. What is gone stays gone, and `D` goes on with the rest.
+  - A moved folder can be copied back: press `m` on the report.
 - On the report, press `m` for the **moved folders**, the newest first, with the states of `diskmap moves`. Enter checks if one can be
   [copied back](moves.md#copy-a-folder-back), as `diskmap back` does, and says why if it can't. If it can, `y` copies it back. After
   an interruption, the check says what is left to do, and `y` does that. Esc stops the check or the copy. Once files are being put in

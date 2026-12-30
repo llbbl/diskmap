@@ -114,7 +114,7 @@ func everyKey() []tea.KeyPressMsg {
 
 // backTo shows this check on Reports as if nothing else had happened.
 func (a *app) backTo(check *planCheck) {
-	a.page, a.help, a.quit, a.asking, a.form, a.job, a.run = reportsPage, false, false, false, form{}, nil, nil
+	a.page, a.help, a.quit, a.asking, a.form, a.job, a.run, a.moveMode = reportsPage, false, false, false, form{}, nil, nil, false
 	a.applying.check, check.asks = check, false
 }
 
@@ -748,6 +748,9 @@ func (a *app) copyHostile(p runProgress) {
 
 //go:linkname planLstat github.com/llbbl/diskmap/internal/plan.lstat
 var planLstat func(path string, st *unix.Stat_t) error
+
+//go:linkname transferSameVolume github.com/llbbl/diskmap/internal/transfer.sameVolume
+var transferSameVolume func(a, b uint64) bool
 
 // setupReal has a plan for these folders, and a folder that seems to be another drive as its destination.
 func setupReal(t *testing.T, folders ...string) (a *app, dataDir, target string) {

@@ -93,7 +93,11 @@ func (m *model) layout() layout {
 		}
 	}
 	if m.moveMode { // next to the hints, because a small screen cuts the lines above
-		l.foot = append(l.foot, bold.Render("Move mode on. M on saved plans ends it."))
+		line := "Move mode is on."
+		if m.yMoves() {
+			line = "Move mode on: y deletes originals."
+		}
+		l.foot = append(l.foot, bold.Render(line))
 	}
 	l.foot = append(l.foot, faint.Render(hints))
 	if estimates {
@@ -107,6 +111,13 @@ func (m *model) layout() layout {
 	l.foot = l.foot[max(0, len(l.foot)-max(0, m.height-1)):]
 	l.rows = max(0, m.height-len(l.head)-len(l.foot))
 	return l
+}
+
+// yMoves reports whether y would start a move on this screen.
+func (m *model) yMoves() bool {
+	v := m.applying
+	return m.moveMode && m.page == reportsPage && !m.help && !m.asking && !m.leaving && m.run == nil && (m.job == nil || m.job.finished) &&
+		v != nil && v.check != nil && !v.check.asks && v.check.code != ""
 }
 
 var pageNames = [pages]string{"Home", "Browse", "Reports", "History", "Doctor", "New scan"}
@@ -686,7 +697,7 @@ func (j *job) details() []string {
 }
 
 func (m *model) askingBody() ([]string, string) {
-	if m.runs() && m.run.removing {
+	if m.runs() && m.run.deletes() {
 		return m.wrap(bold.Render("The removal of originals is still running."), "",
 			"x    stop it safely and quit. What was removed stays removed",
 			"     The other originals stay, and another removal goes on with them",
@@ -695,6 +706,12 @@ func (m *model) askingBody() ([]string, string) {
 	if m.runs() && m.run.back != nil {
 		return m.wrap(bold.Render("The copy back is still running."), "",
 			"x    stop it safely and quit", "esc  stay and let it run", "", "After a stop: "+m.run.backStop()), "x stop and quit  esc stay"
+	}
+	if m.runs() && m.run.moves {
+		return m.wrap(bold.Render("The move is still running. No original was deleted yet."), "",
+			"x    stop it safely and quit. All originals stay, and so does what was copied",
+			"     D on this plan can delete the originals of that later",
+			"esc  stay and let it run. The originals go once everything is copied"), "x stop and quit  esc stay"
 	}
 	if m.runs() {
 		return m.wrap(bold.Render("The copy is still running."), "",
@@ -776,10 +793,11 @@ Saved plans
   enter                check a plan, and show its codes. This changes nothing
   c                    copy what is in the checked plan, once you press y. The originals stay
   D                    delete the originals of what was copied, once you press y. The copies stay
-  M                    switch move mode on or off. A line on every page shows that it is on. It is off at every start
-  y                    in move mode, on a checked plan: does nothing yet. The next change makes it copy, verify, then delete the originals
+  M                    on the list, switch move mode on or off. On a checked plan, only off. It is off at every start, and a line on every
+                       page shows that it is on. A key that closes the question of c or D without an answer switches it off too
+  y                    in move mode, on a checked plan: copy, verify, then delete the originals, without asking again
   r                    read the list or check the plan again
-  esc                  stop the check, the copy or the removal, or go back
+  esc                  stop the check, the copy, the removal or the move, or go back. Before a move has copied everything, all originals stay
 Moved folders
   ↑ ↓ j k              move, and show where the copy of a folder is
   enter                check if a folder can be copied back. This changes nothing
@@ -804,9 +822,9 @@ New scan
   o, n                 open the result, or start over
 
 In a classified scan, Browse shows the tag of a folder, or when a project was last active.
-Only a scan, an import, saving a plan, a copy, a removal and a copy back write anything. Only a removal deletes originals, once you confirm it.
+Only a scan, an import, saving a plan, a copy, a removal, a move and a copy back write anything. Only a removal, once you confirm it, and a move delete originals.
 diskmap never runs the commands in a report.
-While a copy, a removal or a copy back runs you can use the other pages. Quitting asks first, and then stops it safely.
+While a copy, a removal, a move or a copy back runs you can use the other pages. Quitting asks first, and then stops it safely.
 Sizes are the space allocated on disk. A file with several hard links counts once in each folder's total.
 While you type a path, letters and digits go into it. Use tab, esc or ctrl+c.`
 
