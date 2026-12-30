@@ -93,7 +93,7 @@ diskmap scan --destination nas
 - The index is a list of names, sizes and times, only as new as the scan. It doesn't say that a copy is intact.
 - It covers the whole `root`, without other drives mounted below it, `data_dir`, unfinished copies in `.diskmap-staging` and
   what `scan.exclude` lists.
-- `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `plan` and `classify` refuse it. `diskmap history`
+- `current.db` stays as it is. The scan isn't classified, and `report`, `files`, `dev`, `plan` and `classify` refuse it. `diskmap history`
   shows it as `destination nas`, the viewer can browse it, and `diskmap diff` compares it if you name it.
 
 Then see which files of your mirrored folders are listed there. Without `--check`, this only reads the two indexes, so the drive or share can be away:
@@ -164,7 +164,9 @@ if a newer diskmap with other built-in rules says that an index is not classifie
   `/Library`, `/System`, `/opt`, `/usr` or `/nix` is a project. Build output there has no known owner, unless the `.app` is
   in a project.
 - A gdu export doesn't say which folders gdu was told to ignore, so activity there goes unnoticed.
-- Caches are looked for in their default places in your home folder, not where a tool's settings may have moved them.
+- Installed toolchains, and everything else in `~/.rustup`, `~/.nvm`, `~/.pyenv`, `~/.rbenv` and `~/.local/share/uv`, aren't projects or
+  your own data, so nothing suggests moving them.
+- Caches and toolchains are looked for in their default places in your home folder, not where a tool's settings may have moved them.
 - The result goes into a copy that then replaces the index, so an open viewer isn't disturbed. This needs free space
   for a second copy for a moment. Ctrl-C keeps the earlier result. A crash can leave an `index-*.db.partial-*` folder,
   which you can delete.
@@ -206,7 +208,7 @@ User data that may be unused: 1 folder, 12 GiB
   `nas_after_days`. A folder with missing contents or file times, or with a file in `scan.exclude`, isn't listed, only
   counted as undecided.
 - A git repo, or a folder whose name has an extension such as `.photoslibrary`, is listed as a whole or not at all, because
-  its contents only work together. It isn't listed if it also holds a project or build output.
+  its contents only work together. It isn't listed if it also holds a project, build output or a toolchain.
 - On macOS, Spotlight is asked when each file over 100 MB in the folders shown was last used, for at most 50 files per
   folder, 500 files and 10 seconds in all. It isn't asked about a file in the cloud or behind a link, which can happen with
   an imported export of a linked folder. A recent use takes the folder off the list, and so does a recent change to one
@@ -214,6 +216,21 @@ User data that may be unused: 1 folder, 12 GiB
   now, not from the scan, and aren't stored.
 - Ages are counted to the end of the scan, with the rules stored by `classify`. If `[rules]` in the config has changed, the
   report says so and shows the command that applies the new ones.
+
+### Developer tooling
+See what developer tools keep on the disk and which project it belongs to. This only reads the index, and says what is there, not
+what could go:
+
+```sh
+diskmap dev          # the current index, the 10 largest rows of each category
+diskmap dev --all    # every row
+```
+
+- It lists project dependencies, build output, stores that several projects share, caches, and the installed versions of Rust (rustup),
+  Node (nvm), Python (pyenv and uv), Ruby (rbenv) and Go (`~/sdk`). The total counts each file once, also
+  if it has hard links in a store and in projects. Clones can't be seen, so with pnpm, uv or bun the total can be too high.
+- Xcode's build output, simulators, the data of Docker Desktop on macOS and `~/.local/share/virtualenvs` are there too.
+- Everything is only looked for in its default place. An index from before toolchains were listed needs `diskmap classify` first.
 
 ### Large old files
 The report judges the files directly in a folder as a group, so one new file next to an old video hides the video. This lists
@@ -384,7 +401,7 @@ Scan history: 2 scans, 800 MiB of the 10 GiB budget
   the same folders. It misleads if one of the scans could not read a folder. `diskmap diff` warns about that.
 - The total includes files left by unfinished scans. If it is over `budget` under `[history]` in the config, there is a warning,
   also after a scan or import. Nothing is deleted on its own.
-- For scripts, `report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply`, `prune` and `timemachine` can print [JSON](docs/json.md) with `--json`.
+- For scripts, `report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply`, `prune` and `timemachine` can print [JSON](docs/json.md) with `--json`.
   `apply` and `prune` do so only for the check and the preview.
 
 Pin a scan to keep it when pruning. `diskmap history` then shows `pinned` next to it:
@@ -513,7 +530,7 @@ paths = ["~/Documents/taxes", "~/Projects/app"]
   doesn't take the command away from the tool's other folders.
 
 ## Linux
-- These work: `scan`, `classify`, `report`, `files`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
+- These work: `scan`, `classify`, `report`, `files`, `dev`, `duplicates`, `diff`, `history`, `import`, `doctor`, and `rust-targets` to a mounted
   ext4, xfs or btrfs drive.
 - `apply` doesn't work, because Linux has no last-use dates that diskmap could plan from. `plan` stays empty for the same reason.
 - `timemachine` is refused, because Time Machine exists only on macOS.
