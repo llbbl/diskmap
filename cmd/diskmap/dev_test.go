@@ -368,7 +368,7 @@ Stores, `
 }
 
 func TestDev_DocsGiveNoAdvice(t *testing.T) {
-	for file, titles := range map[string][2]string{"../../README.md": {"\n### Developer tooling\n", "\n### "}, "../../docs/json.md": {"\n## dev\n", "\n## "}} {
+	for file, titles := range map[string][2]string{"../../docs/reports.md": {"\n## Developer tooling\n", "\n## "}, "../../docs/json.md": {"\n## dev\n", "\n## "}} {
 		docs, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
