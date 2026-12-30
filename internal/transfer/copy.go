@@ -138,6 +138,16 @@ func (l *lister) enclosed() (err error) {
 	return err
 }
 
+// linked counts the names that share their file or link with another name.
+func (l *lister) linked() (n int) {
+	for _, count := range l.links {
+		if count > 1 {
+			n += count
+		}
+	}
+	return n
+}
+
 func (l *lister) read(dir *os.File, in *node) error {
 	found, err := names(dir)
 	if err != nil {
@@ -316,6 +326,9 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 		return nil, err
 	}
 	defer shut(root)
+	if j.Limits.NoExclusiveRename && j.Kind == plan.Files {
+		return nil, errSingleFiles
+	}
 	source, listed, err := j.list(ctx)
 	if err != nil {
 		return nil, err
@@ -323,6 +336,9 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 	defer shut(source)
 	if listed.regular == 0 {
 		return nil, errors.New("it has no files, and the record of moves has no place for that")
+	}
+	if n := listed.linked(); n > 0 && j.Limits.NoHardLinks {
+		return nil, fmt.Errorf("the destination has no hard links, and %d files of this folder are hard links of each other", n)
 	}
 	if err := j.room(listed.need); err != nil {
 		return nil, err
@@ -403,7 +419,7 @@ func Copy(ctx context.Context, j Job) (files []moves.File, err error) {
 			return nil, fmt.Errorf("make the copy writable: %w", err)
 		}
 	}
-	if err := move(entry, partial, entry, data); err != nil {
+	if err := j.restage(entry, partial, data); err != nil {
 		return nil, err
 	}
 	if err := flush(top, entry); err != nil {

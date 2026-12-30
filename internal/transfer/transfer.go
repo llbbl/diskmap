@@ -32,6 +32,8 @@ type Job struct {
 	// Dev and Ino identify Root as it was when the caller checked that its drive is mounted.
 	Dev, Ino uint64
 	Target   string // below Root
+	// Limits must be the same in every call for one move, because they change how its marker is read.
+	Limits Limits
 	// Progress, unless nil, gets how many bytes were just read, from the original or back from the copy.
 	// The copy waits for it.
 	Progress func(back bool, n int)
@@ -310,7 +312,11 @@ func (j Job) stage(root *os.File, tree *node) (entry, top, journal *os.File, err
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	f, err := openAt(fd(entry), newMarker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_APPEND, 0o600)
+	name := newMarker
+	if j.Limits.NoExclusiveRename {
+		name = marker // a later run sees by its text whether it is complete
+	}
+	f, err := openAt(fd(entry), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_APPEND, 0o600)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -327,8 +333,10 @@ func (j Job) stage(root *os.File, tree *node) (entry, top, journal *os.File, err
 	if err := errors.Join(w.Flush(), flushOne(f, false)); err != nil {
 		return nil, nil, nil, fmt.Errorf("write the marker: %w", err)
 	}
-	if err := move(entry, newMarker, entry, marker); err != nil {
-		return nil, nil, nil, err
+	if name != marker {
+		if err := move(entry, name, entry, marker); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	return entry, top, f, flush(entry, staging, root)
 }
@@ -346,6 +354,27 @@ func move(from *os.File, name string, to *os.File, newName string) error {
 	if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL) {
 		return fmt.Errorf("the destination can't rename without the risk of replacing something: %w", err)
 	} else if err != nil {
+		return fmt.Errorf("rename to %q: %w", newName, err)
+	}
+	return nil
+}
+
+// restage renames the folder of the copy inside the staging folder of the move. Without an exclusive rename,
+// it can replace an empty folder that someone else makes there right after the checks. A file could only be
+// replaced if the copy was also swapped for a file in that instant.
+func (j Job) restage(entry *os.File, name, newName string) error {
+	if !j.Limits.NoExclusiveRename {
+		return move(entry, name, entry, newName)
+	}
+	if err := free(entry, newName); err != nil {
+		return err
+	}
+	if st, err := lstatAt(entry, name); err != nil {
+		return fmt.Errorf("%q: %w", name, err)
+	} else if kindOf(&st) != unix.S_IFDIR { // only a folder never replaces anything with content
+		return fmt.Errorf("%q was replaced", name)
+	}
+	if err := walk.Retry(func() error { return renameOver(fd(entry), name, fd(entry), newName) }); err != nil {
 		return fmt.Errorf("rename to %q: %w", newName, err)
 	}
 	return nil
@@ -417,9 +446,12 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 	s.way = []step{{root, stagingName, s.parent}, {s.parent, j.ID, s.dir}}
 	text, id, err := readMarker(s.dir, marker)
 	if errors.Is(err, fs.ErrNotExist) {
-		return s, j.unmarked(s)
+		return s, j.unmarked(s, newMarker)
 	} else if err != nil {
 		return nil, err
+	}
+	if j.Limits.NoExclusiveRename && torn(text) {
+		return s, j.unmarked(s, marker)
 	}
 	title, list, _ := strings.Cut(text, "\n")
 	mode, list, _ := strings.Cut(list, "\n")
@@ -444,8 +476,15 @@ func (j Job) staged(root *os.File) (_ *staged, err error) {
 	return s, nil
 }
 
+// torn reports whether a marker ends before the line for the folder of the copy, the last one that stage writes.
+func torn(text string) bool {
+	_, made, _ := strings.Cut(text, "\nmade ")
+	return !strings.Contains(made, "\n")
+}
+
 // unmarked is for a Copy that was stopped before the marker was complete, so before it copied anything.
-func (j Job) unmarked(s *staged) error {
+// name is what the incomplete marker is called.
+func (j Job) unmarked(s *staged, name string) error {
 	if st, err := lstatAt(s.dir, partial); err == nil {
 		id, err := identify(s.dir, partial, &st)
 		if err != nil {
@@ -455,16 +494,16 @@ func (j Job) unmarked(s *staged) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	text, id, err := readMarker(s.dir, newMarker)
+	text, id, err := readMarker(s.dir, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
 	if title := j.title() + "\n"; !strings.HasPrefix(text, title) && !strings.HasPrefix(title, text) {
-		return fmt.Errorf("%q in the staging folder doesn't belong to the move", newMarker)
+		return fmt.Errorf("%q in the staging folder doesn't belong to the move", name)
 	}
-	s.known[newMarker] = item{moves.Regular, id}
+	s.known[name] = item{moves.Regular, id}
 	return nil
 }
 
@@ -782,7 +821,7 @@ func Discard(j Job) (err error) {
 			return err
 		}
 		// What is only half there must not look like a checked copy.
-		if err := move(s.dir, data, s.dir, partial); err != nil {
+		if err := j.restage(s.dir, data, partial); err != nil {
 			return err
 		}
 		if err := flush(s.dir); err != nil {
@@ -792,7 +831,7 @@ func Discard(j Job) (err error) {
 	if err := s.walk(s.dir, "", remove); err != nil {
 		return err
 	}
-	if s.marked {
+	if _, ok := s.known[marker]; ok { // complete or torn
 		// Without the marker, what is left could not be told from someone else's files.
 		if err := flush(s.dir); err != nil {
 			return err
@@ -876,7 +915,13 @@ func Publish(j Job) (err error) {
 	if err != nil {
 		return err
 	}
-	waiting := s.found[data] // or else it is at the target
+	waiting := s.found[data]                   // or else it is at the target
+	if waiting && j.Limits.NoExclusiveRename { // before follow makes the folders on the way
+		if j.Kind == plan.Files {
+			return errSingleFiles
+		}
+		return errors.New("the destination can't rename without the risk of replacing something, and diskmap has no other way yet to put a folder in place there")
+	}
 	if j.Kind == plan.Files {
 		to, err := j.follow(root, way, waiting)
 		if err != nil {
@@ -893,6 +938,8 @@ func Publish(j Job) (err error) {
 	defer shut(to)
 	return j.publishFolder(s, to, way, waiting)
 }
+
+var errSingleFiles = errors.New("the destination can't rename without the risk of replacing something, so there is no safe way to put single files in place there")
 
 // follow opens the folder that way leads to from root, and creates what is missing if asked to. It
 // flushes the folders above it, because an earlier try may have been stopped before that. New folders are
