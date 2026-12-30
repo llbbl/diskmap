@@ -1,5 +1,5 @@
-// Package duplicates counts the files of an index that could have the same contents. It only reads the
-// index, so the same size is all it goes by.
+// Package duplicates finds files with the same contents. Find only reads the index, so the same size is all it
+// goes by. Check also reads the files.
 package duplicates
 
 import (
@@ -29,11 +29,15 @@ type Request struct {
 type Result struct {
 	Scan                index.Summary
 	Files, Sizes, Bytes int64
-	Empty               int64 // files without contents, which are not in the other numbers
+	Empty               int64    // files without contents, which are not in the other numbers
+	Checked             *Checked // nil unless Check returned it
 }
 
 // Find counts the candidates.
-func Find(ctx context.Context, req Request) (*Result, error) {
+func Find(ctx context.Context, req Request) (*Result, error) { return search(ctx, req, nil) }
+
+// search also has c read the candidates, unless it is nil.
+func search(ctx context.Context, req Request, c *checker) (*Result, error) {
 	r, err := index.Open(req.Index)
 	if err != nil {
 		return nil, err
@@ -54,39 +58,65 @@ func Find(ctx context.Context, req Request) (*Result, error) {
 		}
 		folders = append(folders, ids...)
 	}
-	if err := result.count(ctx, r, folders, req.Least); err != nil {
+	if err := result.count(ctx, r, folders, req.Least, c); err != nil {
 		return nil, fmt.Errorf("read files: %w", err)
+	}
+	if c != nil && ctx.Err() == nil {
+		if err := c.read(ctx, r, folders); err != nil {
+			return nil, fmt.Errorf("compare files: %w", err)
+		}
+		result.Checked = c.found
 	}
 	return result, ctx.Err()
 }
 
-func (result *Result) count(ctx context.Context, r *index.Reader, folders []int64, least int64) (err error) {
-	var last index.Sized
-	var same int64 // inodes with the size of last
-	add := func() {
-		if same > 1 {
-			result.Files += same
+func (result *Result) count(ctx context.Context, r *index.Reader, folders []int64, least int64, c *checker) (err error) {
+	if err := eachSize(ctx, r, folders, least, func(rows []index.Sized) error {
+		if n, size := inodes(rows), rows[0].Size; n > 1 {
+			result.Files += n
 			result.Sizes++
-			result.Bytes += same * last.Size
+			result.Bytes += n * size
+			if c != nil {
+				c.count(n, size)
+			}
 		}
-	}
-	if err := r.EachSameSize(ctx, folders, least, func(f index.Sized) error {
-		switch {
-		case f.Size != last.Size:
-			add()
-			same = 1
-		case f.Ino == 0 || f.Ino != last.Ino || f.Dev != last.Dev:
-			same++
-		}
-		last = f
 		return nil
 	}); err != nil {
 		return err
 	}
-	add()
 	result.Empty, err = r.EmptyFiles(ctx, folders)
 	return err
 }
+
+// eachSize calls fn with all files of one size, the largest size first. fn must not keep the slice, or use r.
+func eachSize(ctx context.Context, r *index.Reader, folders []int64, least int64, fn func([]index.Sized) error) error {
+	var rows []index.Sized
+	if err := r.EachSameSize(ctx, folders, least, func(f index.Sized) error {
+		if len(rows) > 0 && f.Size != rows[0].Size {
+			if err := fn(rows); err != nil {
+				return err
+			}
+			rows = rows[:0]
+		}
+		rows = append(rows, f)
+		return nil
+	}); err != nil || len(rows) == 0 {
+		return err
+	}
+	return fn(rows)
+}
+
+func inodes(rows []index.Sized) (n int64) {
+	for i, row := range rows {
+		if i == 0 || !linked(row, rows[i-1]) {
+			n++
+		}
+	}
+	return n
+}
+
+// linked reports whether the scan found both as names of one file. EachSameSize has these next to each other.
+func linked(a, b index.Sized) bool { return a.Ino != 0 && a.Ino == b.Ino && a.Dev == b.Dev }
 
 // find returns the IDs of a folder and of the roots in it, which the scan lists apart from it.
 func find(ctx context.Context, r *index.Reader, path string) ([]int64, error) {

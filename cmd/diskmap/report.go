@@ -31,7 +31,7 @@ func printReport(ctx context.Context, args []string, lastUsed report.LastUsed, o
 	if flags.NArg() > 1 {
 		return usageError{errors.New("usage: " + usageReport)}
 	}
-	return writeReport(ctx, flags.Args(), *all, *asJSON, nil, lastUsed, out)
+	return writeReport(ctx, flags.Args(), *all, *asJSON, report.Request{LastUsed: lastUsed}, out)
 }
 
 const maxDays = 36_500
@@ -55,11 +55,12 @@ func printFiles(ctx context.Context, args []string, lastUsed report.LastUsed, ou
 	if flags.NArg() > 1 {
 		return usageError{errors.New("usage: " + usageFiles)}
 	}
-	return writeReport(ctx, flags.Args(), *all, *asJSON, search, lastUsed, out)
+	return writeReport(ctx, flags.Args(), *all, *asJSON, report.Request{LastUsed: lastUsed, Files: search}, out)
 }
 
-// writeReport writes the report on folders, or the one on large files if search is set.
-func writeReport(ctx context.Context, args []string, all, asJSON bool, search *report.FileSearch, lastUsed report.LastUsed, out io.Writer) error {
+// writeReport writes the report on folders, large files or developer tooling that req asks for. It
+// fills in the rest of req from the config.
+func writeReport(ctx context.Context, args []string, all, asJSON bool, req report.Request, out io.Writer) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -72,15 +73,15 @@ func writeReport(ctx context.Context, args []string, all, asJSON bool, search *r
 	if err != nil {
 		return err
 	}
-	if search != nil {
-		search.Destinations = cfg.Destinations
+	if req.Files != nil {
+		req.Files.Destinations = cfg.Destinations
 	}
 	// Nothing is written until all is known, so a stopped report doesn't look like a complete one.
 	p := printer{home: home, all: all}
 	var result envelope
 	protected, problems, err := plan.Protection(ctx, cfg.Protect.Paths)
 	if err == nil {
-		req := report.Request{Path: path, Home: home, Rules: cfg.Rules, LastUsed: lastUsed, Files: search, Protected: protected}
+		req.Path, req.Home, req.Rules, req.Protected = path, home, cfg.Rules, protected
 		if asJSON {
 			result, err = reportJSON(ctx, req, all, problems)
 		} else {
@@ -131,6 +132,9 @@ func (p *printer) report(ctx context.Context, req report.Request, problems []str
 	if r.RulesChanged {
 		p.line(0, "%s", report.RulesNote)
 		p.WriteString("  " + text.Clean(classify.Command(req.Path)) + "\n")
+	}
+	if req.Inventory {
+		return p.inventory(ctx, r)
 	}
 	shown, note := []report.Section{report.Stale, report.Unclear, report.Caches, report.Unused, report.Review}, report.SizeNote
 	if req.Files != nil {
@@ -219,5 +223,8 @@ func (p *printer) row(row report.Row) {
 	if row.Command != "" {
 		p.commands = true
 		p.WriteString(strings.Repeat(" ", 14) + "Command: " + row.Command + "\n")
+	}
+	if row.Inspect != "" {
+		p.WriteString(strings.Repeat(" ", 14) + "To see which folder it uses: " + row.Inspect + "\n")
 	}
 }

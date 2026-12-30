@@ -15,7 +15,9 @@ import (
 const RulesNote = "The [rules] in the config are different now. This report uses those stored in the index. To apply the new ones, run:"
 
 // SizeNote belongs in every report.
-const SizeNote = "Sizes are allocated space, not a promise of what would be freed. A file with hard links in " +
+const SizeNote = "Sizes are allocated space, not a promise of what would be freed. " + linksNote
+
+const linksNote = "A file with hard links in " +
 	"several rows is in the size of each, but only once in the total of a section. This report changed nothing."
 
 // FilesNote belongs next to LargeFiles instead.
@@ -95,6 +97,19 @@ func (r *Report) Text(s Section) (title string, above, below []string) {
 	case LargeFiles:
 		title = "Large old files: " + savings(r.Total(s, 0), "file")
 		above, below = r.filesText()
+	case Dependencies:
+		title = "Project dependencies"
+	case Output:
+		title = "Build output"
+	case Stores:
+		title = "Shared stores"
+		above = append(above, "Several projects can use these, so they have no owner.")
+	case OtherCaches:
+		title = "Caches"
+		above = append(above, "Every other folder in ~/Library/Caches and ~/.cache is here, also of programs that aren't developer tools.")
+	case Toolchains:
+		title = "Installed toolchains"
+		above = append(above, "The newest file is often from the installation or the release. It doesn't say when a version was last used.")
 	}
 	return title, above, below
 }
@@ -156,7 +171,7 @@ func (r *Report) More(s Section, shown int) string {
 		return ""
 	}
 	size := text.Size(rest.Allocated)
-	if s != Unclear && s != Review {
+	if s != Unclear && s != Review && !slices.Contains(InventorySections, s) {
 		size = parts(rest)
 	}
 	more := "and " + humanize.Comma(int64(rest.Rows)) + " more, " + size
@@ -166,13 +181,18 @@ func (r *Report) More(s Section, shown int) string {
 	return more
 }
 
-// Age says how old the evidence of a row is, if that is why the row is in its section.
+// Age says how old the evidence of a row is, if that is why the row is in its section, or in an
+// inventory how long the project is idle.
 func (row Row) Age() string {
 	switch row.Section {
 	case Stale:
 		return text.Count(row.IdleDays, "day") + " idle"
 	case Unused, LargeFiles:
 		return text.Count(row.IdleDays, "day") + " old"
+	case Dependencies, Output:
+		if row.Category == index.BuildOutput && row.Unknown == "" {
+			return "project idle " + text.Count(row.IdleDays, "day")
+		}
 	}
 	return ""
 }

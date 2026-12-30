@@ -32,6 +32,7 @@ const (
 	codeUsage        = "usage"
 	codeInterrupted  = "interrupted"
 	codeUnclassified = "unclassified"
+	codeNotSupported = "not-supported"
 
 	codeNote        = "note"
 	codeScanEnd     = "scan-end-unknown"
@@ -46,6 +47,9 @@ const (
 	codeOverBudget  = "over-budget"
 	codeLeftovers   = "scan-leftovers"
 	codePlans       = "plans-unchecked"
+
+	codeExcluded      = "important-excluded"
+	codeStatusUnknown = "status-unknown"
 )
 
 // envelope is everything that a command prints with --json. The types in this file are never
@@ -147,6 +151,8 @@ func errorJSON(err error) *jsonMessage {
 		code = codeInterrupted
 	} else if errors.Is(err, index.ErrUnclassified) {
 		code = codeUnclassified
+	} else if _, ok := errors.AsType[notSupportedError](err); ok {
+		code = codeNotSupported
 	}
 	return &jsonMessage{code, err.Error()}
 }

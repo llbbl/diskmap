@@ -17,12 +17,14 @@ Run `just` to see all commands, `just test` while you work, and `just check` bef
 | `just fmt` | `gofmt -w` on the files that git knows |
 | `just format-check` | `gofmt -l` on the same files |
 | `just tidy-check` | `go mod tidy -diff` |
+| `just package 1.2.3` | `scripts/package.sh 1.2.3` |
+| `just package-check` | see [Packages](#packages) |
 
 - `just vet` and all `just test` commands pass on what you add: `just test -run TestReports ./internal/tui`.
 - `just check` stops at the first step that fails and changes no source files. It doesn't include `tidy-check`.
 - The race detector needs cgo and a C compiler. On macOS, `xcode-select --install` has one.
 - The tests use made-up files in temporary folders. They never read your config.
-- `scripts/e2e-linux.sh <binary>` runs a built diskmap on such files. It only works on Linux, and CI runs it there.
+- `.github/scripts/e2e-linux.sh <binary>` runs a built diskmap on such files. It only works on Linux, and CI runs it there.
 
 ## Tests of internal/apply
 
@@ -38,6 +40,20 @@ sample of the longest tables. CI always runs all of them.
 | Removing originals, in `remove.go` | `just test-apply remove`, and the [recovery tests](#recovery-tests) |
 | `internal/transfer`, `internal/moves` or `internal/plan` | the tests of that package, then `just test-short ./internal/apply` |
 | Anything, before a pull request | `just check` |
+
+## Packages
+
+`diskmap version` prints the version without a leading `v`, and needs no config. A normal build prints `dev`.
+
+`just package 1.2.3` builds diskmap with that version for macOS and Linux, on amd64 and arm64, and writes an archive for each and
+`checksums.txt` to `dist/`. Each archive holds `diskmap` and `config.example.toml`, which on Linux is `config.linux.example.toml`
+under that name. Nothing is tagged, uploaded or published.
+
+- It replaces nothing, so `dist/` holds one version at a time. Delete the earlier archives and `checksums.txt` first.
+- It works offline, so run `go mod download` once before. The same source, Go version and tools give the same bytes.
+- `just package-check` does this for a made-up version in a temporary folder and checks the result. `just check` and CI skip it.
+  On an Apple Silicon desktop it took 11 seconds. A first `just package`, with little in the build cache, took 37.
+- The part for the `tar` of Linux has not run yet, so run `just package-check` once on Linux before the first release.
 
 ## Benchmarks
 

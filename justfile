@@ -11,6 +11,14 @@ default:
 build:
     go build -o bin/diskmap ./cmd/diskmap
 
+# Build the archives of a version in dist/ and publish nothing, for example `just package 1.2.3`
+package version:
+    ./scripts/package.sh "$1"
+
+# Build the archives of a made-up version in a temporary folder and check them
+package-check:
+    DISKMAP_PACKAGE_CHECK=1 go test -count=1 -timeout 10m -v -run "^TestPackage_Archives$" ./cmd/diskmap
+
 # Run the tests of this system, or `just test -run TestReports ./internal/tui`
 test *args:
     @just --justfile {{ quote(justfile()) }} _go test -count=1 -timeout 5m "$@"
