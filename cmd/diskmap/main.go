@@ -24,6 +24,7 @@ import (
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/gduimport"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/mount"
 	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/report"
@@ -203,14 +204,19 @@ func importGDU(ctx context.Context, args []string, out io.Writer) error {
 
 // buildError explains why a scan or import made no index.
 func buildError(noun string, err error) error {
-	if !errors.Is(err, context.Canceled) {
+	over := errors.Is(err, memlimit.ErrReached)
+	if !over && !errors.Is(err, context.Canceled) {
 		return err
 	}
 	// Build joins a second error if it couldn't remove the unfinished index.
 	if errs, ok := err.(interface{ Unwrap() []error }); ok && len(errs.Unwrap()) > 1 {
 		return fmt.Errorf("%s stopped, but the unfinished index was not fully removed: %w", noun, err)
 	}
-	return errors.New(noun + " stopped. The unfinished index was removed and earlier ones are unchanged")
+	const unchanged = ". The unfinished index was removed and earlier ones are unchanged"
+	if over {
+		return fmt.Errorf("%s stopped: %w"+unchanged, noun, err)
+	}
+	return errors.New(noun + " stopped" + unchanged)
 }
 
 func printBuilt(out io.Writer, res index.Built) {
@@ -257,6 +263,7 @@ func scanFolders(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	ctx = memlimit.With(ctx, cfg.Memory.Limit)
 	if destination != "" {
 		return scanDestination(ctx, cfg, destination, mount.Lookup, out)
 	}
@@ -409,6 +416,7 @@ func classifyIndex(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	ctx = memlimit.With(ctx, cfg.Memory.Limit)
 	path, err := resolveIndex(cfg, flags.Args())
 	if err != nil {
 		return err

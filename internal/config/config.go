@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -28,12 +29,19 @@ type Config struct {
 		// Budget is how much space the index files may take before there is a warning, or 0 for no limit.
 		Budget Size `toml:"budget"`
 	} `toml:"history"`
+	Memory  Memory `toml:"memory"`
 	Protect struct {
 		// Paths are files and folders that nothing may move or write into, with everything below them.
 		Paths []string `toml:"paths"`
 	} `toml:"protect"`
 	Rules        Rules                  `toml:"rules"`
 	Destinations map[string]Destination `toml:"destinations"`
+}
+
+// Memory has the settings under [memory].
+type Memory struct {
+	// Limit is how much Go memory a command may use before it stops, or 0 for no limit.
+	Limit Size `toml:"limit"`
 }
 
 // Destination is a drive or share that data can be moved to.
@@ -115,6 +123,9 @@ func LoadFile(path string) (*Config, error) {
 			return nil, fmt.Errorf("config: unknown setting %s. Protected files and folders go in paths under [protect]", key)
 		}
 	}
+	if err := checkMemory(md); err != nil {
+		return nil, err
+	}
 	for i, p := range cfg.Protect.Paths {
 		if p == "" {
 			return nil, errors.New("config protect.paths: a path is empty")
@@ -145,6 +156,39 @@ func LoadFile(path string) (*Config, error) {
 		cfg.Destinations[name] = d
 	}
 	return cfg, nil
+}
+
+// MemoryLimit reads nothing but the memory limit, for a command that works without a config or with
+// one that has wrong values elsewhere. A file that can't be read or parsed is an error, because it could set a limit.
+func MemoryLimit() (Size, error) {
+	path, err := Path()
+	if err != nil {
+		return 0, fmt.Errorf("find config: %w", err)
+	}
+	var cfg struct {
+		Memory Memory `toml:"memory"`
+	}
+	md, err := toml.DecodeFile(path, &cfg)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	} else if err != nil {
+		return 0, fmt.Errorf("load config %s: %w", path, err)
+	}
+	return cfg.Memory.Limit, checkMemory(md)
+}
+
+// checkMemory refuses a mistyped limit, which must not look like a working one. The name of a destination is free.
+func checkMemory(md toml.MetaData) error {
+	for _, key := range md.Undecoded() {
+		names := key
+		if len(key) > 1 && strings.EqualFold(key[0], "destinations") {
+			names = key[2:]
+		}
+		if slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(strings.ToLower(name), "memory") }) {
+			return fmt.Errorf("config: unknown setting %s. The memory limit goes in limit under [memory]", key)
+		}
+	}
+	return nil
 }
 
 // RustTargets returns the one destination that sets rust_targets.

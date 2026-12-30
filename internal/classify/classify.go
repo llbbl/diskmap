@@ -14,6 +14,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 )
 
 // Request says what to classify and how.
@@ -92,6 +93,9 @@ func Run(ctx context.Context, req Request, progress func(Progress)) (Result, err
 		return Result{}, fmt.Errorf("read index: %w", err)
 	}
 	projects, tags := c.classify()
+	if err := memlimit.Check(ctx); err != nil { // the last one, because storing has none
+		return Result{}, err
+	}
 
 	progress(Progress{Storing, summary.Dirs + summary.Files, summary.Dirs + summary.Files})
 	if err := r.Classify(ctx, res.Classification, projects, tags); err != nil {
@@ -201,15 +205,22 @@ func newClassifier(home string, asOf time.Time, recorded bool) *classifier {
 func (c *classifier) read(ctx context.Context, r *index.Reader, total int64, progress func(Progress)) error {
 	var rows int64
 	var last time.Time
-	count := func() {
-		if rows%1024 == 0 && time.Since(last) >= progressEvery {
-			last = time.Now()
-			progress(Progress{Reading, rows, total})
+	count := func() error {
+		var err error
+		if rows%1024 == 0 {
+			if time.Since(last) >= progressEvery {
+				last = time.Now()
+				progress(Progress{Reading, rows, total})
+			}
+			err = memlimit.Check(ctx)
 		}
 		rows++
+		return err
 	}
 	if err := r.EachDir(ctx, func(id, parent int64, name string) error {
-		count()
+		if err := count(); err != nil {
+			return err
+		}
 		return c.addDir(id, parent, name)
 	}); err != nil {
 		return err
@@ -228,7 +239,9 @@ func (c *classifier) read(ctx context.Context, r *index.Reader, total int64, pro
 	}
 	names := append(slices.Collect(maps.Keys(evidenceFiles)), "HEAD", "target", "node_modules")
 	return r.EachFile(ctx, names, foldCase, func(dir, mtime int64, name string) error {
-		count()
+		if err := count(); err != nil {
+			return err
+		}
 		return c.addFile(dir, mtime, name)
 	})
 }

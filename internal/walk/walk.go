@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 )
 
 const (
@@ -171,7 +172,7 @@ func seconds(t unix.Timespec) int64 {
 	return sec
 }
 
-// send stops the scan if the writer refused a row.
+// send stops the scan if the writer refused a row, or for another error.
 func (k *walker) send(err error) {
 	if err != nil {
 		k.fail(err)
@@ -274,6 +275,9 @@ func (k *walker) read(d folder) (subs []folder) {
 		k.c.Dirs.Add(dirs)
 		k.c.Files.Add(files)
 		k.c.Allocated.Add(allocated)
+		if len(names) > 0 {
+			k.send(memlimit.Check(k.ctx))
+		}
 	}
 	if failed != nil {
 		k.lost(d, failed, found)

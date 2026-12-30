@@ -23,6 +23,11 @@ min_unused_size = "1 GiB"   # smaller folders of unused user data are left out; 
 [history]
 budget = "10 GiB"       # needs a unit; 0 means no limit
 
+# Scans and reports stop with an error if they need more Go memory than this. There is no limit by default. It is not
+# a cap on the whole program, because the memory of SQLite isn't counted.
+# [memory]
+# limit = "4 GiB"       # needs a unit; 0 means no limit
+
 # Fast external drive for things still in use.
 [destinations.external]
 # diskmap can't check on Linux which drive this is, so there is no volume_uuid here. Make sure it is the right one.

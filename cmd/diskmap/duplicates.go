@@ -14,6 +14,7 @@ import (
 
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/duplicates"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/text"
 )
@@ -54,6 +55,7 @@ func printDuplicates(ctx context.Context, args []string, out, status io.Writer) 
 	if err != nil {
 		return err
 	}
+	ctx = memlimit.With(ctx, cfg.Memory.Limit)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err

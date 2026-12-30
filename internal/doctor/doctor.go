@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dustin/go-humanize"
+
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/mount"
 )
@@ -67,6 +69,8 @@ const (
 	// A move refuses to leave less than this free on the destination.
 	minFree = gib
 	lowFree = 5 * gib
+	// The commands need about this much Go memory for even a small index.
+	leastMemory = 16 << 20
 
 	leftover = "Connect the drive or share. If a folder with its name was left behind when it was unplugged, " +
 		"check that nothing in it is needed and remove it before you reconnect the drive."
@@ -144,6 +148,7 @@ func check(cfg *config.Config, p Probes) []Finding {
 	c.scanRoots(cfg.Scan.Roots)
 	c.fullDiskAccess()
 	c.protected(cfg.Protect.Paths)
+	c.memory(cfg.Memory.Limit)
 	if len(cfg.Destinations) == 0 {
 		c.add(Fail, "destinations", "none are set, so no drive was checked",
 			"Add a [destinations.<name>] section with a root to the config, and check the spelling if there is one.")
@@ -297,6 +302,19 @@ func (c *checker) fullDiskAccess() {
 	default:
 		c.add(Unknown, subject, fmt.Sprintf("could not tell whether it is on (%v)", err),
 			"Look in System Settings > Privacy & Security > Full Disk Access. The app you run diskmap from, usually your terminal, should be on.")
+	}
+}
+
+func (c *checker) memory(limit config.Size) {
+	const subject, commands = "memory.limit", " of Go memory. scan, classify, report, files, dev, diff, duplicates and plan "
+	size := humanize.IBytes(uint64(max(0, limit)))
+	switch {
+	case limit <= 0:
+	case limit < leastMemory:
+		c.add(Warn, subject, size+commands+"would stop at once or soon after, because diskmap needs about that much to start",
+			`Set a larger limit under [memory] in the config, such as "4 GiB", or remove it.`)
+	default:
+		c.add(OK, subject, size+commands+"stop if they need more. The memory of SQLite is not counted, so diskmap can take up more", "")
 	}
 }
 

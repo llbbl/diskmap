@@ -21,6 +21,7 @@ import (
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/report"
 	"github.com/llbbl/diskmap/internal/walk"
 )
@@ -426,6 +427,9 @@ func (i *inspection) read(ctx context.Context, d folder) error {
 		names, err := dir.Readdirnames(1024)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return fmt.Errorf("%s can't be read: %w", path, err)
+		}
+		if err := memlimit.Check(ctx); err != nil {
+			return err
 		}
 		for _, name := range names {
 			if ctx.Err() != nil {

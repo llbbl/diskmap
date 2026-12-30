@@ -316,3 +316,62 @@ func TestLoad_HistoryBudget(t *testing.T) {
 		t.Errorf("the example doesn't show the default: %+v, %v", cfg, err)
 	}
 }
+
+func TestMemory_Limit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	for body, want := range map[string]Size{
+		"":                             0,
+		"[memory]":                     0,
+		"[memory]\nlimit = 0":          0,
+		"[memory]\nlimit = '1 B'":      1,
+		"[memory]\nlimit = '4 GiB'":    4 << 30,
+		"[Memory]\nLimit = '500 MB'":   500_000_000,
+		"memory.limit = '1 KiB'":       1 << 10,
+		"[other]\nkey = 1":             0,
+		"[destinations.memory]\nx = 1": 0,
+	} {
+		write(t, path, body)
+		cfg, err := Load()
+		alone, aloneErr := MemoryLimit()
+		if err != nil || aloneErr != nil || cfg.Memory.Limit != want || alone != want {
+			t.Errorf("%q: %+v, %v, alone %d, %v, want %d", body, cfg, err, alone, aloneErr, want)
+		}
+	}
+	const unknown, size = "config: unknown setting ", "is not a size such as"
+	for bad, want := range map[string]string{
+		"[memory]\nlimt = '4 GiB'":                   unknown + "memory.limt. The memory limit goes in limit under [memory]",
+		"[memory]\nlimit = '4 GiB'\nmax = 1":         unknown + "memory.max",
+		"[memroy]\n[memory_limit]\nlimit = '1 GiB'":  unknown + "memory_limit",
+		"[scan]\nmemory.limit = '4 GiB'":             unknown + "scan.memory",
+		"[destinations.nas]\nmemory.limit = '4 GiB'": unknown + "destinations.nas.memory",
+		"memory = '4 GiB'":                           "load config " + path,
+		"[[memory]]\nlimit = '4 GiB'":                "load config " + path,
+		"[memory]\nlimit = '4 gigabyte'":             size,
+		"[memory]\nlimit = '-4 GiB'":                 size,
+		"[memory]\nlimit = '1,5 GiB'":                size,
+		"[memory]\nlimit = ''":                       size,
+		"[memory]\nlimit = 4":                        "needs a unit",
+		"[memory]\nlimit = '4096'":                   "needs a unit",
+	} {
+		write(t, path, bad)
+		if cfg, err := Load(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %+v, %v, want %q", bad, cfg, err, want)
+		}
+		if limit, err := MemoryLimit(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q alone: %d, %v, want %q", bad, limit, err, want)
+		}
+	}
+}
+
+func TestMemory_LimitAloneNeedsNothingElse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	if limit, err := MemoryLimit(); err != nil || limit != 0 {
+		t.Errorf("without a config: %d, %v", limit, err)
+	}
+	write(t, path, "data_dir = 'relative'\n[rules]\nstale_days = -1\n[memory]\nlimit = '1 GiB'")
+	if limit, err := MemoryLimit(); err != nil || limit != 1<<30 {
+		t.Errorf("with other mistakes: %d, %v", limit, err)
+	}
+}

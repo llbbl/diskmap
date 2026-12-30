@@ -14,6 +14,7 @@ import (
 	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/history"
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memlimit"
 	"github.com/llbbl/diskmap/internal/text"
 )
 
@@ -32,6 +33,11 @@ func printDiff(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	limit, err := config.MemoryLimit()
+	if err != nil {
+		return err
+	}
+	ctx = memlimit.With(ctx, limit)
 	c, err := diff.Open(ctx, before, after)
 	if ctx.Err() != nil {
 		return fmt.Errorf("comparison stopped: %w", ctx.Err())
