@@ -26,7 +26,22 @@ Run `just` to see all commands, `just test` while you work, and `just check` bef
 - The tests use made-up files in temporary folders. They never read your config.
 - `.github/scripts/e2e-linux.sh <binary>` runs a built diskmap on such files. It only works on Linux, and CI runs it there.
 - `.github/scripts/next-version.sh 0.Y.Z` reads commit messages and prints the next version, or nothing if no release is due.
-  With `--check` it only checks the messages. Nothing calls it yet.
+  With `--check` it only checks the messages, as described in [Commits](#commits).
+
+## Commits
+
+The title of a pull request and the first line of each of its commits must be `type: text` or `type(scope): text`. The PR title
+workflow checks them with `next-version.sh --check`. From the commits, the script works out the next version:
+
+| Type | Next version |
+|---|---|
+| `feat` | the next minor version |
+| `fix`, `perf`, `refactor`, `revert` | the next patch version |
+| `chore`, `docs`, `test`, `style`, `ci`, `build` | no release |
+
+- The highest one counts. Merge commits may keep the message that git gives them. `git revert` writes no type, so add one.
+- A marker for a breaking change is refused, in the title and on any line of a commit message: an exclamation mark before the
+  colon, or the breaking-change footer. The script never works out a major version.
 
 ## Tests of internal/apply
 
