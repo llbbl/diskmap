@@ -18,7 +18,8 @@ of videos in `~/Documents` has not changed for two years and could go to a netwo
 The index, the config and the record of moves are files on your computer and in the places that you set.
 
 Nothing is deleted on its own. A move from a plan first copies and verifies the files, and keeps the originals. Removing them
-is a separate step that you approve, after the copy is verified, and it is logged. Moving Cargo `target/` folders with
+is a separate step that you approve, after the copy is verified, and it is logged. Only move mode in the viewer, which is off
+until you switch it on, does both with one key. Moving Cargo `target/` folders with
 `diskmap rust-targets --apply` is one step: each original is removed once its copy is verified and logged. `diskmap prune`
 deletes only diskmap's own old indexes, and only with the code from its list. Read [Moving files](docs/moves.md) before any of these.
 
@@ -45,7 +46,7 @@ diskmap tui
 
 In the viewer, press Tab to reach **New scan**, then `s` and `y`. When the scan is done, **Browse** shows the folders with their sizes
 and **Reports** what is worth a look. Press `?` for all keys. The viewer can also copy and delete originals, each only after you
-confirm it, so read [Moving files](docs/moves.md) before you use those keys.
+confirm it unless move mode is on, so read [Moving files](docs/moves.md) before you use those keys.
 
 Without the viewer, or in a script:
 

@@ -765,6 +765,19 @@ func TestScreen_FitsAndIsSafe(t *testing.T) {
 			lines, err := apply.Removal{Before: hostileMoves(), Gone: all, Left: all}.Lines(context.Background(), "/", errors.New(hostile))
 			a.run.finished, a.run.lines = true, append(lines, problem(err)...)
 		},
+		"moving":         func() { a.moveHostile(hostileProgress(apply.Copying)) },
+		"move stops":     func() { a.moveHostile(hostileProgress(apply.Reading)); a.run.stopping = true },
+		"move, asking":   func() { a.moveHostile(runProgress{stage: rechecking}); a.asking = true },
+		"move, leaving":  func() { a.moveHostile(runProgress{stage: deleting}); a.leaving = true },
+		"move, checking": func() { a.moveHostile(runProgress{stage: rechecking}); a.press("1") },
+		"move ended": func() {
+			a.moveHostile(runProgress{})
+			res := apply.Result{Notes: []string{hostile}, Copied: []moves.Entry{hostileProgress(apply.Started).Entry}}
+			after := apply.Checked{Notes: []string{hostile}, Removable: hostileMoves()}
+			lines, err := a.run.move(context.Background(), apply.Request{}, checkResult{},
+				func(context.Context, apply.Request, string) (apply.Result, error) { return res, nil }, fake(after, errors.New(hostile)), nil)
+			a.run.finished, a.run.lines = true, append(lines, problem(err)...)
+		},
 		"notice": func() { a.press("1"); a.notice = clean(strings.Repeat(hostile, 20)) },
 		"help":   func() { a.press("1", "?") },
 	}

@@ -25,6 +25,7 @@ type applying struct {
 	at       int
 	skip     int        // lines of the selected row that are scrolled past, if it doesn't fit
 	check    *planCheck // nil while the list is shown
+	modeOff  bool       // whether a stray key at a question switched move mode off, which the check then says
 }
 
 type planCheck struct {
@@ -41,7 +42,9 @@ type checkResult struct {
 	code        string       // that approves copying the plan as it was checked, empty if there is nothing to copy
 	removalCode string       // that approves deleting the originals in removals, empty if there are none
 	work        string       // what code approves, empty if that is only copying
-	earlier     int          // folders in removals whose originals aren't all gone yet
+	uses        string       // what the codes are for, empty if there are none
+	earlier     []string     // IDs of the moves in removals whose originals aren't all gone yet
+	notes       []string     // the warnings of the check, as they are in apply.Checked
 }
 
 type (
@@ -108,7 +111,17 @@ func (m *model) leaveCheck() {
 	case v.check.lines == nil:
 		m.dropCheck()
 	default:
+		m.closeQuestion()
+	}
+}
+
+// closeQuestion is for any key but y and esc. The question can have said that the originals stay, so without move mode a y
+// that follows, as in a word typed into the wrong window, starts nothing.
+func (m *model) closeQuestion() {
+	if v := m.applying; v.check.asks {
 		v.check.asks = false
+		v.modeOff = v.modeOff || m.moveMode
+		m.moveMode = false
 	}
 }
 
@@ -156,17 +169,13 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 	if checked.RemovalCode != "" {
 		uses = append(uses, "Press D to delete the originals of what was copied.")
 	}
-	if uses != nil {
-		uses = append(uses, "Nothing starts before you confirm it. The codes are only for diskmap apply.")
-		lines = append(lines, apply.Line{}, apply.Line{Text: strings.Join(uses, " ")})
-	}
-	earlier := 0
+	var earlier []string
 	for _, mv := range checked.Removable {
 		if mv.State != record.Done {
-			earlier++
+			earlier = append(earlier, mv.ID)
 		}
 	}
-	return checkResult{lines, removals, code, checked.RemovalCode, work, earlier}
+	return checkResult{lines, removals, code, checked.RemovalCode, work, strings.Join(uses, " "), earlier, checked.Notes}
 }
 
 // problem keeps the lines of an error from apply.Explain.
@@ -232,9 +241,14 @@ func (m *model) applyKey(key string) tea.Cmd {
 		return nil
 	case v.check != nil && v.check.asks:
 		return m.answer(key)
-	case key == "M":
-		m.moveMode, m.scroll = !m.moveMode, 0 // what the mode changes on a check is at its top
+	case key == "M" && (v.check == nil || v.check.lines != nil || m.moveMode): // during a check, y could follow before its page is seen
+		m.moveMode, m.scroll, v.modeOff = !m.moveMode, 0, false // what the mode changes on a check is at its top
 		return nil
+	case key == "y" && m.moveMode && v.check != nil && v.check.code != "":
+		if m.jobRuns("move") {
+			return nil
+		}
+		return m.startMove(v.check)
 	case key == "c" && v.check != nil:
 		m.ask(false)
 		return nil
@@ -243,6 +257,7 @@ func (m *model) applyKey(key string) tea.Cmd {
 		return nil
 	case key == "esc" && v.check != nil:
 		m.dropCheck()
+		v.modeOff = false
 		return nil
 	case key == "esc":
 		m.applying, m.scroll = nil, 0
@@ -291,6 +306,7 @@ func (m *model) applyAgain() tea.Cmd {
 		m.run = nil
 		return m.checkPlan(path)
 	case v.check != nil:
+		m.closeQuestion()
 		return m.checkPlan(v.check.path)
 	case len(v.files) > 0:
 		return m.loadPlans(v.files[v.at].Path)
@@ -347,19 +363,43 @@ func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string
 	}
 	if m.moveMode {
 		lines = slices.Concat(m.indent(0, c.moveText()), []string{""}, lines)
+	} else if m.applying.modeOff {
+		lines = slices.Concat(m.indent(0, modeOffText), []string{""}, lines)
+	}
+	movable, confirm := m.moveMode && c.code != "", " Nothing starts before you confirm it."
+	if movable {
+		confirm = " Only y starts without asking."
 	}
 	for _, l := range c.lines {
+		if movable && l.Text == moves.Note {
+			continue // the originals don't stay then
+		}
+		if movable && strings.HasPrefix(l.Text, "In a run of a saved plan, ") {
+			l.Text = strings.Replace(l.Text, ", so keep the originals.", ".", 1)
+		}
 		lines = append(lines, m.wrapLine(l)...)
 	}
-	hints = "esc back  ↑↓ scroll  "
-	if c.code != "" {
-		hints += "c copy  "
+	if c.uses != "" {
+		lines = append(append(lines, ""), m.indent(0, c.uses+confirm+" The codes are only for diskmap apply.")...)
 	}
+	remove := ""
 	if c.removalCode != "" {
-		hints += "D delete originals  "
+		remove = "D delete originals  "
 	}
-	return lines, -1, hints + "r check again  ? help  q quit"
+	switch {
+	case movable:
+		hints = "esc back  y move  c copy  " + remove + "r check again  ? help  q quit"
+		if ansi.StringWidth(hints) > m.width {
+			hints = "y move  c copy  " + strings.Replace(remove, " originals", "", 1) + "? help  q quit"
+		}
+		return lines, -1, hints
+	case c.code != "":
+		remove = "c copy  " + remove
+	}
+	return lines, -1, "esc back  ↑↓ scroll  " + remove + "r check again  ? help  q quit"
 }
+
+const modeOffText = "Move mode is off now, because a key that doesn't answer the question closed it. To switch it on again, press M."
 
 // moveText says what y is for on this check in move mode.
 func (c *planCheck) moveText() string {
@@ -368,16 +408,17 @@ func (c *planCheck) moveText() string {
 		if c.removalCode != "" {
 			text += " D deletes the originals of what was copied earlier, once you confirm it."
 		}
-		return text
+		return text + " M switches this off."
 	}
-	text := "Move mode: y would copy what is in this plan, verify the copies, and then delete the originals."
+	text := "Move mode: y copies what is in this plan, verifies the copies, and then deletes the originals, without asking again."
 	if c.work != "" {
-		text += " What is already there would be compared instead of copied, and its originals deleted too."
+		text += " What is already there is compared instead of copied, and its originals are deleted too."
 	}
-	if c.earlier > 0 {
-		text += " It would also delete the originals of " + count(int64(c.earlier), "folder") + " copied earlier with this plan."
+	if n := len(c.earlier); n > 0 {
+		text += " It also deletes the originals of " + count(int64(n), "folder") + " copied earlier with this plan."
 	}
-	return text + "\ny does nothing yet. The move itself comes with the next change."
+	return text + "\nIf the copy or the check after it has a problem or a new warning, or you press Esc before the removal begins, all originals stay. " +
+		"If the removal stops or can't finish a folder, D goes on with what is left. M switches this off."
 }
 
 // wrapLine cuts a Whole line anywhere, because breaking it between words would drop spaces, and names can differ only in those.
