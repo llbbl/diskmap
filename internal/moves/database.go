@@ -21,8 +21,11 @@ import (
 var schema string
 
 const (
-	schemaVersion = 1
+	schemaVersion = 2
 	applicationID = 0x646d6d76 // as in the schema
+
+	// upgrade makes a record of version 1 one of version 2.
+	upgrade = "ALTER TABLE moves ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0 CHECK (adopted IN (0, 1)); PRAGMA user_version = 2"
 
 	readOnly = "mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(memory)"
 	// A commit ends with emptying the journal. Only in this mode does SQLite flush that with
@@ -39,8 +42,9 @@ var errNoRecord = errors.New("it is damaged, or not a record of moves")
 // database is one of the two files.
 type database struct {
 	*sql.DB
-	path string
-	info fs.FileInfo // identifies the file that was at path
+	path    string
+	info    fs.FileInfo // identifies the file that was at path
+	version int
 }
 
 // connect uses a single connection, because pragmas and a database in memory belong to one.
@@ -86,14 +90,34 @@ func open(path, mode string) (*database, error) {
 		err = errNoRecord
 	case version > schemaVersion:
 		err = fmt.Errorf("it has version %d, from a newer diskmap. This one knows version %d", version, schemaVersion)
-	case version != schemaVersion:
+	case version < 1:
 		err = errNoRecord
 	}
 	if err != nil {
 		_ = db.Close() // nothing was written
 		return nil, fmt.Errorf("%s can't be used: %w", path, err)
 	}
-	return &database{db, path, st}, nil
+	return &database{db, path, st, version}, nil
+}
+
+// upgrade brings a file from an earlier diskmap to schemaVersion, all or nothing.
+func (d *database) upgrade() error {
+	if d.version == schemaVersion {
+		return nil
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // does nothing after Commit
+	if _, err := tx.Exec(upgrade); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.version = schemaVersion
+	return nil
 }
 
 // probe refuses another program's database, and one in WAL mode. Opening either one normally could change
@@ -220,12 +244,19 @@ func (d *database) flush() error {
 	return nil
 }
 
-const selectMoves = `SELECT id, plan, entry, source, destination_name, root, destination, volume_uuid, kind, files, bytes,
+// selectMoves is for scanMove. A record that is only read can still have version 1.
+func (d *database) selectMoves() string {
+	adopted := "adopted"
+	if d.version == 1 {
+		adopted = "0"
+	}
+	return `SELECT id, plan, entry, source, destination_name, root, destination, volume_uuid, kind, files, bytes, ` + adopted + `,
 	copying_at, IFNULL(verified_at, 0), IFNULL(failed_at, 0), IFNULL(removing_at, 0), IFNULL(done_at, 0), manifest FROM moves`
+}
 
 func scanMove(row interface{ Scan(...any) error }) (m Move, err error) {
 	var sum []byte
-	err = row.Scan(&m.ID, &m.Plan, &m.Entry, &m.Source, &m.DestinationName, &m.Root, &m.Destination, &m.VolumeUUID, &m.Kind, &m.Files, &m.Bytes,
+	err = row.Scan(&m.ID, &m.Plan, &m.Entry, &m.Source, &m.DestinationName, &m.Root, &m.Destination, &m.VolumeUUID, &m.Kind, &m.Files, &m.Bytes, &m.Adopted,
 		&m.At[Copying], &m.At[Verified], &m.At[Failed], &m.At[Removing], &m.At[Done], &sum)
 	copy(m.Manifest[:], sum)
 	for s, at := range m.At {
@@ -243,7 +274,7 @@ func (d *database) moves() (all []Move, err error) {
 			all, err = nil, fmt.Errorf("%s can't be read: %w", d.path, err)
 		}
 	}()
-	rows, err := d.Query(selectMoves + " ORDER BY copying_at DESC, id")
+	rows, err := d.Query(d.selectMoves() + " ORDER BY copying_at DESC, id")
 	if err != nil {
 		return nil, err
 	}
@@ -292,19 +323,19 @@ func (d *database) put(old, next Move, files iter.Seq2[File, error]) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // does nothing after Commit
-	now, err := scanMove(tx.QueryRow(selectMoves+" WHERE id = ?", next.ID))
+	now, err := scanMove(tx.QueryRow(d.selectMoves()+" WHERE id = ?", next.ID))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if now != old {
 		return errors.New("something else changed this move meanwhile")
 	}
-	if _, err := tx.Exec(`INSERT INTO moves (id, plan, entry, source, destination_name, root, destination, volume_uuid, kind, files, bytes,
+	if _, err := tx.Exec(`INSERT INTO moves (id, plan, entry, source, destination_name, root, destination, volume_uuid, kind, files, bytes, adopted,
 			copying_at, verified_at, failed_at, removing_at, done_at, manifest)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,zeroblob(32)))
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), NULLIF(?,zeroblob(32)))
 		ON CONFLICT (id) DO UPDATE SET verified_at = excluded.verified_at, failed_at = excluded.failed_at,
 			removing_at = excluded.removing_at, done_at = excluded.done_at, manifest = excluded.manifest`,
-		next.ID, next.Plan, next.Entry, []byte(next.Source), next.DestinationName, []byte(next.Root), []byte(next.Destination), next.VolumeUUID, next.Kind, next.Files, next.Bytes,
+		next.ID, next.Plan, next.Entry, []byte(next.Source), next.DestinationName, []byte(next.Root), []byte(next.Destination), next.VolumeUUID, next.Kind, next.Files, next.Bytes, next.Adopted,
 		next.At[Copying], next.At[Verified], next.At[Failed], next.At[Removing], next.At[Done], next.Manifest[:]); err != nil {
 		return err
 	}

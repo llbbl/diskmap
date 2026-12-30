@@ -1,6 +1,6 @@
 # JSON output
 
-`diskmap report`, `files`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply`, `prune` and `timemachine` take `--json`, for use in scripts. It goes before other arguments:
+`diskmap report`, `files`, `dev`, `duplicates`, `diff`, `present`, `history`, `moves`, `audit`, `doctor`, `plan`, `apply`, `prune` and `timemachine` take `--json`, for use in scripts. It goes before other arguments:
 
 ```sh
 diskmap history --json | jq '.data.used_bytes'
@@ -138,8 +138,8 @@ Each row has `path`, `allocated_bytes`, `protected_by` (`{"path"}` from the conf
 - `used_recently` and `changed_recently`: left out for a recent use, or because a large file changed since the scan
 - `undecided_count`: folders not judged, because contents or file times are missing
 
-Warnings of `report` and `files`: `scan-end-unknown`, `rules-changed` (the config has other rules than the index), `below-home` (the scan started
-below the home folder, so user data could belong to a project above it) and `protection-unchecked` (a path that the config protects can't be
+Warnings of `report`, `files` and `dev`: `scan-end-unknown`, `rules-changed` (the config has other rules than the index), `below-home` (the scan started
+below the home folder, so user data could belong to a project above it. In `dev`, stores, caches and toolchains outside the scanned folder also show as none) and `protection-unchecked` (a path that the config protects can't be
 checked, so rows are marked by its name only).
 
 ## files
@@ -158,6 +158,42 @@ checked, so rows are marked by its name only).
 
 Each row has `path`, `allocated_bytes`, `protected_by` and `message` as in `report`, and `modified_at`, `age_days`, `last_used_at`, `last_use_unknown` and
 `mirror_destinations`. That lists the destinations with a mirror for the folder, also for a protected file. Only a single one is a route.
+
+## dev
+What developer tools keep on the disk. It says what is there and who owns it, not what could go.
+
+| Field | Value |
+|---|---|
+| `index`, `finished_at`, `ages_until` | As in `report` |
+| `rules` | `stale_days`, as stored in the index |
+| `total` | `allocated_bytes` of all sections, `shared_with_stores_bytes` and `unsure` |
+| `dependencies` | Section: `node_modules` and `venv` folders, one row for each project, and folders with the environments of several projects |
+| `build_output` | Section: the other build output, one row for each project, and the one folder that Xcode uses for all of them |
+| `stores` | Section: folders of tools whose files several projects use |
+| `caches` | Section: all other caches, and the data of simulators and Docker, which isn't only a cache. Every other folder in `~/Library/Caches` and `~/.cache` is here, also of programs that aren't developer tools |
+| `toolchains` | Section: installed toolchains, one row for each version |
+| `maybe_unused` | Always null for now. What may be unused comes in a later version |
+
+The sections are like those of `report`, without `estimate`. A file with several hard links counts once in the total of a section and once in `total`, but it is in the size of
+each row that has it. So the sections can add up to more than `total`. `shared_with_stores_bytes` is the part of `dependencies` that is hard links to files in `stores`.
+
+`unsure` lists why `total` is unsure: `incomplete` or `not-recorded` as in `report`, and `clones-unknown` whenever there are `dependencies`: `pnpm`, `uv` or `bun` can have cloned
+files into projects. The index doesn't show clones, so they count in every place.
+
+Each row has `path`, `allocated_bytes`, `protected_by`, `message`, `files_only` and `incomplete` as in `report`, and:
+
+- `holds`: the names of the rules that found it. For the build output of a project they are as in `report`. Otherwise it is the same as `tool`, `other` for a
+  folder of another program, or `files` for files next to such folders
+- `tool`: null for the build output of a project, and if it isn't known. In `dependencies` it is `poetry-envs` or `virtualenvs`, in `build_output` `xcode-derived`,
+  in `stores` `bun`, `cargo`, `go-mod`, `gradle`, `nuget`, `pnpm` or `uv`, in `caches` `go-build`, `npm`, `simulators` or `docker`, and in `toolchains` `go`, `nvm`, `pyenv`, `rbenv`, `rustup` or `uv`
+- `owner`: `{"path"}` of the project. `path` is then the same, and only the folders in `holds` are counted. It is null if `owner_unknown` is `no-owner`, and then `path` is the folder itself.
+  Both are null if `tool` is set and in `stores`, `caches` and `toolchains`, because these have no owner
+- `last_activity_at` and `idle_days` of the owner. `activity_unknown` says why they are null, as in `report`. All three are null without an owner
+- `newest_file_at`: only in rows without `owner` and `owner_unknown`, or null if it isn't known. A store full of old files can still be in use, and in a toolchain it is often from the installation or the release
+- `inspect`: a command that prints which folder the tool is set to use, or null. That can be another one than `path`, because only the default places are looked for
+- only in `toolchains`: `version`, the name of its folder, and `version_count`, how many versions of this `tool` are in the index
+
+In `~/sdk`, only folders with the name of a Go version are toolchains. Build output inside a toolchain is part of its row, and not in `build_output` or `dependencies`.
 
 ## diff
 | Field | Value |
@@ -181,22 +217,56 @@ Warnings: `reversed` (the first index is the newer one), `old-not-recorded` and 
 and `hard-links` (rows don't add up to the overall change).
 
 ## duplicates
-How many files have the same size as another one, from the current index alone. No file was read, so none of them is known to be a duplicate.
+How many files have the same size as another one, from the current index alone. No file is read unless you add `--check`, so none of them is known to be a duplicate.
 
 | Field | Value |
 |---|---|
 | `index`, `finished_at` | As in `report`: the current index, and the end of its scan |
-| `compared_by` | `size` |
+| `compared_by` | `size`, or `contents` with `--check` |
 | `message` | What the result is worth, for people |
 | `min_size_bytes` | Smaller files are left out. 1 MiB, or the value of `--min-size` |
 | `folders` | The named folders, a list of `{"path"}`. Only files below them are compared, all with each other. It is empty for the whole index |
 | `candidates` | `file_count`, `size_count` (how many different sizes they have) and `size_bytes` (their length, not what they take up on the disk) |
 | `empty_file_count` | Files without contents. They are not in `candidates` |
-| `complete`, `read_bytes`, `unmatched`, `groups`, `not_compared`, `space` | Always null, until a later version can read the files |
+| `complete`, `not_read`, `read_bytes`, `unmatched`, `groups`, `not_compared`, `space` | null without `--check`, otherwise as below |
 
 - Only regular files count, and a file with several names (hard links) counts once. A file without a recorded time is not in `candidates`.
 - What the scan could not read or left out is not in these numbers.
 - `status` is `ok` whatever was found. An index without file types, from an import or an earlier diskmap, is an error, and so is a folder that the scan doesn't have.
+
+### With --check
+`duplicates --check` also reads the candidates in full, the largest first, and compares their SHA-256. The other names of a candidate (hard links) are opened too, to see that they still lead to it, but not read. It opens no other file. How much there is to read, and on a terminal the progress, goes to standard error.
+The files in a group had the same content when they were read just now. That is not a verified copy, nothing is recorded, and nothing here says which file to keep or that any of them can go.
+
+- `complete`: false if `--max-read` ended the reading before the last size. Files that could not be compared don't change it
+- `not_read`: null unless `complete` is false. Then it has `file_count`, `size_count` and `size_bytes` of the candidates that were left out, and `largest_bytes`: no file of that size or a smaller one was read
+- `read_bytes`: how much was read
+- `unmatched`: a section with the files that were read and have the same content as no other one
+- `groups`: `total_count`, `file_count` and `extra_bytes` (the length of all copies but one of each group, not what they take up on the disk) of all groups, `truncated` and `rows`
+- `not_compared`: an object with three sections
+- `space`: `up_to_bytes` is the most that the extra copies take up now: all groups, without the smallest copy of each group. Clones, snapshots and later changes can make that less. `unsure` lists why it is unsure: `clones-unknown` (for some files in the groups it isn't known whether they are clones, so these count in full and the figure can be too high; always so on Linux), `partial` (`complete` is false or `not_compared` has files, so it can be too low) or `thin-files` (files in the groups take up less than their size)
+
+A section has `total_count` and `size_bytes` of all its files, `truncated` and `rows`: the first 10, or all with `--all`. The same goes for the rows of `groups`, for `copies` and for the names of a copy.
+The largest files come first, and those of one size are in the order of their paths. Each row of `not_compared` is one name, with `path`, `size_bytes`, `modified_at`, `reason` and `message`. A row of `unmatched` has `size_bytes` and the fields of a copy.
+
+| Section | `reason` | Meaning |
+|---|---|---|
+| `changed_since_scan` | `changed-since-scan` | It is gone, was replaced, for example by a link, or has another size or time than in the scan. Or it changed while it was read, or is another file now than the names that it was a hard link to |
+| `in_cloud` | `in-cloud` | It is not downloaded, and reading it would do that |
+| `unreadable` | `unreadable` | It can't be read |
+
+Each group has `size_bytes` (of one copy), `sha256`, `copy_count`, `truncated` and `copies`. Each copy is a file of its own. One that shares all its blocks with another one (a clone on APFS) is in the `clones` of that one instead of having a row. It still counts in `file_count`, `copy_count` and `extra_bytes`, but not in `space`. A copy has:
+
+- `path`: the first of its names, and `modified_at`
+- `protected_by`: `{"path"}` from the config, or null. It is only for information
+- `allocated_bytes`: what it takes up on the disk now, where each clone has all of the shared blocks
+- `link_count`: how many other names of the candidates lead to it now, and `links`: these, each with `path` and `protected_by`
+- `clones`: the files that share its blocks, each with `path`, `protected_by` and `links` of its own
+- `truncated`: true if some names in `links`, here or in `clones`, are missing. Clones beyond the first files of a group only show in `truncated` of the group
+
+`not_compared` counts names, and a candidate that turned out to be a hard link to another one is only in the `links` of that one, so all numbers together can be more or less than `candidates`.
+
+Warnings: `protection-unchecked` (a path that the config protects can't be checked, so `protected_by` only goes by its name).
 
 ## present
 What the latest scan of each destination lists of the folders that the config mirrors to it. It comes from two indexes only. It is as old as these two scans,
@@ -284,13 +354,14 @@ Each row has `original`, `size_bytes` and `modified_at` as above, `copy`: the pa
 - `files_only`: only the files directly in the folder were copied, not the folders in it
 - `size_bytes`: the length of its files and links, not what they take up on the disk. A file with several names (hard links) in the folder counts once for each name,
   so this can be more than the `length_bytes` of the same folder in `plan`
+- `adopted`: true if the copy was there before, and diskmap only read and compared both sides and recorded it. Nothing was copied then
 - `state`: how far the move got, as it was recorded then
 
 | State | Meaning |
 |---|---|
-| `copying` | The copy began. It is still running or was interrupted |
-| `verified` | The copy was checked when it was made, and no removal of the originals was begun |
-| `failed` | The copy was given up |
+| `copying` | The copy began. It is still running or was interrupted. If `adopted`, only the recording was, and nothing was written there |
+| `verified` | The copy was checked when it was made or adopted, and no removal of the originals was begun |
+| `failed` | The copy was given up. If `adopted`, only the record was, and what is there stayed as it was |
 | `removing` | A removal of the originals began. It is still running or was interrupted, so some can be gone |
 | `done` | The removal of the originals finished |
 
@@ -328,7 +399,7 @@ Each unavailable drive has:
 - `move_count` and `file_count`: the finished copies that were not, or not fully, compared, and their files
 - `maybe_only_copy_count`: moves with originals that are gone or changed, so the only copy may be on this drive
 
-Each move has `id`, `state`, `original`, `copy`, `files_only` and `size_bytes` as in `moves`, and:
+Each move has `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`, and:
 
 - `drive_available`: if false, nothing is known about the copy, nor whether there are leftovers of it. If the drive left during the audit,
   what was found there before was dropped
@@ -342,7 +413,7 @@ Each finding has `kind`, `level` (`fail` for a problem, otherwise `warn`), `mess
 
 | Kind | Meaning |
 |---|---|
-| `copy-interrupted` | The copy is still running or was interrupted. A row is the folder with its leftovers. Missing files can still be in there, so keep it |
+| `copy-interrupted` | The copy, or the recording of an `adopted` one, is still running or was interrupted. A row is the folder with its leftovers. Missing files can still be in there, so keep it |
 | `removal-interrupted` | The removal of the originals is still running or was interrupted. Keep both places |
 | `original-still-there` | Originals that were recorded as removed. It has no rows |
 | `original-not-found` | Originals that are not at their place, of the `original_count` that the move had. It has no rows. They can be gone, behind a link or on a drive that isn't connected. The level is `fail` if the state is `verified` and the drive with the copy is unavailable |
@@ -368,7 +439,7 @@ Without `--save`, nothing is written. With it, the plan file is the same as with
 | `index`, `finished_at`, `ages_until` | As in `report` |
 | `needed_bytes`, `reclaimable_bytes` | The sums over all destinations |
 | `destinations` | The destinations that folders would go to |
-| `already_there` | Old folders that are already at their target, not verified. They are not in the plan: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all |
+| `already_there` | Old folders that are already at their target, not verified. A run of a saved plan reads and records them, and doesn't copy them: `total_count`, `compared_by` (`size-and-time`: the contents were not compared), `message` and `rows`, always all. Those with a verified copy there in the record of moves are left out, and `message` counts them |
 | `not_planned` | Old folders that a person has to decide on: `total_count`, `truncated` and `rows`, the first 10, or all with `--all` |
 | `undecided_count` | As in `report`: folders not judged. They are in none of these lists |
 | `saved_plan` | `{"path"}` of the plan file with `--save`, otherwise null |
@@ -383,16 +454,16 @@ Each destination has `name`, `path`, `message` and:
 - `reclaimable_bytes`: about what removing the originals later would free. It can turn out lower, as in `report`. A copy alone frees nothing
 - `entries`: the folders that would go there
 
-Each entry has `original` and `copy` (where it would go), `files_only`, `message`, `newest_file_at` and `age_days` as in the other commands, and:
+Each entry has `kind` (always `copy`), `original` and `copy` (where it would go), `files_only`, `message`, `newest_file_at` and `age_days` as in the other commands, and:
 
 - `file_count`, and `allocated_bytes`: what the files take up on the disk
 - `length_bytes`: the length of its files and links. A file with several names (hard links) counts once, unlike in the `size_bytes` of `moves` and `apply`, so the two differ for such a folder
 - `warnings`: a list of `{"code", "message"}`. The codes are `hard-linked-files` (files are hard links to each other, which not every drive can store) and `links-left-out`
   (links and special files directly in the folder would not be copied)
 
-Each row of `already_there` has `original` and `target` (where it is), `destination` (the name in the config), `files_only`, `length_bytes`, `allocated_bytes`, `file_count`, `age_days` and `warnings` as in an entry.
+Each row of `already_there` has `kind` (always `adopt`), `original` and `target` (where it is), `destination` (the name in the config), `files_only`, `length_bytes`, `allocated_bytes`, `file_count`, `age_days` and `warnings` as in an entry.
 Each file in it is there with the same size and a time at most 2 seconds off. Each folder is there too, and each link with the same target. If `files_only` is true, that is only so for the files directly in the folder,
-and `links-left-out` says if links or special files there were not compared. All this is no proof of a copy, so never remove an original because of it.
+and `links-left-out` says if links or special files there were not compared. All this is no proof of a copy, so never remove an original because of it. A run compares the contents, and refuses more: a folder or link with another time, for example.
 
 Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_days` from the index, `message`, `last_use_unknown` as in `report`, and `reason`:
 
@@ -420,7 +491,7 @@ Each row of `not_planned` has `path`, `files_only`, `allocated_bytes` and `age_d
 
 Warnings: `scan-end-unknown` and `rules-changed` as in `report`, and one for each `problem`: `not-enough-room`, or `drive-unavailable` for all others.
 
-`status` is `ok` for every plan that could be made. Don't conclude from it that the plan can be saved. A plan without entries, with a `problem` or with `rules-changed` can't be,
+`status` is `ok` for every plan that could be made. Don't conclude from it that the plan can be saved. A plan without entries and `already_there`, with a `problem` or with `rules-changed` can't be,
 but there are other reasons too, such as an index without a scan ID. Only `--save` tells for sure.
 An empty plan doesn't mean that there is nothing old. See `already_there`, `not_planned` and `undecided_count`.
 If saving fails, `data` is null, also for the plan itself.
@@ -432,18 +503,18 @@ If saving fails, `data` is null, also for the plan itself.
 |---|---|
 | `outcome` | What the check found, see below |
 | `refusals` | Why the plan no longer holds, a list of `{"message"}`. The last one can be advice |
-| `plan` | What is left to copy, with the fields of `plan` up to `destinations`. It is null unless `outcome` is `holds` |
+| `plan` | What is left to copy or record, with the fields of `plan` up to `already_there`. It is null unless `outcome` is `holds` |
 | `interrupted` | Copies from this plan that were interrupted. A run finishes them or cleans up. They can be in `plan` too |
-| `removable` | What was copied from this plan, by `state` |
+| `removable` | What was copied or adopted from this plan, by `state` |
 
 | Outcome | Meaning |
 |---|---|
-| `holds` | What is left to copy is still as in the plan |
-| `only-interrupted` | Nothing is left to copy, apart from what was `interrupted` |
-| `copied-before` | Everything was copied before. That doesn't mean that the copies are intact, so use `audit` |
+| `holds` | What is left to copy or record is still as in the plan |
+| `only-interrupted` | Nothing is left to copy or record, apart from what was `interrupted` |
+| `copied-before` | Everything was copied or recorded before. That doesn't mean that the copies are intact, so use `audit` |
 | `no-longer-holds` | Something changed or a destination can't be used. `status` is `problems` and the exit code is 1 |
 
-`interrupted` and `removable` have the fields `id`, `state`, `original`, `copy`, `files_only` and `size_bytes` as in `moves`. `removable` also has `drive_available` and `message` (why not, or empty).
+`interrupted` and `removable` have the fields `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`. `removable` also has `drive_available` and `message` (why not, or empty).
 Without the drive, a removal leaves the originals as they are. `drive_available` is null if the `state` is `done`, because the drive wasn't looked up.
 
 **There is no code here.** Only the text command prints the codes that approve copying and removing, for a person who has read its list. A script can see that something awaits approval:

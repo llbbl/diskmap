@@ -212,6 +212,10 @@ func (m *model) questionView(c *planCheck) (lines []string, focus int, hints str
 	path := apply.Line{Text: "Saved plan " + clean(c.path), Whole: true}
 	about := []apply.Line{{Text: "Press y to copy what is in the plan, as diskmap apply does. Esc goes back."}, {}, path, {},
 		{Text: "Each folder is checked again right before its turn, and its copy is read back and compared. The originals stay."}}
+	if c.work != "" {
+		about[0].Text = "Press y to " + c.work + ", as diskmap apply does. Esc goes back."
+		about = append(about, apply.Line{Text: "What is already there is read and compared on both sides, and nothing is written to it."})
+	}
 	hints = "y copy"
 	if c.removing {
 		about = append([]apply.Line{{Text: "Press y to delete these originals. This can't be undone. Esc goes back."}, {}, path, {}}, c.removals...)
@@ -279,9 +283,13 @@ func (m *model) runView() (lines []string, focus int, hints string) {
 				"Leaving this page doesn't stop the removal."})
 		return lines, -1, hints
 	}
+	done := "Copied and checked"
+	if p.Entry.Adopt {
+		done = "Copied or recorded"
+	}
 	add(p.Copying(p.home)...)
 	add(apply.Line{Indent: 2, Text: p.state()}, apply.Line{},
-		apply.Line{Text: "Copied and checked so far: " + count(int64(p.ended), "folder") + "."}, apply.Line{Text: "The originals stay. Leaving this page doesn't stop the copy."})
+		apply.Line{Text: done + " so far: " + count(int64(p.ended), "folder") + "."}, apply.Line{Text: "The originals stay. Leaving this page doesn't stop the copy."})
 	return lines, -1, hints
 }
 
@@ -297,6 +305,9 @@ func (p runProgress) state() string {
 	case apply.Started:
 		return "Checking it once more"
 	case apply.Copied:
+		if p.Entry.Adopt {
+			return "Compared and recorded"
+		}
 		return "Copied and checked"
 	case apply.Removed:
 		return "Removed"

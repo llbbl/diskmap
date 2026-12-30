@@ -509,7 +509,7 @@ func TestOpenAndRead_Unusable(t *testing.T) {
 			open: "not a database", read: "not a database"},
 		"empty":     {break_: func(_ place, path, _ string) error { return os.Truncate(path, 0) }, open: "damaged", read: "damaged"},
 		"cut":       {break_: func(_ place, path, _ string) error { return os.Truncate(path, 5000) }, open: "malformed", read: "malformed"},
-		"newer":     {break_: func(p place, path, _ string) error { return exe(path, "PRAGMA user_version = 2") }, open: "newer diskmap", read: "newer diskmap"},
+		"newer":     {break_: func(p place, path, _ string) error { return exe(path, "PRAGMA user_version = 3") }, open: "newer diskmap", read: "newer diskmap"},
 		"folder":    {break_: func(_ place, path, _ string) error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o755)) }, open: "not a regular", read: "not a regular"},
 		"link":      {break_: func(_ place, path, other string) error { return errors.Join(os.Remove(path), os.Symlink(other, path)) }, open: "not a regular", read: "not a regular"},
 		"dead link": {break_: func(_ place, path, _ string) error { return errors.Join(os.Remove(path), os.Symlink("nowhere", path)) }, open: "not a regular", read: "not a regular"},

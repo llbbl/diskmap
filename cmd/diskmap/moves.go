@@ -42,9 +42,12 @@ func listMoves(args []string, out io.Writer) error {
 		p.WriteString("Warning: " + text.Clean(note) + "\n") // not wrapped, so that its paths can be copied
 	}
 	for _, m := range list.Moves {
-		source := plan.Entry{Source: m.Source, Kind: m.Kind}.Place(home)
-		_, _ = fmt.Fprintf(&p, "%s  %-8s  %10s  %s  %s to %s\n", time.Unix(0, m.At[moves.Copying]).Format("2006-01-02 15:04"),
-			m.State, text.Size(m.Bytes), text.Clean(m.ID), text.Clean(source), text.Clean(m.Destination))
+		source, to := text.Clean(plan.Entry{Source: m.Source, Kind: m.Kind}.Place(home)), "to"
+		if m.Adopted {
+			source, to = "adopted  "+source, "at"
+		}
+		_, _ = fmt.Fprintf(&p, "%s  %-8s  %10s  %s  %s %s %s\n", time.Unix(0, m.At[moves.Copying]).Format("2006-01-02 15:04"),
+			m.State, text.Size(m.Bytes), text.Clean(m.ID), source, to, text.Clean(m.Destination))
 	}
 	if len(list.Moves) == 0 {
 		p.noMoves(list.Notes)

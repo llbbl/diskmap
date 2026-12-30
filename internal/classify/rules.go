@@ -3,6 +3,7 @@ package classify
 import (
 	"maps"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -27,6 +28,10 @@ type rule struct {
 	evidence flags
 	beside   bool
 }
+
+// tooling reports whether the rule only marks a folder. What is inside is then matched as without it,
+// but is no project and no user data.
+func (r *rule) tooling() bool { return r.kind == index.Toolchain || r.kind == index.ToolData }
 
 // buildRules are matched by the name of the folder.
 var buildRules = map[string]*rule{
@@ -85,6 +90,44 @@ var cachePaths = map[string]string{
 // CachePaths returns the tool of each known cache folder, by its path below the home folder.
 func CachePaths() map[string]string { return maps.Clone(cachePaths) }
 
+// toolchainPaths are below the home folder too, and have a folder for each installed version.
+var toolchainPaths = map[string]string{
+	".rustup/toolchains":     "rustup",
+	".nvm/versions/node":     "nvm",
+	".pyenv/versions":        "pyenv",
+	".rbenv/versions":        "rbenv",
+	".local/share/uv/python": "uv",
+	"sdk":                    "go",
+}
+
+// toolHomes are below the home folder too, and belong to a tool with all that is in them.
+var toolHomes = []string{".rustup", ".nvm", ".pyenv", ".rbenv", ".local/share/uv"}
+
+// goSDK is how golang.org/dl names its folders. ~/sdk can also hold other things, such as a go2.
+var goSDK = regexp.MustCompile(`^go(tip|1(\.\d+)+((rc|beta)\d+)?)$`)
+
+// isVersion reports whether a folder in one of toolchainPaths is a version. uv has a .temp next to them.
+func isVersion(tool, name string) bool {
+	if tool == "go" {
+		return goSDK.MatchString(name)
+	}
+	return !strings.HasPrefix(name, ".")
+}
+
+// toolDataPaths are below the home folder too. Unlike caches, they can hold what a tool can't get again.
+var toolDataPaths = map[string]string{
+	".local/share/virtualenvs":             "virtualenvs",
+	"Library/Developer/Xcode/DerivedData":  "xcode-derived",
+	"Library/Developer/CoreSimulator":      "simulators",
+	"Library/Containers/com.docker.docker": "docker",
+}
+
+// ToolchainPaths returns the tool that installs versions into each known folder, by its path below the home folder.
+func ToolchainPaths() map[string]string { return maps.Clone(toolchainPaths) }
+
+// ToolDataPaths returns the rule of each other known folder of a tool, by its path below the home folder.
+func ToolDataPaths() map[string]string { return maps.Clone(toolDataPaths) }
+
 // programPaths hold installed programs. Applications in the home folder does too.
 var programPaths = []string{"/Applications", "/Library", "/System", "/opt", "/usr", "/nix"}
 
@@ -92,8 +135,9 @@ var otherCache = &rule{kind: index.ToolCache, name: "other"}
 
 // place is what is known about a path before looking at the index.
 type place struct {
-	rule  *rule
-	flags flags // homeDir, aboveHome, library, programs, cacheParent or cacheFiles
+	rule     *rule
+	versions *rule // of the folders directly in it, with versionsParent
+	flags    flags // homeDir, aboveHome, library, programs, tooling, cacheParent, cacheFiles or versionsParent
 }
 
 const dataVolume = index.DataVolume
@@ -130,6 +174,15 @@ func places(home string) map[string]place {
 				place{rule: &rule{kind: index.ManualReview, name: "application-support"}})
 			for path, name := range cachePaths {
 				add(filepath.Join(home, path), place{rule: &rule{kind: index.ToolCache, name: name}})
+			}
+			for _, path := range toolHomes {
+				add(filepath.Join(home, path), place{flags: tooling})
+			}
+			for path, name := range toolchainPaths {
+				add(filepath.Join(home, path), place{flags: versionsParent, versions: &rule{kind: index.Toolchain, name: name}})
+			}
+			for path, name := range toolDataPaths {
+				add(filepath.Join(home, path), place{flags: tooling, rule: &rule{kind: index.ToolData, name: name}})
 			}
 			for path := home; ; path = filepath.Dir(path) {
 				found[key(path)] = place{flags: aboveHome}

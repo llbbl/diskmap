@@ -127,6 +127,8 @@ const (
 	programs  // a folder with installed programs, such as ~/.vscode, /usr or an app, or below it
 	cacheParent
 	cacheFiles // the files directly in it are a cache too
+	versionsParent
+	tooling // the folder of a tool, a toolchain or other data of a tool, or below one
 	inHome
 	gitDir
 	gitLogs
@@ -159,7 +161,7 @@ const (
 	covered // by a user data tag here or above
 )
 
-const inherited = inHome | library | programs | inGit
+const inherited = inHome | library | programs | tooling | inGit
 
 type node struct {
 	parent int64
@@ -263,7 +265,7 @@ func (c *classifier) addDir(id, parent int64, name string) error {
 }
 
 // root goes down to a root through the folders above it, which aren't in the index. The root
-// takes the rule of the first one that matches, if its name alone is enough.
+// takes the rule of the first one that matches, if its name alone is enough. A part of a toolchain isn't one.
 func (c *classifier) root(path string) node {
 	at := ""
 	if filepath.IsAbs(path) {
@@ -271,7 +273,7 @@ func (c *classifier) root(path string) node {
 	}
 	n := c.enter(node{}, at, "")
 	for part := range strings.SplitSeq(strings.Trim(path, "/"), "/") {
-		if n.rule != nil && n.rule.evidence == 0 {
+		if n.rule != nil && n.rule.evidence == 0 && !n.rule.tooling() {
 			break
 		}
 		at = filepath.Join(at, part)
@@ -285,6 +287,12 @@ func (c *classifier) enter(from node, path, name string) node {
 	n := node{flags: from.flags & inherited}
 	if from.has(cacheParent) {
 		n.rule = otherCache
+	}
+	if from.has(versionsParent) {
+		if r := c.places[key(filepath.Dir(path))].versions; isVersion(r.name, key(name)) {
+			n.rule = r
+			n.flags |= tooling
+		}
 	}
 	if p, ok := c.places[key(path)]; ok {
 		n.flags |= p.flags
@@ -400,7 +408,7 @@ func (c *classifier) match(id int64) {
 		n.flags |= inside
 		return
 	}
-	if r := n.rule; r != nil {
+	if r := n.rule; r != nil && !r.tooling() {
 		ok := r.evidence == 0 || n.has(r.evidence)
 		if r.beside {
 			// These names are common, so a repository below, or contents that could hide one, rule it out.
@@ -417,8 +425,8 @@ func (c *classifier) match(id int64) {
 		n.flags |= whole
 	}
 	// A stray package.json or a .git for settings in the home folder would claim everything in
-	// it. In ~/Library and folders with programs is code that isn't the user's.
-	if n.has(aboveHome | library | programs | inGit) {
+	// it. In ~/Library, toolchains and folders with programs is code that isn't the user's.
+	if n.has(aboveHome | library | programs | tooling | inGit) {
 		return
 	}
 	if n.has(unlisted) {
@@ -444,7 +452,7 @@ func (c *classifier) rollUp(n *node) {
 	if n.has(inside) {
 		return
 	}
-	if n.has(tagged | project | library | mixed | cacheFiles) {
+	if n.has(tagged | project | library | tooling | mixed | cacheFiles) {
 		p.flags |= mixed
 	}
 	if !n.has(tagged) {
@@ -460,7 +468,7 @@ func (c *classifier) collect() (projects []index.Project, tags []index.Tag) {
 		tag := index.Tag{Dir: id, Incomplete: !c.recorded || n.has(gap)}
 		switch {
 		case !n.has(exists) || n.has(inside):
-		case n.has(tagged):
+		case n.has(tagged), n.rule != nil && n.rule.tooling():
 			tag.Kind, tag.Rule = n.rule.kind, n.rule.name
 			if tag.Kind == index.BuildOutput {
 				tag.Project = p.owner
@@ -473,7 +481,7 @@ func (c *classifier) collect() (projects []index.Project, tags []index.Tag) {
 				tag.Kind, tag.Rule, tag.Incomplete = index.ToolCache, index.OwnFiles, !c.recorded || n.has(missing)
 				tags = append(tags, tag)
 			}
-		case n.owner != 0 || !n.has(inHome) || n.has(library|inGit):
+		case n.owner != 0 || !n.has(inHome) || n.has(library|tooling|inGit):
 		case p.has(covered):
 			n.flags |= covered
 		case !n.has(mixed):
