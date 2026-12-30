@@ -17,6 +17,7 @@ GEMINI.md
 !/.github/workflows/ci.yml
 !/.github/workflows/pr-title.yml
 !/.github/workflows/recovery.yml
+!/.github/workflows/release.yml
 !/.github/scripts/
 /.github/scripts/*
 !/.github/scripts/e2e-linux.sh

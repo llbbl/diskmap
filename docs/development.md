@@ -70,7 +70,26 @@ under that name. Nothing is tagged, uploaded or published.
 - It works offline, so run `go mod download` once before. The same source, Go version and tools give the same bytes.
 - `just package-check` does this for a made-up version in a temporary folder and checks the result. `just check` and CI skip it.
   On an Apple Silicon desktop it took 11 seconds. A first `just package`, with little in the build cache, took 37.
-- The part for the `tar` of Linux has not run yet, so run `just package-check` once on Linux before the first release.
+- CI doesn't run the part for the `tar` of Linux, but a [dry run](#releases) of the Release workflow does. Do one before the
+  first release.
+
+## Releases
+
+The Release workflow on GitHub builds the [packages](#packages) and publishes them as a GitHub release, with a tag like `v0.2.0`.
+
+- It runs each time CI passes on `main`, and publishes only if a commit since the latest release asks for a new version, as
+  described in [Commits](#commits). It releases the tip of `main` and nothing else.
+- The first release, 0.1.0, never happens by itself. The owner starts the workflow on `main` with `publish` ticked. Before that,
+  the runs after CI stop without building anything.
+- For a dry run, start the workflow on `main` without ticking `publish`. If a new version is due, or there is no release yet, it
+  builds and checks the archives and publishes nothing. They stay on the page of the run for a day.
+- It never releases a major version. It takes no version as input, accepts only tags that start with `v0.`, and fails if a commit
+  since the latest release has a marker for a breaking change.
+- Publishing also fails if there is no `LICENSE` file. Any run fails if the tag exists already.
+- If publishing fails halfway, only a draft is left. Within a day, and while `main` has not moved, rerun the failed job, which
+  deletes the draft and starts again. Later, rerun all jobs. If `main` has moved, the next run releases, and the draft can be deleted by hand.
+- A commit on `main` with a marker for a breaking change stops every later release. The way out is a release made by hand with
+  the next `v0` version.
 
 ## Benchmarks
 
