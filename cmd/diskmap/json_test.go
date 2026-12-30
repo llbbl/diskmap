@@ -41,6 +41,10 @@ func TestMain(m *testing.M) {
 		main()
 		return
 	}
+	// One from the shell would add a line to stderr. Tests that want it set it themselves.
+	if err := os.Unsetenv("DISKMAP_MEMSTATS"); err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 

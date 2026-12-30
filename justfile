@@ -118,7 +118,7 @@ _build-all:
 _go *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    unset DISKMAP_RECOVERY_SHARD
+    unset DISKMAP_RECOVERY_SHARD DISKMAP_MEMSTATS DISKMAP_TREE DISKMAP_TREE_FILES
     for arg in "$@"; do
         case $arg in ./* | ../* | github.com/llbbl/diskmap*) exec go "$@" ;; esac
     done

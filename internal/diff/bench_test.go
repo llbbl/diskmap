@@ -2,12 +2,11 @@ package diff
 
 import (
 	"runtime/debug"
-	"runtime/metrics"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/llbbl/diskmap/internal/index"
+	"github.com/llbbl/diskmap/internal/memstats"
 )
 
 // With six files each, and a few folders left out of each scan, this makes a million files.
@@ -72,7 +71,7 @@ func BenchmarkHistoryDiff(b *testing.B) {
 	dir := b.TempDir()
 	before, after := writeHistory(b, dir, 0), writeHistory(b, dir, 1)
 	debug.FreeOSMemory() // or the peak would include what writing left behind
-	peak := peakMemory()
+	peak := memstats.Peak()
 	var c *Comparison
 	for b.Loop() {
 		c = open(b, before.Path, after.Path)
@@ -83,31 +82,5 @@ func BenchmarkHistoryDiff(b *testing.B) {
 		if c.State(s).Rows < benchFolders/200 {
 			b.Errorf("only %d rows are %s", c.State(s).Rows, s)
 		}
-	}
-}
-
-// peakMemory watches the memory that the Go runtime holds until the returned function is called.
-// The program itself and the memory of SQLite come on top.
-func peakMemory() func() uint64 {
-	stop, result := make(chan struct{}), make(chan uint64)
-	go func() {
-		held := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
-		tick := time.NewTicker(5 * time.Millisecond)
-		defer tick.Stop()
-		var peak uint64
-		for {
-			metrics.Read(held)
-			peak = max(peak, held[0].Value.Uint64()-held[1].Value.Uint64())
-			select {
-			case <-tick.C:
-			case <-stop:
-				result <- peak
-				return
-			}
-		}
-	}()
-	return func() uint64 {
-		close(stop)
-		return <-result
 	}
 }

@@ -80,7 +80,7 @@ func checkSetup(args []string) error {
 	}
 	// The findings already say what is wrong, so there is no error to print after them.
 	if code != 0 {
-		os.Exit(code)
+		exit(code)
 	}
 	return nil
 }
