@@ -241,7 +241,7 @@ func (m *model) applyKey(key string) tea.Cmd {
 		return nil
 	case v.check != nil && v.check.asks:
 		return m.answer(key)
-	case key == "M" && (v.check == nil || m.moveMode): // on a check, y could follow at once, so it is only switched off there
+	case key == "M":
 		m.moveMode, m.scroll, v.modeOff = !m.moveMode, 0, false // what the mode changes on a check is at its top
 		return nil
 	case key == "y" && m.moveMode && v.check != nil && v.check.code != "":
@@ -399,7 +399,7 @@ func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string
 	return lines, -1, "esc back  ↑↓ scroll  " + remove + "r check again  ? help  q quit"
 }
 
-const modeOffText = "Move mode is off now, because a key that doesn't answer the question closed it. To switch it on again, press esc, and then M on the saved plans."
+const modeOffText = "Move mode is off now, because a key that doesn't answer the question closed it. To switch it on again, press M."
 
 // moveText says what y is for on this check in move mode.
 func (c *planCheck) moveText() string {

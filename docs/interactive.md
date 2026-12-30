@@ -19,7 +19,7 @@ diskmap tui
   `diskmap apply <plan>` does. There, press `c` and then `y` to copy, as `--approve` does, or `D` and then `y` to
   [delete the originals](moves.md#remove-the-originals) of what was copied, as `--remove` does. No code has to be typed.
   Esc stops a copy or a removal safely, and quitting asks first. Originals that are gone by then stay gone.
-- On the saved plans, `M` switches **move mode** on or off. On a checked plan it only switches it off. While it is on, a line on every
+- On the saved plans or on a checked plan, `M` switches **move mode** on or off. While it is on, a line on every
   page says so, and `y` on a checked plan copies it, verifies the copies, checks the plan again and then
   [deletes the originals](moves.md#remove-the-originals), without asking again. That includes the originals of folders copied
   earlier with the same plan, and the page says how many these are. The mode is off at every start.

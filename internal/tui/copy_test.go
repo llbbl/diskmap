@@ -143,7 +143,7 @@ func (a *app) onlyYStarts(open string, calls *int) {
 		}
 	}
 	for _, k := range everyKey() {
-		if k.String() == open {
+		if k.String() == open || k.String() == "M" { // M and then y is the move, which has its own tests
 			continue
 		}
 		a.backTo(check)

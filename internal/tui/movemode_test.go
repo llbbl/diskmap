@@ -119,7 +119,7 @@ func TestMoveMode_LineOnEveryPage(t *testing.T) {
 	}
 }
 
-func TestMoveMode_OnACheckOnlySwitchesOff(t *testing.T) {
+func TestMoveMode_SwitchesOnACheck(t *testing.T) {
 	a, _, _ := setupCopy(t)
 	before := a.text()
 	a.shows(moves.Note)
@@ -129,16 +129,16 @@ func TestMoveMode_OnACheckOnlySwitchesOff(t *testing.T) {
 			t.Errorf("shows\n%s\nwant\n%s", a.text(), before)
 		}
 	}
-	a.press("M")
-	off()
 	a.press("y")
 	off()
-	a.press("esc", "M", "enter")
+	a.press("M")
 	a.shows(willMove, allStay, modeLine, "y move", "Only y starts without asking.")
 	a.hides("Nothing starts before you confirm it.")
 	a.press("M")
 	off()
-	a.press("M", "y")
+	a.press("esc", "M", "enter")
+	a.shows(willMove, allStay, modeLine, "y move", "Only y starts without asking.")
+	a.press("M")
 	off()
 }
 
@@ -246,7 +246,7 @@ func TestMoveMode_OffYStartsNothing(t *testing.T) {
 	a.press("a", "M", "y", "M", "enter")
 	a.shows("Press c to copy", "Nothing starts before you confirm it.")
 	screen := a.text()
-	for _, k := range []string{"y", "enter", "M", "y"} {
+	for _, k := range []string{"y", "enter"} {
 		if a.send(key(k)) != nil || a.run != nil || a.applying.check.asks || a.text() != screen {
 			t.Errorf("%q did something:\n%s", k, a.text())
 		}
@@ -1027,7 +1027,7 @@ esc back  ↑↓ scroll  r check again  ? help  q quit`)
 func TestMoveMode_HelpNamesTheKeys(t *testing.T) {
 	_, section, _ := strings.Cut(helpText, "\nSaved plans\n")
 	section, _, _ = strings.Cut(section, "\nMoved folders\n")
-	for _, want := range []string{"\n  M                    on the list, switch move mode on or off. On a checked plan, only off.",
+	for _, want := range []string{"\n  M                    switch move mode on or off, on the list or on a checked plan.",
 		"\n  y                    in move mode, on a checked plan: copy, verify, then delete the originals, without asking again"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("no %q in\n%s", want, section)

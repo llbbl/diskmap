@@ -793,7 +793,7 @@ Saved plans
   enter                check a plan, and show its codes. This changes nothing
   c                    copy what is in the checked plan, once you press y. The originals stay
   D                    delete the originals of what was copied, once you press y. The copies stay
-  M                    on the list, switch move mode on or off. On a checked plan, only off. It is off at every start, and a line on every
+  M                    switch move mode on or off, on the list or on a checked plan. It is off at every start, and a line on every
                        page shows that it is on. A key that closes the question of c or D without an answer switches it off too
   y                    in move mode, on a checked plan: copy, verify, then delete the originals, without asking again
   r                    read the list or check the plan again
