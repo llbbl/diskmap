@@ -213,22 +213,53 @@ Warnings: `reversed` (the first index is the newer one), `old-not-recorded` and 
 and `hard-links` (rows don't add up to the overall change).
 
 ## duplicates
-How many files have the same size as another one, from the current index alone. No file was read, so none of them is known to be a duplicate.
+How many files have the same size as another one, from the current index alone. No file is read unless you add `--check`, so none of them is known to be a duplicate.
 
 | Field | Value |
 |---|---|
 | `index`, `finished_at` | As in `report`: the current index, and the end of its scan |
-| `compared_by` | `size` |
+| `compared_by` | `size`, or `contents` with `--check` |
 | `message` | What the result is worth, for people |
 | `min_size_bytes` | Smaller files are left out. 1 MiB, or the value of `--min-size` |
 | `folders` | The named folders, a list of `{"path"}`. Only files below them are compared, all with each other. It is empty for the whole index |
 | `candidates` | `file_count`, `size_count` (how many different sizes they have) and `size_bytes` (their length, not what they take up on the disk) |
 | `empty_file_count` | Files without contents. They are not in `candidates` |
-| `complete`, `read_bytes`, `unmatched`, `groups`, `not_compared`, `space` | Always null, until a later version can read the files |
+| `complete`, `not_read`, `read_bytes`, `unmatched`, `groups`, `not_compared` | null without `--check`, otherwise as below |
+| `space` | Always null for now |
 
 - Only regular files count, and a file with several names (hard links) counts once. A file without a recorded time is not in `candidates`.
 - What the scan could not read or left out is not in these numbers.
 - `status` is `ok` whatever was found. An index without file types, from an import or an earlier diskmap, is an error, and so is a folder that the scan doesn't have.
+
+### With --check
+`duplicates --check` also reads the candidates in full, the largest first, and compares their SHA-256. The other names of a candidate (hard links) are opened too, to see that they still lead to it, but not read. It opens no other file. How much there is to read, and on a terminal the progress, goes to standard error.
+The files in a group had the same content when they were read just now. That is not a verified copy, nothing is recorded, and nothing here says which file to keep or that any of them can go.
+
+- `complete`: false if `--max-read` ended the reading before the last size. Files that could not be compared don't change it
+- `not_read`: null unless `complete` is false. Then it has `file_count`, `size_count` and `size_bytes` of the candidates that were left out, and `largest_bytes`: no file of that size or a smaller one was read
+- `read_bytes`: how much was read
+- `unmatched`: a section with the files that were read and have the same content as no other one
+- `groups`: `total_count`, `file_count` and `extra_bytes` (the length of all copies but one of each group, not what they take up on the disk) of all groups, `truncated` and `rows`
+- `not_compared`: an object with three sections
+
+A section has `total_count` and `size_bytes` of all its files, `truncated` and `rows`: the first 10, or all with `--all`. The same goes for the rows of `groups`, for `copies` and for the names of a copy.
+The largest files come first, and those of one size are in the order of their paths. Each row of `not_compared` is one name, with `path`, `size_bytes`, `modified_at`, `reason` and `message`. A row of `unmatched` has `size_bytes` and the fields of a copy.
+
+| Section | `reason` | Meaning |
+|---|---|---|
+| `changed_since_scan` | `changed-since-scan` | It is gone, was replaced, for example by a link, or has another size or time than in the scan. Or it changed while it was read, or is another file now than the names that it was a hard link to |
+| `in_cloud` | `in-cloud` | It is not downloaded, and reading it would do that |
+| `unreadable` | `unreadable` | It can't be read |
+
+Each group has `size_bytes` (of one copy), `sha256`, `copy_count`, `truncated` and `copies`. Each copy is a file of its own, with:
+
+- `path`: the first of its names, and `modified_at`
+- `protected_by`: `{"path"}` from the config, or null. It is only for information
+- `link_count`: how many other names of the candidates lead to it now, and `links`: these, each with `path` and `protected_by`. `truncated` is true if some are missing
+
+`not_compared` counts names, and a candidate that turned out to be a hard link to another one is only in the `links` of that one, so all numbers together can be more or less than `candidates`.
+
+Warnings: `protection-unchecked` (a path that the config protects can't be checked, so `protected_by` only goes by its name).
 
 ## present
 What the latest scan of each destination lists of the folders that the config mirrors to it. It comes from two indexes only. It is as old as these two scans,

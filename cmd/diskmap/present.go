@@ -85,19 +85,30 @@ func printPresent(ctx context.Context, args []string, volume volumeLookup, out, 
 
 // checkPresent keeps standard output for the result.
 func checkPresent(ctx context.Context, req present.Request, volume volumeLookup, status io.Writer) (*present.Result, error) {
-	file, _ := status.(*os.File)
-	shown := copying{out: status, live: file != nil && term.IsTerminal(file.Fd())}
+	shown := readingOn(status)
 	defer shown.clear()
-	var read, total int64
 	return present.Check(ctx, present.CheckRequest{Request: req, Volume: volume,
 		Start: func(files, bytes int64) {
-			total = bytes
+			shown.total = bytes
 			_, _ = fmt.Fprintf(status, "Reading %s at both places, %s in all.\n", text.Count(files, "file"), text.Size(bytes))
 		},
-		Progress: func(n int) {
-			read += int64(n)
-			shown.show(func() string { return text.Size(read) + " of " + text.Size(total) + " read" })
-		}})
+		Progress: shown.progress})
+}
+
+// reading shows how much of the total was read, if status is a terminal.
+type reading struct {
+	copying
+	read, total int64
+}
+
+func readingOn(status io.Writer) *reading {
+	file, _ := status.(*os.File)
+	return &reading{copying: copying{out: status, live: file != nil && term.IsTerminal(file.Fd())}}
+}
+
+func (r *reading) progress(n int) {
+	r.read += int64(n)
+	r.show(func() string { return text.Size(r.read) + " of " + text.Size(r.total) + " read" })
 }
 
 func (p *printer) present(path string, r *present.Result, checked bool) {

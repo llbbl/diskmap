@@ -20,6 +20,7 @@ import (
 	"github.com/llbbl/diskmap/internal/classify"
 	"github.com/llbbl/diskmap/internal/diff"
 	"github.com/llbbl/diskmap/internal/doctor"
+	"github.com/llbbl/diskmap/internal/duplicates"
 	"github.com/llbbl/diskmap/internal/history"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/moves"
@@ -441,6 +442,11 @@ func TestJSON_FixedValues(t *testing.T) {
 		{"apply", "Warnings, ", codeStaged, "staged-copy"},
 		{"apply", "Warnings, ", codeHalfRemoved, "copy-incomplete"},
 		{"duplicates", "| `compared_by` |", bySize, "size"},
+		{"duplicates", "| `compared_by` |", byContents, "contents"},
+		{"duplicates", "| `changed_since_scan` |", string(duplicates.Stale), "changed-since-scan"},
+		{"duplicates", "| `in_cloud` |", string(duplicates.InCloud), "in-cloud"},
+		{"duplicates", "| `unreadable` |", string(duplicates.Unread), "unreadable"},
+		{"duplicates", "Warnings: ", codeUnprotected, "protection-unchecked"},
 		{"present", "| `compared_by` |", bySizeAndTime, "size-and-time"},
 		{"present", "`compared_by` is ", byContents, "contents"},
 		{"present", "- `problem`: ", string(present.Away), "destination-unavailable"},
