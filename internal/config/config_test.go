@@ -211,6 +211,56 @@ func TestLoad_Mirror(t *testing.T) {
 	}
 }
 
+func TestLoad_Taken(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "c.toml")
+	t.Setenv("DISKMAP_CONFIG", path)
+	const nas = "[destinations.nas]\nroot = '/nas'\nmirror = {'~/a' = '/nas/a', '~/a/in' = '/nas/in', '/b' = '/nas/b'}\n"
+	for body, want := range map[string][]string{
+		"":                              nil,
+		"[destinations.nas.taken]":      nil,
+		"taken = {'~/a' = 'refuse'}":    nil,
+		"taken.'/b/' = 'keep-both'":     {"/b"},
+		"taken = {'~/a' = 'keep-both'}": {home + "/a"},
+		"[destinations.nas.taken]\n'~/a/' = 'keep-both'\n'~/a/in' = 'refuse'\n'/b' = 'keep-both'": {home + "/a", "/b"},
+	} {
+		write(t, path, nas+body)
+		cfg, err := Load()
+		if err != nil {
+			t.Errorf("%q: %v", body, err)
+			continue
+		}
+		for _, folder := range []string{home + "/a", home + "/a/in", "/b"} {
+			if got := cfg.Destinations["nas"].KeepsBoth(folder); got != slices.Contains(want, folder) {
+				t.Errorf("%q: keeps both for %s = %v", body, folder, got)
+			}
+		}
+	}
+
+	const values = `config destinations.nas.taken: "~/a" must be "refuse" or "keep-both"`
+	const table = "config destinations.nas.taken: must be a table of folders"
+	for body, want := range map[string]string{
+		"taken = {'~/a' = 'replace'}":                      values,
+		"taken = {'~/a' = 'Keep-Both'}":                    values,
+		"taken = {'~/a' = ''}":                             values,
+		"taken = {'~/a' = true}":                           values,
+		"taken = {'~/a' = ['keep-both']}":                  values,
+		"taken = {'~/c' = 'keep-both'}":                    `config destinations.nas.taken: "~/c" is not one of the folders in mirror`,
+		"taken = {'/b/sub' = 'refuse'}":                    `config destinations.nas.taken: "/b/sub" is not one of the folders in mirror`,
+		"taken = {'' = 'refuse'}":                          `config destinations.nas.taken: "" is not one of the folders in mirror`,
+		"taken = {'a' = 'refuse'}":                         "config destinations.nas.taken: path must be absolute or start with ~/: a",
+		"taken = {'~/a' = 'refuse', '~/a/' = 'keep-both'}": "config destinations.nas.taken: " + home + "/a is listed twice",
+		"taken = 'keep-both'":                              table,
+		"[[destinations.nas.taken]]\n'~/a' = 'refuse'":     table,
+	} {
+		write(t, path, nas+body)
+		if _, err := Load(); err == nil || err.Error() != want {
+			t.Errorf("%q: %v, want %s", body, err, want)
+		}
+	}
+}
+
 func TestLoad_Protect(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
