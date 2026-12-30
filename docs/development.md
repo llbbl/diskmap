@@ -25,6 +25,8 @@ Run `just` to see all commands, `just test` while you work, and `just check` bef
 - The race detector needs cgo and a C compiler. On macOS, `xcode-select --install` has one.
 - The tests use made-up files in temporary folders. They never read your config.
 - `.github/scripts/e2e-linux.sh <binary>` runs a built diskmap on such files. It only works on Linux, and CI runs it there.
+- `.github/scripts/next-version.sh 0.Y.Z` reads commit messages and prints the next version, or nothing if no release is due.
+  With `--check` it only checks the messages. Nothing calls it yet.
 
 ## Tests of internal/apply
 
