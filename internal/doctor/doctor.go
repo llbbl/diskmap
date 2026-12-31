@@ -311,10 +311,10 @@ func (c *checker) memory(limit config.Size) {
 	switch {
 	case limit <= 0:
 	case limit < leastMemory:
-		c.add(Warn, subject, size+commands+"would stop at once or soon after, because diskmap needs about that much to start",
+		c.add(Warn, subject, size+commands+"would stop at once or soon after, because diskmap needs about that much to start, and apply and back refuse every folder",
 			`Set a larger limit under [memory] in the config, such as "4 GiB", or remove it.`)
 	default:
-		c.add(OK, subject, size+commands+"stop if they need more. The memory of SQLite is not counted, so diskmap can take up more", "")
+		c.add(OK, subject, size+commands+"stop if they need more, and apply and back refuse a folder with too many files for it. The memory of SQLite is not counted, so diskmap can take up more", "")
 	}
 }
 

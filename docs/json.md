@@ -487,6 +487,7 @@ The copy is compared like in an `audit` without `--full`, so an `ok` doesn't mea
 | `protected` | The config protects the original place or the folder that the copy would first be made in, or that can't be checked |
 | `inside-each-other` | The archived copy is somewhere below the folder that the copy would first be made in, or that folder is inside the archived copy |
 | `original-place-unsupported` | The volume of the original place says that it can't rename without the risk of replacing something, or that it has no hard links, and the move has some. On a share, the first is only in the way of single files, and a run also tests both |
+| `memory-limit` | The move has too many files for the [memory limit](getting-started.md#memory-limit) in the config. A copy back that has begun isn't refused for that |
 
 Warnings don't change `status`:
 
@@ -578,13 +579,14 @@ If saving fails, `data` is null, also for the plan itself.
 | `holds` | What is left to copy or record is still as in the plan |
 | `only-interrupted` | Nothing is left to copy or record, apart from what was `interrupted` |
 | `copied-before` | Everything was copied or recorded before, also if it was copied back since. That doesn't mean that the copies are intact, so use `audit` |
-| `no-longer-holds` | Something changed or a destination can't be used. `status` is `problems` and the exit code is 1 |
+| `no-longer-holds` | Something changed, a destination can't be used, or a folder has too many files for the memory limit. `status` is `problems` and the exit code is 1 |
 
-`interrupted` and `removable` have the fields `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`. `removable` also has `drive_available` and `message` (why not, or empty).
-Without the drive, a removal leaves the originals as they are. `drive_available` is null if the `state` is `done`, because the drive wasn't looked up.
+`interrupted` and `removable` have the fields `id`, `state`, `original`, `copy`, `files_only`, `size_bytes` and `adopted` as in `moves`. `removable` also has `drive_available` and `message`: why a removal would leave the originals as they are, or empty.
+That is because the drive is missing, or the move has too many files for the [memory limit](getting-started.md#memory-limit). `drive_available` is null if the `state` is `done`, because the drive wasn't looked up.
 
 **There is no code here.** Only the text command prints the codes that approve copying and removing, for a person who has read its list. A script can see that something awaits approval:
 copying if `outcome` is `holds` or `only-interrupted`, and deleting the originals of the `removable` rows whose `state` isn't `done`, also if the plan no longer holds.
+If only the memory limit refuses the plan, the text command also prints a code that finishes what is in `interrupted`, or clears away what a finished copy left.
 A removal compares each original with its copy first, but this check doesn't. So being in `removable` doesn't mean that the copy is intact.
 
 `status` is `error` if the check could not finish, for example on Linux, which has no last-use dates. It is also `error` if the check ran and refused because an earlier copy

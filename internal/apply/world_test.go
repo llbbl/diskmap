@@ -91,6 +91,7 @@ type world struct {
 	progress                func(Progress)
 	kinds                   []plan.Kind // of the entries
 	skip                    string      // the entry that a run leaves out, although the plan has it
+	limit                   config.Size // of the memory
 
 	// What a test of the destination returns, and how many there were.
 	limits transfer.Limits
@@ -241,7 +242,7 @@ func (w *world) request() Request {
 	must(w.t, err)
 	f = f.Without(func(e plan.Entry) bool { return e.ID == w.skip })
 	return Request{File: f, config: w.base + "/conf/config.toml", Home: w.home, LastUsed: longAgo, Volume: w.lookup, Progress: w.progress, step: w.step,
-		probe: w.test}
+		probe: w.test, MemoryLimit: w.limit}
 }
 
 // test stands in for transfer.Probe, which would find nothing missing here.

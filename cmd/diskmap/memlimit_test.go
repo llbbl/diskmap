@@ -12,6 +12,7 @@ import (
 	"github.com/llbbl/diskmap/internal/config"
 	"github.com/llbbl/diskmap/internal/index"
 	"github.com/llbbl/diskmap/internal/memlimit"
+	"github.com/llbbl/diskmap/internal/plan"
 	"github.com/llbbl/diskmap/internal/walk"
 )
 
@@ -137,27 +138,33 @@ func TestMemory_NoPlanIsSaved(t *testing.T) {
 }
 
 func TestMemory_OtherCommandsIgnoreTheLimit(t *testing.T) {
-	_, path := savedPlan(t, "Documents/old")
-	apply := func() string {
-		var out strings.Builder
-		if err := applyPlan(t.Context(), []string{path}, longAgo, connected, &out); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
+	_, path, volume := copyable(t, "Documents/old")
+	file, err := plan.Read(t.Context(), path)
+	if err := errors.Join(err, applyPlan(t.Context(), []string{path, "--approve", file.Code}, longAgo, volume, io.Discard)); err != nil {
+		t.Fatal(err)
 	}
-	want := apply()
 	commands := []string{"history", "moves", "audit"}
-	outputs := map[string]string{}
+	type output struct {
+		out, stderr string
+		code        int
+	}
+	run := func(command string) output {
+		out, stderr, code := diskmap(t, command)
+		return output{out, stderr, code}
+	}
+	outputs := map[string]output{}
 	for _, command := range commands {
-		outputs[command], _, _ = diskmap(t, command)
+		outputs[command] = run(command)
+	}
+	says(t, outputs["moves"].out, "~/Documents/old")
+	says(t, outputs["audit"].out, "1 move with ") // its drive is not a mounted one
+	if got := outputs["history"]; got.code != 0 || got.out == "" {
+		t.Errorf("history: %+v", got)
 	}
 	limited(t, "limit = '1 B'")
-	if out := apply(); out != want {
-		t.Errorf("apply printed\n%swant\n%s", out, want)
-	}
 	for _, command := range commands {
-		if out, stderr, code := diskmap(t, command); out != outputs[command] || stderr != "" || code != 0 {
-			t.Errorf("%s: exit code %d, stderr %q, printed\n%swant\n%s", command, code, stderr, out, outputs[command])
+		if got := run(command); got != outputs[command] {
+			t.Errorf("%s: got %+v, want %+v", command, got, outputs[command])
 		}
 	}
 }

@@ -80,6 +80,9 @@ diskmap apply <plan> --remove <code>    # delete the originals of what was copie
 
 - The file is a selection: you can remove entries first, or add some from a newer plan of the same scan. Each entry must be
   exactly as in a plan made now, or the file is refused with the reason. The code is only good for the file as it is.
+- With a [memory limit](getting-started.md#memory-limit), a plan is also refused if a folder in it has too many files for that. In the
+  same way, a removal leaves such a folder as it is, and a copy back of it is refused. If an earlier run was interrupted, the check
+  still prints a code, and a run with that finishes only what was interrupted.
 - Each folder is checked once more right before its turn, copied to `.diskmap-staging` on the destination, read back and compared,
   and only then renamed to its target. Nothing at the destination is ever replaced, except on the kind of share below.
 - Some network shares, such as SMB shares on macOS, can't rename without the risk of replacing something. A run tests that once

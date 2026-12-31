@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -87,8 +88,11 @@ func (c *applyRun) deletes() bool { return c.removing || c.progress.stage == del
 // screen has other codes and is refused.
 func (m *model) startRun(path, code string, removing bool) tea.Cmd {
 	c := &applyRun{path: path, removing: removing}
-	copier, remover := m.copier, m.remover
+	copier, remover, shown := m.copier, m.remover, m.applying.check.checkResult
 	return m.launch(c, m.planRequest(path), func(ctx context.Context, req apply.Request) ([]apply.Line, error) {
+		if shown.finish != "" && !removing { // with a limit that was raised since, it would copy more than the page said
+			req.MemoryLimit = shown.limit
+		}
 		if removing {
 			res, err := remover(ctx, req, code)
 			c.left = len(res.Left) > 0
@@ -327,7 +331,7 @@ func (c *planCheck) approval(removing bool) string {
 	if removing {
 		return c.removalCode
 	}
-	return c.code
+	return cmp.Or(c.code, c.finish)
 }
 
 // ask shows the page on which y starts a copy or a removal.
@@ -379,6 +383,10 @@ func (m *model) questionView(c *planCheck) (lines []string, focus int, hints str
 		about = append(about, apply.Line{Text: "What is already there is read and compared on both sides, and nothing is written to it."})
 	}
 	hints = "y copy"
+	if c.code == "" {
+		about[0].Text = "Press y to finish only what was interrupted. What is too large for the memory limit isn't copied, nor is anything else that is new. Esc goes back."
+		hints = "y finish"
+	}
 	if c.removing {
 		about = append([]apply.Line{{Text: "Press y to delete these originals. This can't be undone. Esc goes back."}, {}, path, {}}, c.removals...)
 		// The code and what follows it are only for the command.

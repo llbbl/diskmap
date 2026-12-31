@@ -30,6 +30,10 @@ type Request struct {
 	Progress func(Progress)                          // nil for none. The copy waits for it
 	step     func(string)                            // gets each step in tests, also those of transfer with their path
 
+	// MemoryLimit refuses entries that can need more Go memory, before anything of them is written or deleted. It is 0
+	// for none, and never stops what has begun.
+	MemoryLimit config.Size
+
 	probe func(transfer.Job) (transfer.Limits, error) // nil for transfer.Probe, which tests replace
 }
 
@@ -61,6 +65,9 @@ type Checked struct {
 	RecordNotes int          // how many of Notes are about the record. They come first
 	RemovalCode string       // approves removing the originals of Removable, empty if all of them are Done
 	Removable   []moves.Move // all that RemovalCode covers, also what Before lacks because its drive isn't there
+
+	memoryLimit config.Size // the one of the request
+	finish      string      // for FinishCode
 }
 
 // Result says how far a run got.
@@ -206,6 +213,53 @@ func (r *run) allFit(entries []plan.Entry) error {
 	return append(why, "Make a new plan without that. In the plan of the viewer, Space leaves an entry out")
 }
 
+// Copying, removing and copying back entries of 2,000 and of 20,000 files took up to 3,800 bytes for each file and 12 MB
+// for the rest. These are rounded up from that.
+const (
+	memoryPerFile = 4 << 10
+	memoryBase    = 16 << 20
+)
+
+const moreMemory = "Raise memory.limit in the config"
+
+// tooMany returns an error if work on an entry with that many files can need more Go memory than limit.
+func tooMany(files int64, limit config.Size) error {
+	most := max(0, (int64(limit)-memoryBase)/memoryPerFile)
+	if limit <= 0 || limit >= memoryBase && files <= most {
+		return nil
+	}
+	are := "are"
+	if files == 1 {
+		are = "is"
+	}
+	return fmt.Errorf("%s at once %s too many for memory.limit in the config: %s allows %s", text.Count(files, "file"), are, text.Size(int64(limit)), text.Count(most, "file"))
+}
+
+// withinMemory returns an error if entries have too many files for the memory limit, apart from those in begun.
+func (r *run) withinMemory(entries []plan.Entry, begun map[string]bool) error {
+	var why plan.Refused
+	for _, e := range entries {
+		if err := tooMany(e.Files, r.MemoryLimit); err != nil && !begun[e.ID] {
+			why = append(why, e.Place(r.Home)+": "+err.Error())
+		}
+	}
+	if len(why) == 0 {
+		return nil
+	}
+	return append(why, moreMemory+", or make a new plan without that. In the plan of the viewer, Space leaves an entry out")
+}
+
+// begun returns the IDs of the entries that an interrupted run left a staged copy of.
+func (r *run) begun(gone []moves.Move) map[string]bool {
+	ids := map[string]bool{}
+	for _, m := range gone {
+		if job, _ := r.job(m); staged(m, job) {
+			ids[m.Entry] = true
+		}
+	}
+	return ids
+}
+
 // reload reads the config again, because it can change during a run.
 func (r *run) reload() (*config.Config, error) {
 	cfg, err := r.load()
@@ -260,7 +314,7 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 		return res, err
 	}
 	covered, code := removal(req.File.Hash, list.Moves)
-	res.Removable = covered
+	res.Removable, res.memoryLimit = covered, req.MemoryLimit
 	if slices.ContainsFunc(covered, func(m moves.Move) bool { return m.State != moves.Done }) {
 		res.RemovalCode = code
 	}
@@ -318,7 +372,17 @@ func Check(ctx context.Context, req Request) (res Checked, err error) {
 		}
 	}
 	if len(left) > 0 {
-		res.Plan, err = r.check(ctx, rest, gone)
+		if res.Plan, err = r.check(ctx, rest, gone); err != nil {
+			return res, err
+		}
+		if err = r.withinMemory(res.Plan.All(), r.begun(gone)); err != nil {
+			res.Plan, gone = nil, nil // a run still finishes what has begun, so no staged copy stays
+			// A copy that is all in place can still have its staging folder, which keeps it from a removal.
+			uncleared := func(m moves.Move) bool { job, there := r.job(m); return there && !removing(m) && staged(m, job) }
+			if len(res.Interrupted) > 0 || slices.ContainsFunc(res.Before, uncleared) {
+				res.finish = req.File.Code
+			}
+		}
 	}
 	return res, err
 }
@@ -407,6 +471,14 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 		return res, err
 	}
 	res.Left = checked.All()
+	begun := r.begun(gone)
+	tooLarge := r.withinMemory(res.Left, begun)
+	if tooLarge != nil && len(begun) == 0 {
+		return res, tooLarge
+	}
+	if tooLarge != nil { // a refused entry stays in the record as it is
+		gone = slices.DeleteFunc(gone, func(m moves.Move) bool { return !begun[m.Entry] })
+	}
 	for len(gone) > 0 {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -431,7 +503,12 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 			return res, err
 		}
 	}
-	for _, e := range slices.Clone(res.Left) {
+	todo := slices.Clone(res.Left)
+	if tooLarge != nil { // only what has begun is finished, before the refusal of the rest
+		todo = slices.DeleteFunc(todo, func(e plan.Entry) bool { return !begun[e.ID] })
+		res.Left = slices.Concat(todo, slices.DeleteFunc(res.Left, func(e plan.Entry) bool { return begun[e.ID] }))
+	}
+	for _, e := range todo {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
@@ -452,6 +529,9 @@ func Run(ctx context.Context, req Request, code string) (res Result, err error) 
 		if err != nil {
 			return res, err
 		}
+	}
+	if tooLarge != nil {
+		return res, tooLarge
 	}
 	if n := len(res.Refused); n > 0 {
 		return res, fmt.Errorf("%s could not be recorded as a copy", text.Count(int64(n), "folder"))

@@ -45,6 +45,9 @@ type checkResult struct {
 	uses        string       // what the codes are for, empty if there are none
 	earlier     []string     // IDs of the moves in removals whose originals aren't all gone yet
 	notes       []string     // the warnings of the check, as they are in apply.Checked
+	finish      string       // that approves only finishing what was interrupted, if code is empty. It is not for a move
+	limit       config.Size  // of the memory, as the check had it
+	kept        []apply.Line // originals that a move would leave because of that limit
 }
 
 type (
@@ -166,6 +169,10 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 		}
 		uses = append(uses, use)
 	}
+	finish := checked.FinishCode()
+	if finish != "" {
+		uses = append(uses, "Press c to finish only what was interrupted. What is too large for the memory limit isn't copied, and the originals stay.")
+	}
 	if checked.RemovalCode != "" {
 		uses = append(uses, "Press D to delete the originals of what was copied.")
 	}
@@ -175,7 +182,7 @@ func checkPage(ctx context.Context, req apply.Request, checker func(context.Cont
 			earlier = append(earlier, mv.ID)
 		}
 	}
-	return checkResult{lines, removals, code, checked.RemovalCode, work, strings.Join(uses, " "), earlier, checked.Notes}
+	return checkResult{lines, removals, code, checked.RemovalCode, work, strings.Join(uses, " "), earlier, checked.Notes, finish, req.MemoryLimit, checked.Kept(req.Home)}
 }
 
 // problem keeps the lines of an error from apply.Explain.
@@ -362,7 +369,14 @@ func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string
 			-1, "esc stop  ? help  tab next page  q quit"
 	}
 	if m.moveMode {
-		lines = slices.Concat(m.indent(0, c.moveText()), []string{""}, lines)
+		top := m.indent(0, c.moveText())
+		if c.code != "" && len(c.kept) > 0 {
+			top = append(top, m.indent(0, "But the originals of these stay, because of the memory limit:")...)
+			for _, l := range c.kept {
+				top = append(top, m.wrapLine(l)...)
+			}
+		}
+		lines = slices.Concat(top, []string{""}, lines)
 	} else if m.applying.modeOff {
 		lines = slices.Concat(m.indent(0, modeOffText), []string{""}, lines)
 	}
@@ -395,6 +409,8 @@ func (m *model) checkView(c *planCheck) (lines []string, focus int, hints string
 		return lines, -1, hints
 	case c.code != "":
 		remove = "c copy  " + remove
+	case c.finish != "":
+		remove = "c finish  " + remove
 	}
 	return lines, -1, "esc back  ↑↓ scroll  " + remove + "r check again  ? help  q quit"
 }

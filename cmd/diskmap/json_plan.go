@@ -318,6 +318,7 @@ func checkJSON(ctx context.Context, req apply.Request, checked apply.Checked, er
 				there := row.Message == ""
 				row.DriveAvailable = &there
 			}
+			row.Message = strings.TrimSpace(row.Message + " " + checked.MemoryNote(m))
 			data.Removable = append(data.Removable, row)
 		}
 	}

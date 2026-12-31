@@ -72,7 +72,7 @@ func applyPlan(ctx context.Context, args []string, lastUsed report.LastUsed, vol
 	}
 	command := "  diskmap apply '" + strings.ReplaceAll(text.Clean(path), "'", `'\''`) + "' "
 	p := printer{home: req.Home}
-	p.lines(checked.Earlier(req.Home))
+	p.withCode(checked.Earlier(req.Home), checked.FinishCode(), "To finish only what was interrupted, run:", command+"--approve ")
 	if err != nil {
 		err = apply.Explain(ctx, checkStopped, err)
 	} else {

@@ -141,6 +141,9 @@ func (r *run) remove(ctx context.Context, m moves.Move, progress func(back bool,
 		return got, true, err
 	}
 	stay := func(err error) error { return fmt.Errorf("the originals in %q stay: %w", m.Source, err) }
+	if err := tooLargeToRemove(m, r.MemoryLimit); err != nil {
+		return got, false, stay(err)
+	}
 	files, err := moves.ReadFiles(cfg.DataDir, cfg.Path, m)
 	if err != nil {
 		return got, false, stay(err)
@@ -197,6 +200,14 @@ func (r *run) remove(ctx context.Context, m moves.Move, progress func(back bool,
 	}
 	err = r.record.Change(m.ID, moves.Done)
 	return got, err != nil, err
+}
+
+// tooLargeToRemove returns nil for a removal that has begun, because stopping there would leave it half done.
+func tooLargeToRemove(m moves.Move, limit config.Size) error {
+	if err := tooMany(m.Files, limit); err != nil && m.State == moves.Verified {
+		return fmt.Errorf("%w. %s", err, moreMemory)
+	}
+	return nil
 }
 
 // halfway notes that the copy of an interrupted removal isn't all there, because it can be the only one by now. The
