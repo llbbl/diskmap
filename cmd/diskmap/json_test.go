@@ -38,7 +38,11 @@ func TestMain(m *testing.M) {
 		timeMachine = madeUpTimeMachine
 	}
 	if os.Getenv(runsMain) != "" {
-		main()
+		if base := os.Getenv(hasDrive); base != "" {
+			runWithDrive(base)
+		} else {
+			main()
+		}
 		return
 	}
 	// One from the shell would add a line to stderr. Tests that want it set it themselves.

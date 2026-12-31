@@ -178,7 +178,33 @@ how far runs spread isn't known, so don't read a small change as real:
 - These trees are small, so buffers of a fixed size are a large part of each number. Don't use them to predict a tree of millions.
 - `plan` didn't look at the files themselves. An entry needs a file over 100 MB with a last use from Spotlight, which has none for
   temporary folders.
-- `apply`, `audit` and `back` are not measured. They need a saved plan with an entry, and copying needs a mounted destination.
+
+A second test measures the commands that copy and remove. `DISKMAP_TREE` must name an empty folder. 100,000 files
+and their copy take up about 2 GB:
+
+```sh
+DISKMAP_TREE=/full/path/empty DISKMAP_TREE_FILES=100000 go test -count=1 -v -timeout 15m -run '^TestTree_Moved$' ./cmd/diskmap
+```
+
+It puts all files in five folders of old user data, each with one more file of 100 MB, because a folder without one is in no plan.
+Those five are the entries of one plan. The commands run in the test program, which pretends that the destination is another drive
+and that Spotlight knows a last use. One run each, on the same laptop and day. The last column is for each file more in an entry,
+which has 2,000 or 20,000 of them:
+
+| Command | Go, 10,000 files | Resident, 10,000 files | Go, 100,000 files | Resident, 100,000 files | Bytes per file in an entry |
+|---|---|---|---|---|---|
+| `version`, which does nothing | 5.7 MB | 10.3 MB | 5.7 MB | 10.4 MB | 0 |
+| `apply`, the check | 12.3 MB | 22.6 MB | 14.1 MB | 28.9 MB | 340 |
+| `apply --approve` | 17.6 MB | 37.0 MB | 70.8 MB | 94.9 MB | 3,200 |
+| `audit` | 12.7 MB | 22.9 MB | 27.1 MB | 40.6 MB | 980 |
+| `audit --full` | 13.8 MB | 22.4 MB | 27.1 MB | 40.6 MB | 1,000 |
+| `apply --remove` | 16.3 MB | 36.2 MB | 62.4 MB | 88.5 MB | 2,900 |
+| `back` of one entry, the check | 12.5 MB | 21.8 MB | 32.6 MB | 52.8 MB | 1,700 |
+| `back --approve` of one entry | 16.3 MB | 35.3 MB | 81.4 MB | 104.0 MB | 3,800 |
+
+- Copying, removing and copying back grow with the number of files in the largest entry, and hardly with the number in the whole
+  plan: with 20,000 files in a single entry, they peaked at 88.9 MB, 81.6 MB and 102.4 MB resident.
+- The size of the files doesn't count: with 10,000 files, every peak is far below the 100 MB of the largest ones.
 
 ## Recovery tests
 
